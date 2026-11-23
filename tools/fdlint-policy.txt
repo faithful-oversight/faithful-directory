@@ -1,0 +1,25 @@
+# Where fdlint's forbidden constructs are allowed. `fdlint rules` reads this file,
+# and it replaces the built-in defaults, so list every exception here.
+# Each value is a directory relative to the repository root, covering the
+# directories beneath it. Add a line only in a pull request that explains why.
+
+# os/exec: only the package that wraps external programs, and fdlint itself.
+exec-allowed internal/execx tools/fdlint
+
+# fmt.Sprintf and concatenation that build LDAP filters: only the escaping builders.
+ldap-allowed internal/ldapx
+
+# time.Now calls: composition roots, a clock package, and the files that define the
+# real clocks. Logic takes an injected clock (passing the function time.Now as a
+# value is fine; only calls are flagged).
+clock-allowed cmd internal/clock internal/audit/clock.go internal/flight/clock.go
+
+# The standard log package: commands (package main) and the logging package.
+log-allowed cmd internal/logging
+
+# math/rand is refused in non-test code everywhere; nothing is allowed today.
+
+# panic: only main and init of a command, plus the one idiom net/http requires:
+# the recovery middleware re-panics http.ErrAbortHandler so the server aborts the
+# response as the standard library intends.
+panic-allowed internal/server/middleware.go

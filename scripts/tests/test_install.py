@@ -1,0 +1,284 @@
+# SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for the tool installers and the pinned versions they read."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import re
+import stat
+import tarfile
+from pathlib import Path
+
+from support import ROOT, SCRIPTS, TempDirCase, needs_bash, run
+
+ENV_LINE = re.compile(r"^([A-Z0-9_]+)=(\S*)$")
+
+
+def versions() -> dict[str, str]:
+    result: dict[str, str] = {}
+    for line in (ROOT / "tools" / "versions.env").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            match = ENV_LINE.match(line)
+            assert match, f"bad line in versions.env: {line!r}"
+            result[match.group(1)] = match.group(2)
+    return result
+
+
+class PinnedVersions(TempDirCase):
+    def test_every_version_has_a_sha256_except_the_source_built_tool(self) -> None:
+        pins = versions()
+        for key in pins:
+            if key.endswith("_VERSION") and key != "GOVULNCHECK_VERSION":
+                digest = pins.get(key.replace("_VERSION", "_SHA256"), "")
+                self.assertRegex(digest, r"^[0-9a-f]{64}$", key)
+        for key in pins:
+            if key.endswith("_SHA256"):
+                self.assertIn(key.replace("_SHA256", "_VERSION"), pins, key)
+
+    def test_versions_look_like_versions(self) -> None:
+        for key, value in versions().items():
+            if key.endswith("_VERSION"):
+                self.assertRegex(value, r"^\d+\.\d+\.\d+$", key)
+
+    def test_go_version_file_is_a_bare_version(self) -> None:
+        text = (ROOT / "tools" / "go-version").read_text(encoding="utf-8")
+        self.assertRegex(text, r"^\d+\.\d+\.\d+\n$")
+
+    def test_every_installer_reads_variables_that_exist(self) -> None:
+        pins = versions()
+        installers = sorted(SCRIPTS.glob("install_*.sh"))
+        self.assertGreaterEqual(len(installers), 14)
+        for script in installers:
+            if script.name in {"install_lib.sh", "install_all.sh", "install_pytools.sh", "install_vale_styles.sh"}:
+                continue
+            text = script.read_text(encoding="utf-8")
+            for name in re.findall(r"\$\{?([A-Z0-9_]+_(?:VERSION|SHA256))\}?", text):
+                self.assertIn(name, pins, f"{script.name} uses {name}")
+            self.assertTrue(os.access(script, os.X_OK), f"{script.name} is not executable")
+
+    def test_install_all_installs_every_installer(self) -> None:
+        text = (SCRIPTS / "install_all.sh").read_text(encoding="utf-8")
+        for script in SCRIPTS.glob("install_*.sh"):
+            tool = script.stem.removeprefix("install_")
+            if tool in {"lib", "all", "pytools", "vale_styles", "govulncheck"}:
+                continue
+            self.assertIn(tool, text, f"install_all.sh skips {tool}")
+
+    def test_requirement_files_pin_every_package_with_hashes(self) -> None:
+        for name in ("lint", "semgrep"):
+            text = (ROOT / "tools" / "requirements" / f"{name}.txt").read_text(encoding="utf-8")
+            packages = re.findall(r"^[A-Za-z0-9_.-]+==\S+ \\$", text, re.MULTILINE)
+            self.assertGreater(len(packages), 3, name)
+            self.assertEqual(text.count("--hash=sha256:") > 0, True)
+            for block in re.split(r"\n(?=[A-Za-z0-9_.-]+==)", text.split("\n", 2)[2]):
+                self.assertIn("--hash=sha256:", block, f"{name}: package without hashes: {block[:40]}")
+
+
+FAKE_CURL = """#!/usr/bin/env bash
+# Copies a prepared file instead of downloading: the file name is the last part of the URL.
+out=""
+url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output|--retry|--retry-delay|--proto) [[ "$1" == "--output" ]] && out="$2"; shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+src="$FAKE_DOWNLOADS/$(basename "$url")"
+[[ -f "$src" ]] || { echo "curl: (22) not found: $url" >&2; exit 22; }
+cp "$src" "$out"
+"""
+
+
+@needs_bash
+class InstallLib(TempDirCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.downloads = self.tmp / "downloads"
+        self.downloads.mkdir()
+        self.bin = self.tmp / "bin"
+        shim = self.tmp / "shim"
+        shim.mkdir()
+        curl = shim / "curl"
+        curl.write_text(FAKE_CURL, encoding="utf-8")
+        curl.chmod(curl.stat().st_mode | stat.S_IXUSR)
+        self.env = self.env | {
+            "PATH": f"{shim}:{os.environ['PATH']}",
+            "FAKE_DOWNLOADS": str(self.downloads),
+            "FD_TOOLS_BIN": str(self.bin),
+        }
+
+    def archive(self, name: str = "tool.tar.gz", members: tuple[str, ...] = ("dir/mytool",)) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for member in members:
+                data = b"#!/bin/sh\necho mytool 1.0\n"
+                info = tarfile.TarInfo(member)
+                info.size = len(data)
+                info.mode = 0o755
+                tar.addfile(info, io.BytesIO(data))
+        (self.downloads / name).write_bytes(buf.getvalue())
+        return hashlib.sha256(buf.getvalue()).hexdigest()
+
+    def sums(self, digest: str, name: str = "tool.tar.gz") -> None:
+        (self.downloads / "sums.txt").write_text(f"{digest}  {name}\n", encoding="utf-8")
+
+    def install(self, pinned: str, sums: str = "https://example.com/sums.txt", kind: str = "archive"):
+        script = (
+            f'. "{SCRIPTS}/install_lib.sh"; '
+            f'fd_install mytool 1.0 "{pinned}" https://example.com/tool.tar.gz tool.tar.gz "{sums}" mytool {kind}'
+        )
+        return run(["bash", "-c", script], self.tmp, self.env)
+
+    def test_installs_when_both_checksums_match(self) -> None:
+        digest = self.archive()
+        self.sums(digest)
+        result = self.install(digest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.bin / "mytool").exists())
+        self.assertTrue(os.access(self.bin / "mytool", os.X_OK))
+        self.assertIn("installed mytool 1.0", result.stdout)
+
+    def test_a_repeat_run_downloads_nothing(self) -> None:
+        digest = self.archive()
+        self.sums(digest)
+        self.assertEqual(self.install(digest).returncode, 0)
+        (self.downloads / "tool.tar.gz").unlink()  # a repeat run must not need it
+        result = self.install(digest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already installed", result.stdout)
+
+    def test_a_pin_that_differs_from_the_download_is_refused(self) -> None:
+        digest = self.archive()
+        self.sums(digest)
+        result = self.install("0" * 64)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("tools/versions.env pins", result.stderr)
+        self.assertFalse((self.bin / "mytool").exists())
+
+    def test_a_checksums_file_that_disagrees_is_refused(self) -> None:
+        digest = self.archive()
+        self.sums("f" * 64)
+        result = self.install(digest)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the release checksums file says", result.stderr)
+        self.assertFalse((self.bin / "mytool").exists())
+
+    def test_an_asset_missing_from_the_checksums_file_is_refused(self) -> None:
+        digest = self.archive()
+        self.sums(digest, name="other.tar.gz")
+        result = self.install(digest)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not listed in the release checksums file", result.stderr)
+
+    def test_a_missing_checksums_file_is_refused(self) -> None:
+        digest = self.archive()
+        result = self.install(digest, sums="https://example.com/absent.txt")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot download", result.stderr)
+
+    def test_a_tool_without_a_checksums_file_uses_the_pin_alone(self) -> None:
+        digest = self.archive()
+        self.assertEqual(self.install(digest, sums="-").returncode, 0)
+        self.assertEqual(self.install("1" * 64, sums="-").returncode, 1)
+
+    def test_a_malformed_pin_is_refused(self) -> None:
+        self.archive()
+        result = self.install("not-a-digest", sums="-")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no valid pinned SHA-256", result.stderr)
+
+    def test_an_archive_with_two_matching_files_is_refused(self) -> None:
+        digest = self.archive(members=("a/mytool", "b/mytool"))
+        result = self.install(digest, sums="-")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("expected exactly one file named mytool", result.stderr)
+
+    def test_an_archive_without_the_binary_is_refused(self) -> None:
+        digest = self.archive(members=("a/other",))
+        self.assertEqual(self.install(digest, sums="-").returncode, 1)
+
+    def test_a_raw_binary_installs_directly(self) -> None:
+        data = b"#!/bin/sh\necho raw\n"
+        (self.downloads / "tool.tar.gz").write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(self.install(digest, sums="-", kind="raw").returncode, 0)
+        self.assertEqual((self.bin / "mytool").read_bytes(), data)
+
+    def test_checksum_lookup_accepts_the_star_form(self) -> None:
+        sums = self.tmp / "s.txt"
+        sums.write_text(f"{'a' * 64} *file.bin\n{'b' * 64}  other.bin\n", encoding="utf-8")
+        script = f'. "{SCRIPTS}/install_lib.sh"; fd_checksum_for "{sums}" file.bin; fd_checksum_for "{sums}" other.bin; fd_checksum_for "{sums}" nope'
+        out = run(["bash", "-c", script], self.tmp, self.env).stdout.split()
+        self.assertEqual(out, ["a" * 64, "b" * 64])
+
+    def test_the_linux_amd64_guard_names_the_tool(self) -> None:
+        script = f'. "{SCRIPTS}/install_lib.sh"; uname() {{ echo Darwin; }}; fd_require_linux_amd64 sometool'
+        result = run(["bash", "-c", script], self.tmp, self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("install sometool yourself", result.stderr)
+
+    def test_versions_file_loads(self) -> None:
+        script = f'. "{SCRIPTS}/install_lib.sh"; fd_load_versions; echo "$GOLANGCI_LINT_VERSION"'
+        result = run(["bash", "-c", script], self.tmp, self.env)
+        self.assertEqual(result.stdout.strip(), versions()["GOLANGCI_LINT_VERSION"])
+        missing = run(["bash", "-c", script], self.tmp, self.env | {"FD_VERSIONS": str(self.tmp / "none.env")})
+        self.assertEqual(missing.returncode, 1)
+
+    def test_a_real_installer_refuses_a_download_with_the_wrong_bytes(self) -> None:
+        """install_gitleaks.sh with a fake download: the pinned digest must reject it."""
+        version = versions()["GITLEAKS_VERSION"]
+        asset = f"gitleaks_{version}_linux_x64.tar.gz"
+        (self.downloads / asset).write_bytes(b"not the real archive")
+        (self.downloads / f"gitleaks_{version}_checksums.txt").write_text("", encoding="utf-8")
+        if os.uname().sysname != "Linux" or os.uname().machine not in {"x86_64", "amd64"}:
+            self.skipTest("the installers support Linux amd64 only")
+        result = run(["bash", str(SCRIPTS / "install_gitleaks.sh")], self.tmp, self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("tools/versions.env pins", result.stderr)
+        self.assertFalse((self.bin / "gitleaks").exists())
+
+
+@needs_bash
+class Pytools(TempDirCase):
+    def test_unknown_group_is_refused(self) -> None:
+        env = self.env | {"FD_TOOLS_BIN": str(self.tmp / "bin")}
+        result = run(["bash", str(SCRIPTS / "install_pytools.sh"), "nonsense"], self.tmp, env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unknown tool group", result.stderr)
+
+
+@needs_bash
+class ValeStyles(TempDirCase):
+    def test_a_bad_lock_line_is_refused(self) -> None:
+        lock = self.tmp / "lock"
+        lock.write_text("Google https://example.com/x.zip nothex\n", encoding="utf-8")
+        result = run(["bash", str(SCRIPTS / "install_vale_styles.sh"), str(lock), str(self.tmp / "styles")], self.tmp, self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("bad line", result.stderr)
+
+    def test_the_real_lock_file_pins_every_package(self) -> None:
+        lines = [
+            line
+            for line in (SCRIPTS / "vale-styles.lock").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")
+        ]
+        self.assertGreaterEqual(len(lines), 2)
+        for line in lines:
+            name, url, digest = line.split()
+            self.assertTrue(url.startswith("https://github.com/errata-ai/"), name)
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            self.assertIn("/releases/download/v", url)
+
+    def test_a_package_that_does_not_match_its_digest_is_refused(self) -> None:
+        zip_path = self.tmp / "Pkg.zip"
+        zip_path.write_bytes(b"PK not really a zip")
+        lock = self.tmp / "lock"
+        lock.write_text(f"Pkg file://{zip_path} {'0' * 64}\n", encoding="utf-8")
+        result = run(["bash", str(SCRIPTS / "install_vale_styles.sh"), str(lock), str(self.tmp / "styles")], self.tmp, self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("does not match its pinned SHA-256", result.stderr)

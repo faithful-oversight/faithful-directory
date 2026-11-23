@@ -1,0 +1,8 @@
+# Allowed licenses for Go modules, as SPDX identifiers (ADR 0012).
+# `fdlint licenses` reads this file. A module passes if one of its license files
+# is on this list (a dual-licensed module may be used under either license).
+allow Apache-2.0 MIT BSD-2-Clause BSD-3-Clause ISC MPL-2.0
+
+# A module whose license was reviewed by hand and is acceptable although it is not
+# on the list goes here, with the reason, in the pull request that adds it:
+#   exception example.com/module reviewed 2026-01-01: <why it is acceptable>

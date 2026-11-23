@@ -1,0 +1,452 @@
+name: CI
+
+# Every job below runs only when the repository variable FD_CI_ENABLED is "true",
+# so nothing runs, and nothing bills, until the owner sets it. See
+# docs/engineering/pipeline.md. Every job calls scripts/check.sh, so a developer
+# runs the same stage locally with `make <stage>` or `scripts/check.sh <stage>`.
+on:
+  pull_request:
+    # "edited" is not a default type. Without it, a changed title keeps its old
+    # check result, and the title becomes the squash commit message.
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+  merge_group:
+  schedule:
+    # Nightly deep checks: long fuzzing, flake detection, mutation testing, all links.
+    - cron: "37 3 * * *"
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      deep:
+        description: Also run the nightly deep jobs
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Never download a different Go toolchain than the one tools/go-version pins.
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  hygiene:
+    name: Hygiene (format, modules, vet, headers, REUSE, fdlint)
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          tools: golangci-lint
+          pytools: lint
+      - run: scripts/check.sh hygiene
+
+  lint:
+    name: Lint (golangci-lint)
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          tools: golangci-lint
+      - run: scripts/check.sh lint
+
+  test:
+    name: Test (Linux, race detector, coverage gate)
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: scripts/check.sh test
+      - name: Keep the coverage profile
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.out
+          if-no-files-found: ignore
+          retention-days: 14
+
+  test-windows:
+    name: Test (Windows)
+    # Windows minutes cost double on private repositories, so this does not run on
+    # pull requests or in the merge queue.
+    if: vars.FD_CI_ENABLED == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: scripts/check.sh test-portable
+
+  audit-catalog:
+    name: Audit catalog and compliance mapping
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: scripts/check.sh audit-catalog
+
+  fuzz:
+    name: Fuzz (20 seconds per target)
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      FD_FUZZ_TIME: 20s
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: scripts/check.sh fuzz
+      - name: Keep the failing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus
+          path: "**/testdata/fuzz/**"
+          if-no-files-found: ignore
+          retention-days: 30
+
+  security-deps:
+    name: Security (vulnerabilities, licenses)
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          tools: osv-scanner trivy
+      - name: Install govulncheck
+        run: scripts/install_govulncheck.sh
+      - name: Cache the Trivy vulnerability database
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ github.run_id }}
+          restore-keys: trivy-db-
+      - run: scripts/check.sh security-deps
+
+  security-code:
+    name: Security (secrets, Semgrep)
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Gitleaks scans the full history.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          go: "false"
+          tools: gitleaks
+          pytools: semgrep
+      - run: scripts/check.sh security-code
+
+  config:
+    name: Workflows and configuration
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          tools: actionlint hadolint kubeconform
+          pytools: lint
+      - run: scripts/check.sh actionlint yamllint shellcheck dockerlint helm workflow-policy pipeline-test
+      - name: zizmor (online audits)
+        run: scripts/check.sh zizmor
+        env:
+          # Only zizmor sees the token. It lets zizmor run its online audits,
+          # such as checks for known-vulnerable actions.
+          GH_TOKEN: ${{ github.token }}
+
+  docs:
+    name: Docs (PyMarkdown, codespell, Vale, links)
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          go: "false"
+          tools: vale lychee
+          pytools: lint
+      - run: scripts/check.sh docs
+
+  package:
+    name: Package (cross-compile, reproducibility, SBOM)
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # git describe stamps the version into the binaries.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          tools: cyclonedx-gomod
+      - run: scripts/check.sh package
+      - name: Keep the binaries, SBOMs and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  pr-checks:
+    name: Pull request (title, sign-off, changelog, size)
+    if: vars.FD_CI_ENABLED == 'true' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # read the current title and labels
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Read the current title and labels
+        # A re-run of a failed job must see the title and labels as they are now,
+        # not as they were when the run started.
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${REPO}/pulls/${NUMBER}" --jq '.title' > "$RUNNER_TEMP/title.txt"
+          {
+            echo "labels<<EOF_LABELS"
+            gh api "repos/${REPO}/pulls/${NUMBER}" --jq '[.labels[].name]'
+            echo "EOF_LABELS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check title, sign-off, changelog and size
+        env:
+          FD_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          FD_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS: ${{ steps.pr.outputs.labels }}
+          # Dependabot commits are exempt only on a pull request Dependabot opened.
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          PR_TITLE="$(cat "$RUNNER_TEMP/title.txt")"
+          export PR_TITLE
+          scripts/check.sh pr
+
+  dependency-review:
+    name: Dependency review
+    # Needs GitHub code security features, which are free once the repository is
+    # public. The condition reads the repository's real visibility, so a wrong
+    # variable cannot switch the review on or off.
+    if: vars.FD_CI_ENABLED == 'true' && github.event_name == 'pull_request' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low
+          # Keep in sync with tools/license-policy.txt.
+          allow-licenses: >-
+            Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, MIT, MPL-2.0
+
+  nightly-deep:
+    name: Nightly (flake detection, minimum Go, all links)
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.deep))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          tools: lychee
+      - name: Flake detection (three shuffled runs with the race detector)
+        run: scripts/check.sh flake
+      - name: Every link, including external ones
+        run: scripts/check.sh links
+        env:
+          FD_LINKS: full
+      - name: Install the oldest supported Go
+        # go.mod declares the minimum language version; prove it still builds and passes.
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.24"
+          cache: false
+      - name: Test with the oldest supported Go
+        run: go test -shuffle=on -count=1 ./...
+
+  nightly-fuzz:
+    name: Nightly (fuzz, 10 minutes per target)
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.deep))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    env:
+      FD_FUZZ_TIME: 10m
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Restore the fuzzing corpus
+        # The Go fuzzing engine keeps what it learns in the build cache's fuzz
+        # directory; keeping it between nights makes each night start where the
+        # last one ended.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build/fuzz
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - run: scripts/check.sh fuzz
+      - name: Keep the failing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus-nightly
+          path: "**/testdata/fuzz/**"
+          if-no-files-found: ignore
+          retention-days: 90
+
+  nightly-mutation:
+    name: Nightly (mutation testing, advisory)
+    # Advisory until a baseline exists: the aggregate reports a failure here as a
+    # warning and does not block.
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.deep))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          tools: gremlins
+      - run: scripts/check.sh mutation
+      - name: Keep the mutation report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-report
+          path: build/mutation.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  all-checks-passed:
+    name: All checks passed
+    if: always() && vars.FD_CI_ENABLED == 'true'
+    needs:
+      - hygiene
+      - lint
+      - test
+      - test-windows
+      - audit-catalog
+      - fuzz
+      - security-deps
+      - security-code
+      - config
+      - docs
+      - package
+      - pr-checks
+      - dependency-review
+      - nightly-deep
+      - nightly-fuzz
+      - nightly-mutation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Require success from every job; allow only intended skips
+        # scripts/check_needs.py lists which jobs run on which events. A missing job
+        # fails the check; a skip passes only where the workflow itself skips it.
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: python3 -I scripts/check_needs.py

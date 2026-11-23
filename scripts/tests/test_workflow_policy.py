@@ -1,0 +1,165 @@
+# SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for the workflow policy check, and the policy applied to this repository's workflows."""
+
+from __future__ import annotations
+
+import unittest
+
+from support import ROOT, SCRIPTS, load_module
+
+policy = load_module("check_workflow_policy", SCRIPTS / "check_workflow_policy.py")
+check_needs = load_module("check_needs_for_policy", SCRIPTS / "check_needs.py")
+
+SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+
+GOOD = f"""\
+name: T
+on:
+  pull_request:
+permissions: {{}}
+jobs:
+  a:
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{SHA} # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo hi
+"""
+
+
+def problems(text: str) -> list[str]:
+    return policy.check_workflow(".github/workflows/t.yml", text)
+
+
+class WorkflowPolicy(unittest.TestCase):
+    def test_a_good_workflow_passes(self) -> None:
+        self.assertEqual(problems(GOOD), [])
+
+    def test_missing_gate(self) -> None:
+        bad = GOOD.replace("    if: vars.FD_CI_ENABLED == 'true'\n", "")
+        self.assertTrue(any("needs 'if' containing" in p for p in problems(bad)))
+
+    def test_gate_must_be_combined_not_replaced(self) -> None:
+        bad = GOOD.replace("vars.FD_CI_ENABLED == 'true'", "github.event_name == 'push'")
+        self.assertTrue(any("needs 'if' containing" in p for p in problems(bad)))
+
+    def test_gate_with_other_conditions_is_fine(self) -> None:
+        good = GOOD.replace("vars.FD_CI_ENABLED == 'true'", "vars.FD_CI_ENABLED == 'true' && github.event_name == 'push'")
+        self.assertEqual(problems(good), [])
+
+    def test_top_level_permissions(self) -> None:
+        bad = GOOD.replace("permissions: {}\n", "permissions:\n  contents: read\n")
+        self.assertTrue(any("top-level 'permissions: {}'" in p for p in problems(bad)))
+        missing = GOOD.replace("permissions: {}\n", "")
+        self.assertTrue(any("top-level 'permissions: {}'" in p for p in problems(missing)))
+
+    def test_job_permissions_and_timeout(self) -> None:
+        bad = GOOD.replace("    permissions:\n      contents: read\n", "").replace("    timeout-minutes: 5\n", "")
+        found = problems(bad)
+        self.assertTrue(any("own permissions block" in p for p in found))
+        self.assertTrue(any("timeout-minutes" in p for p in found))
+
+    def test_reusable_workflow_jobs_need_no_timeout(self) -> None:
+        text = GOOD.split("jobs:")[0] + (
+            "jobs:\n  a:\n    if: vars.FD_CI_ENABLED == 'true'\n    permissions:\n      contents: read\n"
+            "    uses: ./.github/workflows/ci.yml\n"
+        )
+        self.assertEqual(problems(text), [])
+
+    def test_unpinned_action(self) -> None:
+        for ref in ("actions/checkout@v4", "actions/checkout@main", "actions/checkout@" + SHA[:12]):
+            bad = GOOD.replace(f"actions/checkout@{SHA}", ref)
+            self.assertTrue(any("not pinned" in p for p in problems(bad)), ref)
+
+    def test_missing_version_comment(self) -> None:
+        bad = GOOD.replace(" # v7.0.1", "")
+        self.assertTrue(any("version comment" in p for p in problems(bad)))
+
+    def test_third_party_action_is_refused(self) -> None:
+        bad = GOOD.replace(f"actions/checkout@{SHA}", f"astral-sh/setup-uv@{SHA}")
+        self.assertTrue(any("not an allowed action" in p for p in problems(bad)))
+
+    def test_checkout_must_not_persist_credentials(self) -> None:
+        bad = GOOD.replace("persist-credentials: false", "persist-credentials: true")
+        self.assertTrue(any("persist-credentials" in p for p in problems(bad)))
+        missing = GOOD.replace("        with:\n          persist-credentials: false\n", "")
+        self.assertTrue(any("persist-credentials" in p for p in problems(missing)))
+
+    def test_pull_request_target_is_refused(self) -> None:
+        bad = GOOD.replace("  pull_request:\n", "  pull_request_target:\n")
+        self.assertTrue(any("pull_request_target" in p for p in problems(bad)))
+
+    def test_expressions_in_scripts_are_refused(self) -> None:
+        bad = GOOD.replace("echo hi", "echo ${{ github.event.pull_request.title }}")
+        self.assertTrue(any("run script contains" in p for p in problems(bad)))
+
+    def test_secrets_inherit_is_refused(self) -> None:
+        text = GOOD.split("jobs:")[0] + (
+            "jobs:\n  a:\n    if: vars.FD_CI_ENABLED == 'true'\n    permissions: {}\n"
+            "    uses: ./.github/workflows/ci.yml\n    secrets: inherit\n"
+        )
+        self.assertTrue(any("secrets: inherit" in p for p in problems(text)))
+
+    def test_invalid_yaml(self) -> None:
+        self.assertTrue(any("not valid YAML" in p for p in problems("a: [")))
+        self.assertTrue(any("not a workflow" in p for p in problems("- 1\n")))
+        self.assertTrue(any("no jobs" in p for p in problems("on: push\npermissions: {}\n")))
+
+    def test_actions_are_checked_too(self) -> None:
+        good = f"runs:\n  using: composite\n  steps:\n    - uses: actions/cache@{SHA} # v6.1.0\n    - run: echo hi\n    - run: echo ${{{{ inputs.x }}}}\n"
+        found = policy.check_action("a/action.yml", good)
+        self.assertEqual(len(found), 1)
+        self.assertIn("run script contains", found[0])
+        self.assertTrue(policy.check_action("a/action.yml", "name: x\n"))
+
+    def test_aggregate(self) -> None:
+        expected = frozenset({"a", "b"})
+        good = (
+            "jobs:\n  a:\n    name: A\n  b:\n    name: B\n  z:\n    name: All checks passed\n"
+            "    if: always() && vars.FD_CI_ENABLED == 'true'\n    needs: [a, b]\n"
+        )
+        self.assertEqual(policy.check_aggregate("ci.yml", good, expected), [])
+        no_always = good.replace("always() && ", "")
+        self.assertTrue(policy.check_aggregate("ci.yml", no_always, expected))
+        missing = good.replace("needs: [a, b]", "needs: [a]")
+        self.assertTrue(any("must need every other job" in p for p in policy.check_aggregate("ci.yml", missing, expected)))
+        renamed = good.replace("All checks passed", "Done")
+        self.assertTrue(any("exactly one job" in p for p in policy.check_aggregate("ci.yml", renamed, expected)))
+        self.assertTrue(policy.check_aggregate("ci.yml", good, frozenset({"a"})))
+        scalar = good.replace("needs: [a, b]", "needs: a")
+        self.assertTrue(policy.check_aggregate("ci.yml", scalar, expected))
+
+
+class RepositoryWorkflows(unittest.TestCase):
+    """The rules above, applied to the real files."""
+
+    def test_the_repository_follows_its_own_policy(self) -> None:
+        self.assertEqual(policy.main([str(ROOT)]), 0)
+
+    def test_check_needs_matches_ci_jobs(self) -> None:
+        import yaml  # noqa: PLC0415 - only needed here
+
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+        jobs = {name for name, job in doc["jobs"].items() if job.get("name") != "All checks passed"}
+        self.assertEqual(jobs, set(check_needs.EXPECTED))
+
+    def test_aggregate_job_has_the_required_name(self) -> None:
+        import yaml  # noqa: PLC0415
+
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+        names = [job.get("name") for job in doc["jobs"].values()]
+        self.assertEqual(names.count("All checks passed"), 1)
+
+    def test_every_workflow_is_gated_on_the_variable(self) -> None:
+        for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+            self.assertIn("vars.FD_CI_ENABLED == 'true'", path.read_text(encoding="utf-8"), path.name)
+
+
+if __name__ == "__main__":
+    unittest.main()
