@@ -1,0 +1,99 @@
+# Audit events (schema `fd.audit.v1`)
+
+- Status: **[DRAFTED]** 2026-11-22. Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
+- Filip's direction (2026-11-22): verbose audit logs where it counts most, and logging that meets at least the baseline requirements of the ten most common compliance frameworks (PCI DSS, SOX, SOC 2, California privacy law and others).
+
+Faithful Directory supports these requirements. It does not make an organization compliant. Control references appear by identifier only.
+
+## 1. Principles
+
+1. **Verbose about actions, sparing with personal data.** Record everything about *what happened*: who, what, where, when, how, the outcome, and why it was allowed. Record only the personal data needed to identify the people and objects involved. Privacy laws (GDPR, CCPA/CPRA) require data minimization, so detail goes into action context, not personal content.
+2. **Never record secrets.** Passwords, LAPS passwords, BitLocker keys, tokens, private keys and one-time codes are never written to any log. For those, the event records *that* a secret was set, read or rotated, plus a non-reversible fingerprint where that helps investigation.
+3. **Every event is complete on its own.** An analyst reading one event in a SIEM, without Faithful Directory, can tell what happened and why.
+4. **One event per state change, plus one per denied attempt.** Reads of sensitive data (secrets, audit logs, bulk exports) are logged too.
+5. **Tamper-evident.** Every event is chained into the ledger (`seq`, `prev_hash`, `hash`) before delivery. Delivery is at-least-once, so receivers deduplicate on `event_id`.
+6. **Failure is visible.** If the ledger cannot be written, the action fails closed. Delivery backlog is itself monitored and logged.
+
+## 2. Envelope
+
+The canonical form is JSON with OCSF-aligned names ([ADR 0009](../adr/0009-ocsf-events.md)). Faithful Directory-specific fields live under `fd`; OCSF consumers ignore what they do not map. CEF and LEEF encodings are derived from this form.
+
+| Field | Type | Req. | Meaning |
+|---|---|---|---|
+| `schema` | string | yes | `fd.audit.v1` |
+| `event_id` | string | yes | UUIDv7, unique; receivers deduplicate on it |
+| `time` | RFC 3339, UTC, nanoseconds | yes | When the action happened |
+| `observed_time` | RFC 3339 | yes | When Faithful Directory recorded it |
+| `time_sync` | object | yes | `{ "source": "ntp|ptp|host", "synced": bool, "offset_ms": int }`; an unsynced clock is recorded as such |
+| `class_uid`, `class_name` | int, string | yes | OCSF class, for example 3001 Account Change, 3002 Authentication, 3005 User Access Management, 6003 API Activity |
+| `activity_id`, `activity_name` | int, string | yes | OCSF activity within the class |
+| `action` | string | yes | Faithful Directory verb, dotted: `group.member.add`, `secret.laps.read`, `audit.log.read` (catalog in section 4) |
+| `severity_id`, `severity` | int, string | yes | OCSF severity (1 informational … 5 critical) |
+| `status` | `success` \| `failure` \| `denied` \| `pending` | yes | Outcome |
+| `status_code`, `status_detail` | string | on failure/denied | Machine code and plain reason; never contains secrets |
+| `message` | string | yes | One plain sentence, for example "Daniel Ortiz approved Priya Shah's request for Finance Budget (read)" |
+| `actor` | object | yes | Section 3.1 |
+| `src_endpoint` | object | yes for human or API actions | `ip`, `port`, `hostname`, `user_agent`, `device_id`, `device_compliant` |
+| `targets` | array | yes for actions on objects | Section 3.2; may be empty only for system events |
+| `changes` | array | yes for modifications | Section 3.3 |
+| `authorization` | object | yes | Section 3.4 |
+| `correlation` | object | yes | `correlation_uid` (`FD-…`), `traceparent` (W3C), `parent_event_id`, `request_id`, `change_set_id`, `flight_id`, `flight_stage` |
+| `observer` | object | yes | `product`, `version`, `node_id`, `deployment_id`, `tenant_id` (reserved) |
+| `integrity` | object | yes | `seq`, `prev_hash`, `hash` (SHA-256, hex), `checkpoint_id`, `key_id` |
+| `privacy` | object | yes | Section 3.5 |
+| `compliance` | array of strings | yes | Control IDs this event supports, from the mapping table, for example `PCI-DSS-4.0.1:10.2.1.2` |
+
+## 3. Nested objects
+
+### 3.1 Actor
+
+`type` (`user` \| `service` \| `workflow` \| `system`), `uid` (stable internal ID), `name`, `upn`, `domain`, `sid`, `tier`, `roles[]`, `session_uid` (opaque; never the session token), `auth`: `{ method, amr[], assurance (aal1–aal3), mfa: bool, step_up_at }`, `on_behalf_of` (when acting for someone, for example a help desk agent for a caller), `delegated_by`, `workflow_uid` and `workflow_version` for automation.
+
+### 3.2 Target
+
+`type` (`user`, `group`, `computer`, `service_account`, `gmsa`, `ou`, `gpo`, `cert_template`, `intent`, `flight`, `setting`, `audit_log`, `secret`), `uid` (objectGUID or internal ID), `sid`, `dn`, `name`, `domain`, `directory` (`ad`, `okta`, `entra`, `internal`), `tier`, `classification[]` (`privileged`, `personal_data`, `secret`, `audit`, `regulated`).
+
+### 3.3 Change
+
+One entry per attribute: `attribute`, `operation` (`add`, `remove`, `replace`), `before`, `after`. Rules: secrets are never present; attributes classed `secret` carry `"redacted": true` and an optional `fingerprint` (HMAC-SHA-256 with a deployment key, so equal values can be correlated without being reversible). Values longer than 4 KiB are truncated with `"truncated": true` and a SHA-256 of the full value.
+
+### 3.4 Authorization
+
+`decision` (`allow` \| `deny`), `intent_id`, `intent_version`, `policy_ids[]`, `reasons[]`, `approvals[]` (`{ actor_uid, name, at, decision }`), `sod_checked` (bool), `self_approval` (bool, must be false for allowed approvals), `ticket`, `verification` (`{ method, result, at }` for help desk caller verification), `break_glass` (bool).
+
+### 3.5 Privacy
+
+`personal_data[]` (dotted paths of fields in this event that hold personal data), `data_subjects[]` (target person UIDs, used to answer access and deletion requests), `purpose` (`security`, `access_management`, `legal_obligation`), `retention_class` (section 5), `pseudonymized` (bool, set on copies sent to destinations configured for pseudonymization).
+
+## 4. What must be logged
+
+Every action in this catalog emits an event on success, failure and denial. The `compliance` field lists the control IDs; the full mapping is in the [requirements matrix](../compliance/audit-logging-requirements.md).
+
+| Group | Actions |
+|---|---|
+| Sign-in to Faithful Directory | `auth.login`, `auth.logout`, `auth.step_up`, `auth.failure`, `session.revoke`, `break_glass.use` |
+| Identity lifecycle | `user.create`, `user.update`, `user.disable`, `user.enable`, `user.delete`, `user.unlock`, `user.password.reset`, `user.password.set`, `user.mfa.reset`, `user.tap.issue`, `user.sessions.revoke` |
+| Access | `group.create`, `group.delete`, `group.member.add`, `group.member.remove`, `access.request`, `access.decision`, `access.expire`, `elevation.grant`, `elevation.expire`, `review.decision` |
+| Secrets (read is logged) | `secret.laps.read`, `secret.bitlocker.read`, `secret.rotate` |
+| Policy and change | `intent.create`, `intent.version`, `intent.drift.detected`, `flight.create`, `flight.stage`, `flight.promote`, `flight.rollback`, `flight.hold`, `workflow.change`, `workflow.run` |
+| Directory drift | `directory.change.external` (a change made outside Faithful Directory), `directory.change.reverted` |
+| Audit system | `audit.log.read`, `audit.export`, `audit.verify`, `audit.checkpoint`, `audit.start`, `audit.stop`, `audit.delivery.backlog`, `audit.retention.purge` |
+| Platform | `config.change`, `connector.change`, `role.assign`, `role.revoke`, `cert.renew`, `update.start`, `update.rollback`, `backup.run`, `restore.run`, `node.start`, `node.stop`, `time.sync.lost` |
+| Privacy requests | `privacy.request.access`, `privacy.request.delete`, `privacy.request.result` |
+
+## 5. Retention and protection
+
+- Retention is set per `retention_class`; defaults satisfy the longest common requirement in the matrix and are configurable by the customer's own legal or compliance owner. Default profile: 90 days searchable online, 13 months online or nearline, 7 years in a write-once archive. Purges are themselves logged (`audit.retention.purge`).
+- Personal data in archived events can be pseudonymized after a configurable period while keeping the chain verifiable: the ledger hashes a canonical form in which personal fields are replaced by keyed hashes, so pseudonymization never breaks verification.
+- Access to audit data is read-only, role-limited and logged (`audit.log.read`). Nobody, including administrators, can edit or delete events inside the retention period.
+- Time: every node reports clock sync status; loss of sync raises `time.sync.lost`.
+
+## 6. Destination profiles
+
+Each SIEM or archive destination has a profile: encoding (OCSF JSON, CEF, LEEF), field set (`full` or `minimal`), and pseudonymization (on or off). The default for SIEM destinations is `full`, pseudonymization off; for third-party analytics destinations, `minimal` with pseudonymization on.
+
+## 7. Verification in code
+
+- `internal/audit` rejects any event missing a required field for its action (section 2 and the catalog), so an incomplete event cannot be written.
+- A test enumerates the action catalog and fails if any action has no required-field rule or no compliance mapping.
+- A test scans every emitted test event for secret patterns and fails if one appears.
