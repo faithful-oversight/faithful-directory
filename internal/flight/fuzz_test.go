@@ -132,6 +132,8 @@ func checkInvariants(t *testing.T, before, after *Flight, op byte, to Stage, err
 			if before.OneStep {
 				t.Fatal("one-step flight entered a staged stage")
 			}
+		case StageDraft, StageRolledBack, StageFailed:
+			// Covered by the held-flight and approval checks around this switch.
 		}
 		if before.Stage == StageDraft && before.RequiresApproval && after.Stage != StageFailed && after.Stage != StageRolledBack {
 			if before.ApprovedBy == "" || before.ApprovedBy == before.CreatedBy {

@@ -5,8 +5,10 @@ package flight
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -202,13 +204,13 @@ type Flight struct {
 	OneStep          bool      `json:"one_step,omitempty"`
 	RequiresApproval bool      `json:"requires_approval,omitempty"`
 	ApprovedBy       string    `json:"approved_by,omitempty"`
-	ApprovedAt       time.Time `json:"approved_at,omitempty"`
+	ApprovedAt       time.Time `json:"approved_at"`
 	// ReadBackOK records a successful Verify of the one-step change.
 	ReadBackOK bool   `json:"read_back_ok,omitempty"`
 	UndoOf     string `json:"undo_of,omitempty"`
 
 	// Execution progress, persisted so a run can resume.
-	WatchStart       time.Time      `json:"watch_start,omitempty"`
+	WatchStart       time.Time      `json:"watch_start"`
 	Applied          []string       `json:"applied,omitempty"`
 	Verified         []string       `json:"verified,omitempty"`
 	Promoting        bool           `json:"promoting,omitempty"`
@@ -258,14 +260,7 @@ func (f *Flight) Clone() *Flight {
 }
 
 func cloneMap(m map[string]string) map[string]string {
-	if m == nil {
-		return nil
-	}
-	c := make(map[string]string, len(m))
-	for k, v := range m {
-		c[k] = v
-	}
-	return c
+	return maps.Clone(m)
 }
 
 // Step returns the plan step with the given ID.
@@ -279,12 +274,7 @@ func (f *Flight) step(id string) (Step, bool) {
 }
 
 func contains(list []string, id string) bool {
-	for _, v := range list {
-		if v == id {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, id)
 }
 
 // CanaryPlan returns the steps run in the Canary stage, in plan order.
@@ -333,12 +323,12 @@ func (f *Flight) Eligible(now time.Time) bool {
 		f.WatchComplete(now) && f.AllGatesOK()
 }
 
-func checkText(field, s string, max int, required bool) error {
+func checkText(field, s string, limit int, required bool) error {
 	if required && strings.TrimSpace(s) == "" {
 		return fmt.Errorf("%w: %s is required", ErrInvalid, field)
 	}
-	if len(s) > max {
-		return fmt.Errorf("%w: %s exceeds %d bytes", ErrInvalid, field, max)
+	if len(s) > limit {
+		return fmt.Errorf("%w: %s exceeds %d bytes", ErrInvalid, field, limit)
 	}
 	if !utf8.ValidString(s) {
 		return fmt.Errorf("%w: %s is not valid UTF-8", ErrInvalid, field)
@@ -353,6 +343,25 @@ func checkText(field, s string, max int, required bool) error {
 
 // Validate checks a flight definition (not its progress).
 func (f *Flight) Validate() error {
+	if err := f.validateIdentity(); err != nil {
+		return err
+	}
+	if err := f.validatePlan(); err != nil {
+		return err
+	}
+	if len(f.Gates) > maxGates {
+		return fmt.Errorf("%w: more than %d gates", ErrInvalid, maxGates)
+	}
+	for _, g := range f.Gates {
+		if err := validateGate(g); err != nil {
+			return err
+		}
+	}
+	return f.validateShape()
+}
+
+// validateIdentity checks the fields that say what the flight is and who made it.
+func (f *Flight) validateIdentity() error {
 	if !idPattern.MatchString(f.ID) {
 		return fmt.Errorf("%w: id %q", ErrInvalid, f.ID)
 	}
@@ -371,6 +380,11 @@ func (f *Flight) Validate() error {
 	if f.IntentVersion < 0 || (f.IntentID == "" && f.IntentVersion != 0) {
 		return fmt.Errorf("%w: intent version without intent", ErrInvalid)
 	}
+	return nil
+}
+
+// validatePlan checks the step count, each step, and that step IDs are unique.
+func (f *Flight) validatePlan() error {
 	if len(f.Plan) == 0 || len(f.Plan) > maxSteps {
 		return fmt.Errorf("%w: plan must have 1 to %d steps", ErrInvalid, maxSteps)
 	}
@@ -384,14 +398,11 @@ func (f *Flight) Validate() error {
 		}
 		seen[s.ID] = true
 	}
-	if len(f.Gates) > maxGates {
-		return fmt.Errorf("%w: more than %d gates", ErrInvalid, maxGates)
-	}
-	for _, g := range f.Gates {
-		if err := validateGate(g); err != nil {
-			return err
-		}
-	}
+	return nil
+}
+
+// validateShape checks the rules that differ between one-step and staged flights.
+func (f *Flight) validateShape() error {
 	if f.OneStep {
 		if len(f.Plan) != 1 {
 			return fmt.Errorf("%w: a one-step flight has exactly one step", ErrOneStep)
@@ -527,8 +538,7 @@ func NewUndo(orig *Flight, id, createdBy string, now time.Time) (*Flight, error)
 		return nil, fmt.Errorf("%w: %s", ErrIrreversible, strings.Join(irreversible, ", "))
 	}
 	plan := make([]Step, 0, len(orig.Plan))
-	for i := len(orig.Plan) - 1; i >= 0; i-- {
-		s := orig.Plan[i]
+	for _, s := range slices.Backward(orig.Plan) {
 		plan = append(plan, Step{
 			ID: s.ID + ".undo", Description: "Undo: " + s.Description, Target: s.Target,
 			Operation: s.InverseOp, Params: cloneMap(s.InverseParams),

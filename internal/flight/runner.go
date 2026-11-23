@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -88,7 +89,7 @@ func rollbackPending(f *Flight) bool { return f.Rollback != nil && !f.Stage.Term
 const maxMutateAttempts = 5
 
 // mutate loads the flight, applies fn and saves, retrying on revision
-// conflicts. Persistence ignores cancellation so a cancelled run still saves.
+// conflicts. Persistence ignores cancellation so a canceled run still saves.
 func (r *Runner) mutate(ctx context.Context, id string, fn func(*Flight) error) (*Flight, error) {
 	sctx := context.WithoutCancel(ctx)
 	var lastErr error
@@ -246,7 +247,7 @@ func (e *stepError) Unwrap() error { return e.err }
 
 func (r *Runner) stepFailure(ctx context.Context, f *Flight, s Step, phase string, err error) error {
 	if ctx.Err() != nil {
-		// Cancelled mid-step: not a plan failure. Leave the flight resumable.
+		// Canceled mid-step: not a plan failure. Leave the flight resumable.
 		return fmt.Errorf("%s of step %q interrupted: %w", phase, s.ID, ctx.Err())
 	}
 	sinkErr := r.emit(ctx, f, EventStepFailed, func(e *Event) { e.StepID = s.ID; e.Err = phase + ": " + err.Error() })
@@ -329,7 +330,7 @@ func (r *Runner) runOneStep(ctx context.Context, id, actor, reason string) error
 
 // beginRollback records that a rollback has started, then completes it.
 func (r *Runner) beginRollback(ctx context.Context, id, actor, reason string) error {
-	// Rollback must finish even if the caller's context is cancelled.
+	// Rollback must finish even if the caller's context is canceled.
 	dctx := context.WithoutCancel(ctx)
 	f, err := r.mutate(dctx, id, func(f *Flight) error {
 		if f.Rollback == nil {
@@ -360,8 +361,7 @@ func (r *Runner) finishRollback(ctx context.Context, id string) error {
 		return refuse(f, StageRolledBack, ErrWrongStage, "no rollback in progress")
 	}
 	var sinkErrs []error
-	for i := len(f.Applied) - 1; i >= 0; i-- {
-		sid := f.Applied[i]
+	for _, sid := range slices.Backward(f.Applied) {
 		if contains(f.Rollback.Done, sid) {
 			continue
 		}
@@ -397,6 +397,16 @@ func (r *Runner) finishRollback(ctx context.Context, id string) error {
 	return errors.Join(append(sinkErrs, err)...)
 }
 
+// unmarkRolledBack removes sid from the rollback's Done list so that the next
+// resume undoes the step again.
+func (r *Runner) unmarkRolledBack(ctx context.Context, id, sid string) error {
+	_, err := r.mutate(ctx, id, func(f *Flight) error {
+		f.Rollback.Done = slices.DeleteFunc(slices.Clone(f.Rollback.Done), func(d string) bool { return d == sid })
+		return nil
+	})
+	return err
+}
+
 // verifyRollback reads every reversible applied step back. A step that still
 // reads as applied is removed from Done so the next resume undoes it again.
 func (r *Runner) verifyRollback(ctx context.Context, id string) (sinkErr, err error) {
@@ -405,8 +415,8 @@ func (r *Runner) verifyRollback(ctx context.Context, id string) (sinkErr, err er
 		return nil, err
 	}
 	var failures []string
-	for i := len(f.Applied) - 1; i >= 0; i-- {
-		s, ok := f.step(f.Applied[i])
+	for _, applied := range slices.Backward(f.Applied) {
+		s, ok := f.step(applied)
 		if !ok || s.Irreversible {
 			continue
 		}
@@ -415,21 +425,12 @@ func (r *Runner) verifyRollback(ctx context.Context, id string) (sinkErr, err er
 			failures = append(failures, fmt.Sprintf("%s: %v", s.ID, err))
 			continue
 		}
-		if still {
-			failures = append(failures, s.ID+": still applied")
-			sid := s.ID
-			if _, err := r.mutate(ctx, id, func(f *Flight) error {
-				kept := f.Rollback.Done[:0:0]
-				for _, d := range f.Rollback.Done {
-					if d != sid {
-						kept = append(kept, d)
-					}
-				}
-				f.Rollback.Done = kept
-				return nil
-			}); err != nil {
-				return nil, err
-			}
+		if !still {
+			continue
+		}
+		failures = append(failures, s.ID+": still applied")
+		if err := r.unmarkRolledBack(ctx, id, s.ID); err != nil {
+			return nil, err
 		}
 	}
 	if len(failures) > 0 {
@@ -475,7 +476,7 @@ func metricsOf(gates []Gate) []string {
 }
 
 // Watch evaluates the gates on the configured interval until the watch window
-// completes, a gate breaches (automatic rollback), or ctx is cancelled. On
+// completes, a gate breaches (automatic rollback), or ctx is canceled. On
 // cancellation the flight is persisted in Observe and Watch (or Resume) can
 // continue it; the window is measured from the persisted WatchStart.
 func (r *Runner) Watch(ctx context.Context, id string) (Outcome, error) {
@@ -505,39 +506,12 @@ func (r *Runner) watchOnce(ctx context.Context, id string) (Outcome, bool, error
 	if rollbackPending(f) {
 		return OutcomeRolledBack, true, r.finishRollback(ctx, id)
 	}
-	switch f.Stage {
-	case StageObserve:
-	case StageRolledBack:
-		return OutcomeRolledBack, true, nil
-	case StagePromoted:
-		return OutcomePromoted, true, nil
-	default:
-		return "", true, refuse(f, StageObserve, ErrWrongStage, "watch applies to flights in observe")
+	if out, final, err := watchStage(f); final {
+		return out, true, err
 	}
 	now := r.cfg.Engine.clock.Now()
-	samples, serr := r.cfg.Metrics.Samples(ctx, metricsOf(f.Gates))
-	if serr != nil {
-		if ctx.Err() != nil {
-			return "", true, ctx.Err()
-		}
-		// No samples: every gate becomes unknown, which holds the flight.
-		if err := r.emit(ctx, f, EventMetricsFailed, func(e *Event) { e.Err = serr.Error() }); err != nil {
-			return "", true, err
-		}
-		samples = nil
-	}
-	ev := Evaluate(f.Gates, samples, now, r.cfg.Eval)
-	f, err = r.mutate(ctx, id, func(f *Flight) error {
-		f.Gates = ev.Gates
-		f.UpdatedAt = now
-		return nil
-	})
+	ev, err := r.evaluateGates(ctx, id, f, now)
 	if err != nil {
-		return "", true, err
-	}
-	if err := r.emit(ctx, f, EventGatesEvaluated, func(e *Event) {
-		e.Decision, e.Gates, e.Reason = ev.Decision, ev.Gates, strings.Join(ev.Reasons, "; ")
-	}); err != nil {
 		return "", true, err
 	}
 	switch ev.Decision {
@@ -548,8 +522,60 @@ func (r *Runner) watchOnce(ctx context.Context, id string) (Outcome, bool, error
 		if err := r.autoHold(ctx, id, "gate data unknown: "+strings.Join(ev.Reasons, "; ")); err != nil {
 			return "", true, err
 		}
+	case DecisionContinue:
+		// Nothing to do before the window check below.
 	}
-	f, err = r.load(ctx, id)
+	return r.watchVerdict(ctx, id, ev, now)
+}
+
+// watchStage maps the flight's stage to a watch result. final is false only
+// for a flight in Observe, where the watch goes on.
+func watchStage(f *Flight) (out Outcome, final bool, err error) {
+	switch f.Stage {
+	case StageObserve:
+		return "", false, nil
+	case StageRolledBack:
+		return OutcomeRolledBack, true, nil
+	case StagePromoted:
+		return OutcomePromoted, true, nil
+	default:
+		return "", true, refuse(f, StageObserve, ErrWrongStage, "watch applies to flights in observe")
+	}
+}
+
+// evaluateGates samples the metrics, evaluates every gate and stores the
+// result on the flight. A failing metrics source yields no samples, so every
+// gate becomes unknown, which holds the flight.
+func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, now time.Time) (Evaluation, error) {
+	samples, serr := r.cfg.Metrics.Samples(ctx, metricsOf(f.Gates))
+	if serr != nil {
+		if ctx.Err() != nil {
+			return Evaluation{}, ctx.Err()
+		}
+		if err := r.emit(ctx, f, EventMetricsFailed, func(e *Event) { e.Err = serr.Error() }); err != nil {
+			return Evaluation{}, err
+		}
+		samples = nil
+	}
+	ev := Evaluate(f.Gates, samples, now, r.cfg.Eval)
+	f, err := r.mutate(ctx, id, func(f *Flight) error {
+		f.Gates = ev.Gates
+		f.UpdatedAt = now
+		return nil
+	})
+	if err != nil {
+		return Evaluation{}, err
+	}
+	err = r.emit(ctx, f, EventGatesEvaluated, func(e *Event) {
+		e.Decision, e.Gates, e.Reason = ev.Decision, ev.Gates, strings.Join(ev.Reasons, "; ")
+	})
+	return ev, err
+}
+
+// watchVerdict decides the outcome once the gates were evaluated and any
+// automatic hold applied: keep watching, held, or eligible.
+func (r *Runner) watchVerdict(ctx context.Context, id string, ev Evaluation, now time.Time) (Outcome, bool, error) {
+	f, err := r.load(ctx, id)
 	if err != nil {
 		return "", true, err
 	}
@@ -580,7 +606,7 @@ func (r *Runner) autoHold(ctx context.Context, id, reason string) error {
 
 // Promote advances an eligible Observe flight: it applies and verifies the
 // remaining steps, then moves to Promoted. A failing step rolls the whole
-// flight back automatically. A cancelled or held promotion stays in Observe
+// flight back automatically. A canceled or held promotion stays in Observe
 // with Promoting set, and Resume continues it.
 func (r *Runner) Promote(ctx context.Context, id, actor, reason string) error {
 	if err := ctx.Err(); err != nil {

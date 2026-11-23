@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -131,9 +132,10 @@ func (s SID) String() string {
 func (s SID) Bytes() []byte {
 	out := make([]byte, 8+4*len(s.subs))
 	out[0] = 1
-	out[1] = byte(len(s.subs))
-	binary.BigEndian.PutUint16(out[2:4], uint16(s.authority>>32))
-	binary.BigEndian.PutUint32(out[4:8], uint32(s.authority))
+	out[1] = byte(len(s.subs) & math.MaxUint8) // at most maxSubAuthorities
+	var authority [8]byte
+	binary.BigEndian.PutUint64(authority[:], s.authority)
+	copy(out[2:8], authority[2:]) // the low 48 bits, big-endian
 	for i, x := range s.subs {
 		binary.LittleEndian.PutUint32(out[8+4*i:], x)
 	}
@@ -148,7 +150,7 @@ func ParseSIDBytes(b []byte) (SID, error) {
 	}
 	n := int(b[1])
 	sid := SID{authority: uint64(binary.BigEndian.Uint16(b[2:4]))<<32 | uint64(binary.BigEndian.Uint32(b[4:8]))}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		sid.subs = append(sid.subs, binary.LittleEndian.Uint32(b[8+4*i:]))
 	}
 	return sid, nil
@@ -208,7 +210,7 @@ func ParseSID(s string) (SID, error) {
 		if !ok {
 			return SID{}, bad
 		}
-		sid.subs = append(sid.subs, uint32(v))
+		sid.subs = append(sid.subs, uint32(v&math.MaxUint32)) // parsed with 32 bits, so nothing is lost
 	}
 	return sid, nil
 }

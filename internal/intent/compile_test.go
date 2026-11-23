@@ -186,7 +186,7 @@ func TestCompileEscapesUntrustedStrings(t *testing.T) {
 // expected number of statements (each ending in ';' at depth zero).
 func checkCedarShape(src string) error {
 	depth := 0
-	for _, line := range strings.Split(src, "\n") {
+	for line := range strings.SplitSeq(src, "\n") {
 		inStr := false
 		for i := 0; i < len(line); i++ {
 			c := line[i]

@@ -4,6 +4,7 @@
 package intent
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func TestNewVersion(t *testing.T) {
 	if next.Owner != prev.Owner || len(next.Rules) != len(prev.Rules) {
 		t.Fatal("unchanged fields not carried over")
 	}
-	if after, _ := prev.Marshal(); string(after) != string(snapshot) || prev.Status != StatusActive || prev.Version != 12 {
+	if after, _ := prev.Marshal(); !bytes.Equal(after, snapshot) || prev.Status != StatusActive || prev.Version != 12 {
 		t.Fatal("NewVersion modified its input")
 	}
 	// Mutating the new version must not touch the old one.

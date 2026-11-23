@@ -88,7 +88,7 @@ stdlib
 [Ww]orkstreams?
 [Ww]orkpapers?
 bool
-Filip('s)?
+(?i)Filip('s)?
 pakad('s)?
 toledot('s)?
 shaar('s)?
@@ -116,3 +116,12 @@ mkosi
 ntp
 verifier('s)?
 PCI('s)?
+# Product terms and synthetic sample names used in our docs and fixtures.
+ldapx
+Shomer('s)?
+Priya('s)?
+Okonkwo('s)?
+Harborview('s)?
+Elser
+[Cc]anonicalized?
+unkeyed

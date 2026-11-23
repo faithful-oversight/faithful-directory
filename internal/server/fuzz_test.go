@@ -36,7 +36,7 @@ func FuzzCorrelationID(f *testing.F) {
 		var seen string
 		h := chain(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen = CorrelationIDFrom(r.Context()) }),
 			requestContext(newIDSource(strings.NewReader(strings.Repeat("\x09", 1<<12)))))
-		r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 		r.Header["X-Correlation-Id"] = []string{s}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)

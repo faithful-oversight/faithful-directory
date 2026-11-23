@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -140,7 +141,7 @@ func serve(h http.Handler, method, target string, hdr map[string]string, body io
 	if body == nil {
 		body = http.NoBody
 	}
-	r := httptest.NewRequest(method, target, body)
+	r := httptest.NewRequestWithContext(context.Background(), method, target, body)
 	r.RemoteAddr = "192.0.2.10:4321"
 	for k, v := range hdr {
 		r.Header.Set(k, v)
@@ -200,7 +201,7 @@ func writeCertPair(t *testing.T, dir string, serial int64, notAfter time.Time) (
 func atomicWrite(t *testing.T, path string, data []byte, mode os.FileMode) {
 	t.Helper()
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	if err := os.WriteFile(tmp, data, mode); err != nil { //nolint:gosec // G703 false positive: path is built from t.TempDir() by the test itself, no external input
 		t.Fatal(err)
 	}
 	if err := os.Chmod(tmp, mode); err != nil {
@@ -209,4 +210,12 @@ func atomicWrite(t *testing.T, path string, data []byte, mode os.FileMode) {
 	if err := os.Rename(tmp, path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// listenLocal opens a TCP listener on a free loopback port, bound to the test
+// context.
+func listenLocal(t *testing.T) (net.Listener, error) {
+	t.Helper()
+	var lc net.ListenConfig
+	return lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 }

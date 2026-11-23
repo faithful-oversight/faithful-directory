@@ -25,6 +25,6 @@ These rules apply to every AI assistant working in this repository. Human contri
 - Never weaken a check to make it pass: no lowering the coverage threshold, no broad lint ignores, no skipped tests, and no unpinned actions. If a rule is wrong, change it in its own pull request and explain why.
 - Standard library only until an architecture decision record adds a dependency.
 - Never add a dependency without stating why in the pull request. Runtime dependencies must use a license on the allow list that the license check in `scripts/` enforces.
-- Every change to a directory goes through the change engine described in [docs/architecture/overview.md](docs/architecture/overview.md). Unless an architecture decision record says otherwise, the product makes no outbound network connections beyond the configured directories, connectors and SIEM forwarding.
-- Record decisions in `docs/adr/`, not only in chat or commit messages.
+- Every change to a directory goes through the change engine described in [docs/architecture/overview.md](docs/architecture/overview.md). Unless an architecture decision record says otherwise, the product makes no outbound network connections beyond the configured directories, connectors, and SIEM forwarding.
+- Record decisions in `docs/adr/`. Chat and commit messages alone are not enough.
 - State what you did not verify. Do not claim a feature works without a test that proves it.

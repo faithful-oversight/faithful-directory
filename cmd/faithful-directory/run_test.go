@@ -219,7 +219,7 @@ func TestCheckConfigRejectsLooseKeyPermissions(t *testing.T) {
 
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenLocal(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestServeAndShutdown(t *testing.T) {
 
 func TestServeFailsWhenPortBusy(t *testing.T) {
 	t.Parallel()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenLocal(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestCheckConfigStdoutFailure(t *testing.T) {
 
 func TestServeFallsBackToInfoOnUnknownLevel(t *testing.T) {
 	t.Parallel()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenLocal(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,4 +351,12 @@ func TestServeFallsBackToInfoOnUnknownLevel(t *testing.T) {
 	if !strings.Contains(errb.String(), `"level":"INFO"`) {
 		t.Errorf("expected info-level logging: %s", errb.String())
 	}
+}
+
+// listenLocal opens a TCP listener on a free loopback port, bound to the test
+// context.
+func listenLocal(t *testing.T) (net.Listener, error) {
+	t.Helper()
+	var lc net.ListenConfig
+	return lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 }

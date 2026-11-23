@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 )
@@ -158,7 +157,7 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 	default:
 		n, err := strconv.ParseInt(string(data), 10, 64)
 		if err != nil {
-			return fmt.Errorf("intent: value must be a string, an integer or a boolean")
+			return errors.New("intent: value must be a string, an integer or a boolean")
 		}
 		*v = LongValue(n)
 	}

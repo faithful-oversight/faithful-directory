@@ -41,7 +41,7 @@ func isNumericOID(s string) bool {
 		if p == "" || (len(p) > 1 && p[0] == '0') {
 			return false
 		}
-		for i := 0; i < len(p); i++ {
+		for i := range len(p) {
 			if !isDigit(p[i]) {
 				return false
 			}
@@ -83,7 +83,7 @@ func validateAttr(s string, allowRange bool) error {
 		if o == "" {
 			return bad
 		}
-		for i := 0; i < len(o); i++ {
+		for i := range len(o) {
 			if !isKeyChar(o[i]) {
 				return bad
 			}

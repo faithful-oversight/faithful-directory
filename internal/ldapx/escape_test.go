@@ -69,7 +69,7 @@ func TestUnescapeValueErrors(t *testing.T) {
 
 func TestUnhex(t *testing.T) {
 	t.Parallel()
-	for c := 0; c < 256; c++ {
+	for c := range 256 {
 		v, ok := unhex(byte(c))
 		want := strings.IndexByte("0123456789abcdefABCDEF", byte(c)) >= 0
 		if ok != want {

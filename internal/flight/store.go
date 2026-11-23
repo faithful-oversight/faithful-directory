@@ -5,6 +5,7 @@ package flight
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -90,11 +91,8 @@ func (m *MemoryStore) ListByStage(ctx context.Context, stages ...Stage) ([]*Flig
 	defer m.mu.Unlock()
 	var out []*Flight
 	for _, f := range m.flights {
-		for _, s := range stages {
-			if f.Stage == s {
-				out = append(out, f.Clone())
-				break
-			}
+		if slices.Contains(stages, f.Stage) {
+			out = append(out, f.Clone())
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

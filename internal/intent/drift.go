@@ -6,6 +6,7 @@ package intent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -113,12 +114,7 @@ func inScopeRules(in *Intent, g Grant) []Rule {
 }
 
 func has(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, s)
 }
 
 func allowedByAny(rules []Rule, o Object) bool {

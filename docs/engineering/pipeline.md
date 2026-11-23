@@ -95,7 +95,7 @@ macOS runs only in a release.
 | Run | Jobs | Rough Linux-equivalent minutes |
 | --- | --- | --- |
 | Pull request | 12 jobs in parallel, each about 2 to 10 minutes | 60 to 90 |
-| Push to `main` | the pull request jobs plus Windows | 90 to 130 |
+| Push to `main` or `integration/**` | the pull request jobs plus Windows | 90 to 130 |
 | Nightly | the `main` jobs plus about 2 hours of fuzzing, flake detection, and mutation | 300 to 500 |
 | Release | the full suite once, plus one macOS test, and the build | 200 to 250 |
 
@@ -240,7 +240,7 @@ Adding an action: use only GitHub-owned actions. Find the commit SHA of the rele
 commit for annotated tags), and write `uses: owner/repo@<40-character SHA> # vX.Y.Z`. Dependabot
 keeps these current once it is running.
 
-## Custom checks we developed
+## Custom checks developed for this project
 
 ### `fdlint`
 
@@ -336,7 +336,7 @@ Code scanning results from CodeQL and Scorecard also need code scanning enabled 
 
 ## Maintenance
 
-- **Dependabot** opens weekly, grouped updates for Go modules, GitHub Actions and the Python tool
+- **Dependabot** opens weekly, grouped updates for Go modules, GitHub Actions, and the Python tool
   locks. A pull request that bumps an action SHA must keep the version comment current.
 - **Tool upgrades**: change the version and the SHA-256 values together in `tools/versions.env`,
   then run `make tools` and `make all`.

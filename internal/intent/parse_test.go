@@ -203,18 +203,20 @@ func TestMarshalRoundTrip(t *testing.T) {
 
 func TestValueJSON(t *testing.T) {
 	t.Parallel()
-	for in, want := range map[string]string{`"x"`: `"x"`, `7`: `7`, `-7`: `-7`, `true`: `true`, `false`: `false`, ` 5 `: `5`} {
+	for _, c := range []struct{ in, want string }{
+		{`"x"`, `"x"`}, {`7`, `7`}, {`-7`, `-7`}, {`true`, `true`}, {`false`, `false`}, {` 5 `, `5`},
+	} {
 		var v Value
-		if err := json.Unmarshal([]byte(in), &v); err != nil {
-			t.Fatalf("%s: %v", in, err)
+		if err := json.Unmarshal([]byte(c.in), &v); err != nil {
+			t.Fatalf("%s: %v", c.in, err)
 		}
 		out, err := json.Marshal(v)
-		if err != nil || string(out) != want {
-			t.Fatalf("%s: %s %v", in, out, err)
+		if err != nil || string(out) != c.want {
+			t.Fatalf("%s: %s %v", c.in, out, err)
 		}
 	}
 	if _, err := json.Marshal(Value{}); err == nil {
-		t.Fatal("empty value marshalled")
+		t.Fatal("empty value marshaled")
 	}
 	var v Value
 	for _, bad := range []string{`null`, `1.5`, `[]`, `{}`, `"unterminated`, ``} {
@@ -235,9 +237,15 @@ func TestValueJSON(t *testing.T) {
 
 func TestValidIntentID(t *testing.T) {
 	t.Parallel()
-	for id, want := range map[string]bool{"INT-014": true, "INT-0001": true, "INT-1": false, "INT-14": false, "INT-014\n": false, "XINT-014": false, " INT-014": false, "INT-ABC": false} {
-		if ValidIntentID(id) != want {
-			t.Fatalf("%q", id)
+	for _, c := range []struct {
+		id   string
+		want bool
+	}{
+		{"INT-014", true}, {"INT-0001", true}, {"INT-1", false}, {"INT-14", false},
+		{"INT-014\n", false}, {"XINT-014", false}, {" INT-014", false}, {"INT-ABC", false},
+	} {
+		if ValidIntentID(c.id) != c.want {
+			t.Fatalf("%q", c.id)
 		}
 	}
 }
@@ -282,7 +290,7 @@ func FuzzParseIntent(f *testing.F) {
 		if n := strings.Count(out, "\n@intent("); n != len(in.Rules) {
 			t.Fatalf("%d policies for %d rules; text escaped its context:\n%s", n, len(in.Rules), out)
 		}
-		for _, l := range strings.Split(out, "\n") {
+		for l := range strings.SplitSeq(out, "\n") {
 			if strings.HasPrefix(l, "//") && strings.ContainsAny(l, "\r\u2028\u2029") {
 				t.Fatal("comment contains a line break")
 			}
@@ -307,8 +315,8 @@ func readTestdata(name string) ([]byte, error) {
 }
 
 func manyActions(n int) string {
-	var out []string
-	for i := 0; i < n; i++ {
+	out := make([]string, 0, n)
+	for i := range n {
 		out = append(out, `"a`+strings.Repeat("b", i)+`"`)
 	}
 	return strings.Join(out, ",")

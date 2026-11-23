@@ -16,3 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Flights and intents, the staged-change and drift model.
 - Server skeleton.
 - Repository policy and governance files: license, notice, contribution, security, conduct, support, agent rules, issue and pull request templates, and REUSE annotations.
+
+### Changed
+
+- Cleanup from the first full pipeline run: Windows-portable server tests (signal test moved to a Unix-only file), lint findings fixed across the core packages, REUSE annotations for `go.mod` and the Cedar golden files, Markdown code-fence languages, Vale wording and vocabulary fixes, and CI now also runs on pushes to `integration/**`.

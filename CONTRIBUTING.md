@@ -45,7 +45,7 @@ Run one stage at a time with `scripts/check.sh <stage>`. The stage names are def
 
 ## Code standards
 
-- **Layout:** `cmd/<binary>/main.go` stays thin. Logic lives in `internal/<package>`. There is no `pkg/` until there is a public API.
+- **Layout:** `cmd/<binary>/main.go` stays thin. Logic lives in `internal/<package>`. Do not add `pkg/` until there is a public API.
 - **Headers:** every Go source file starts with these two lines:
 
   ```go

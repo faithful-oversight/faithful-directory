@@ -36,6 +36,8 @@ func readyFlight(t *testing.T, stage Stage, oneStep bool) *Flight {
 		for i := range f.Gates {
 			f.Gates[i].Status = GateOK
 		}
+	case StageDraft, StagePromoted, StageRolledBack, StageFailed:
+		// No execution progress to preset.
 	}
 	if oneStep {
 		f.Applied, f.Verified, f.ReadBackOK = []string{"c1"}, []string{"c1"}, true
@@ -157,10 +159,10 @@ func TestPrerequisites(t *testing.T) {
 		{"promotion steps unverified", mod(StageObserve, func(f *Flight) { f.Verified = []string{"c1", "c2"} }), StagePromoted, ErrIllegalTransition},
 		{"rollback pending blocks forward", mod(StageCanary, func(f *Flight) { f.Rollback = &RollbackState{} }), StageObserve, ErrRollbackPending},
 		{"rollback needs all steps undone", mod(StageCanary, func(f *Flight) { f.Rollback = &RollbackState{Done: []string{"c2"}} }), StageRolledBack, ErrRollbackPending},
-		{"rollback without rollback state", mod(StageCanary, func(f *Flight) {}), StageRolledBack, ErrRollbackPending},
+		{"rollback without rollback state", mod(StageCanary, func(*Flight) {}), StageRolledBack, ErrRollbackPending},
 		{"rollback with nothing applied", mod(StageCanary, func(f *Flight) { f.Applied = nil }), StageRolledBack, nil},
 		{"failed after apply", mod(StageDraft, func(f *Flight) { f.Applied = []string{"c1"} }), StageFailed, ErrIllegalTransition},
-		{"invalid target", mod(StageDraft, func(f *Flight) {}), Stage("bogus"), ErrIllegalTransition},
+		{"invalid target", mod(StageDraft, func(*Flight) {}), Stage("bogus"), ErrIllegalTransition},
 		{"one-step without readback", func() *Flight {
 			f := readyFlight(t, StageDraft, true)
 			f.ReadBackOK = false
@@ -404,7 +406,7 @@ func TestPromotedNeverMutatedAndUndoIsNewFlight(t *testing.T) {
 	if !u.RequiresApproval {
 		t.Fatal("an undo must be approved like any change")
 	}
-	var ids []string
+	ids := make([]string, 0, len(u.Plan))
 	for _, s := range u.Plan {
 		ids = append(ids, s.ID)
 	}
@@ -474,7 +476,7 @@ func TestValidate(t *testing.T) {
 		{"step too many params", mut(func(s *Spec) {
 			s.Plan = clonePlan(s.Plan)
 			m := map[string]string{}
-			for i := 0; i < 65; i++ {
+			for i := range 65 {
 				m[strings.Repeat("k", i+1)] = "v"
 			}
 			s.Plan[0].InverseParams = m
@@ -495,13 +497,13 @@ func TestValidate(t *testing.T) {
 		{"gate negative age", mut(func(s *Spec) { s.Gates = []Gate{{Name: "n", Metric: "m", Comparator: LE, MaxAge: -1}} })},
 		{"too many gates", mut(func(s *Spec) {
 			s.Gates = nil
-			for i := 0; i < 65; i++ {
+			for range 65 {
 				s.Gates = append(s.Gates, Gate{Name: "n", Metric: "m", Comparator: LE})
 			}
 		})},
 		{"too many steps", mut(func(s *Spec) {
 			s.Plan = nil
-			for i := 0; i < 1001; i++ {
+			for i := range 1001 {
 				st := testPlan()[0]
 				st.ID = "s" + strings.Repeat("a", i%30) + string(rune('0'+i%10)) + strings.Repeat("b", i/30%20)
 				s.Plan = append(s.Plan, st)

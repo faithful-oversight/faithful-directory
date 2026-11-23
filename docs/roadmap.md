@@ -1,7 +1,7 @@
-# Faithful Directory — delivery roadmap and working method
+# Faithful Directory: delivery roadmap and working method
 
 - Status: **[PLANNED]** 2026-11-21. Phases and order are a proposal for Filip.
-- Goal (Filip, 2026-11-21): a full, polished product from the start, covering AD plus Okta, Entra ID and other sensible connectors.
+- Goal (Filip, 2026-11-21): a full, polished product from the start, covering AD plus Okta, Entra ID, and other sensible connectors.
 
 "Polished from the start" is met by making each release complete for what it covers (docs, tests, threat model, signed release) rather than by shipping everything at once. Read-only capability comes first, because it is useful on day one and cannot damage a directory.
 
@@ -9,13 +9,13 @@
 
 | Phase | Release | Scope | Exit criteria |
 |---|---|---|---|
-| 0. Foundation | — | Repo `faithful-oversight/faithful-directory`; Go scaffold flavor (ADR 0012); CI, release and supply-chain pipeline; docs site; spikes for ADR 0005 (Cedar), 0007 (workflow library) and 0011 (appliance OS) | All checks green; spike results recorded as accepted ADRs |
-| 1. Read-only core | 0.1 | Server, embedded UI shell, OIDC sign-in, PostgreSQL, AD connector (read), identity explorer with effective access and blast radius, audit ledger, OCSF events to SIEM, binary and container forms | Runs against a Samba AD test domain in CI and a real lab domain; ledger verifies offline |
+| 0. Foundation | — | Repo `faithful-oversight/faithful-directory`; Go scaffold flavor (ADR 0012); CI, release and supply chain pipeline; docs site; spikes for ADR 0005 (Cedar), 0007 (workflow library) and 0011 (appliance OS) | All checks green; spike results recorded as accepted ADRs |
+| 1. Read-only core | 0.1 | Server, embedded UI shell, OIDC sign-in, PostgreSQL, AD connector (read), identity explorer with effective access and blast radius, audit ledger, OCSF events to SIEM, and binary and container forms | Runs against a Samba AD test domain in CI and a real lab domain; ledger verifies offline |
 | 2. Safe change engine | 0.2 | Change sets (plan, preview, policy, approve, execute, verify, undo); Cedar policy pack; help desk console (unlock, reset to verified channel, caller verification); self-service password and MFA enrollment; JIT elevation | Every write path has preview, policy and undo tests; help desk guardrail tests |
 | 3. Cloud directories | 0.3 | Okta and Entra ID connectors; person-to-account correlation; leaver revocation across all three | Contract tests against recorded API responses plus live developer tenants |
 | 4. Posture | 0.4 | Check packs, findings view, safe remediation with canary and rollback; merilo, mishpat and toledot as analyzers (ADR 0010) | Each check has a positive and negative test fixture; no check passes on missing data |
 | 5. Lifecycle automation | 0.5 | Durable workflows; joiner, mover, leaver templates; HR sources; ITSM; access request catalog | Workflow survives forced restarts mid-run in tests |
-| 6. Assurance | 0.6 | Evidence packs, access reviews (shaar), population reconciliation (pakad), auditor and leadership views | Evidence packs reproduce byte for byte from the same data |
+| 6. Assurance | 0.6 | Evidence packs, access reviews (shaar), population reconciliation (pakad), auditor, and leadership views | Evidence packs reproduce byte for byte from the same data |
 | 7. Platform | 0.7 | Helm chart, appliance images, TUF-based safe update with automatic rollback, ACME and AD CS certificates, HA, backup with restore tests, fdir-agent | Update rollback proven by a deliberately failing release in CI |
 | 8. Hardening and 1.0 | 1.0 | Load tests at the sizing target, external-style review, accessibility audit, full docs | Public-readiness gate in `knowledge/14` passed |
 | Optional | 1.x | AI assist (ADR 0013) | Passes gvul checks; prompt-injection test suite |
@@ -26,10 +26,10 @@ Platform pieces (signed releases, migrations that allow rollback, certificate ha
 
 Work must survive a daily or weekly usage limit at any point.
 
-1. **Checkpoint file:** `CHECKPOINT.md` in the product repo (here: [CHECKPOINT.md](../CHECKPOINT.md) until the repo exists) records the current phase, the last finished task, the next task, open branches and PRs, and anything half-done.
+1. **Checkpoint file:** `CHECKPOINT.md` in the product repo (here, [CHECKPOINT.md](../CHECKPOINT.md) until the repo exists) records the current phase, the last finished task, the next task, open branches and PRs, and anything half-done.
 2. **Small tasks:** each task is sized to finish, test and commit well inside one session (roughly one package or one feature slice). No task leaves the tree failing.
 3. **Commit early:** work is committed to a `claude/<topic>` branch at every green step and pushed, so nothing lives only in a session.
-4. **Resume rule:** a new session reads `CHECKPOINT.md`, fetches `main`, lists open PRs, then continues the "next task". This is added to the product repo's `AGENTS.md`.
+4. **Resume rule:** a new session reads `CHECKPOINT.md`, fetches `main`, lists open PRs, then continues the "next task." This is added to the product repo's `AGENTS.md`.
 5. **Near the limit:** stop at the next green commit, update `CHECKPOINT.md`, push. Never start a migration, release or rebase in the last part of a session.
 
 ## Model use (cost balance)

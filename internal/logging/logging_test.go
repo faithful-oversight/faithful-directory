@@ -153,7 +153,7 @@ func TestWithGroupSensitive(t *testing.T) {
 
 func TestRedactsByValuePattern(t *testing.T) {
 	t.Parallel()
-	cases := map[string]string{
+	cases := map[string]string{ //nolint:gosec // G101 false positive: synthetic secrets that feed the redactor under test
 		"bearer":       "request failed with header Bearer abc123.def-456_ghi",
 		"bearer lower": "got bearer abc123def",
 		"jwt":          "token was " + jwt + " ok",

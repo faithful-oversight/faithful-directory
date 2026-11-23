@@ -235,7 +235,7 @@ func EscapeDNValue(s string) string {
 				b.WriteByte(s[i])
 			}
 		case !unicode.IsPrint(r):
-			for j := 0; j < size; j++ {
+			for j := range size {
 				writeHex(&b, s[i+j])
 			}
 		default:
@@ -330,25 +330,13 @@ func (p *dnParser) stringValue(typ string) (AVA, error) {
 		if c == ',' || c == '+' {
 			break
 		}
-		trailingSpace = false
-		switch {
-		case c == '\\':
-			b, n, err := p.escape()
-			if err != nil {
-				return AVA{}, err
-			}
-			val = append(val, b)
-			p.pos += n
-			continue
-		case c == ' ' && p.pos == start:
-			return AVA{}, p.errf("unescaped leading space")
-		case c == ' ':
-			trailingSpace = true
-		case c == '"' || c == '<' || c == '>' || c == ';' || c == 0:
-			return AVA{}, p.errf("unescaped special character %q", c)
+		b, n, space, err := p.valueChar(c, start)
+		if err != nil {
+			return AVA{}, err
 		}
-		val = append(val, c)
-		p.pos++
+		val = append(val, b)
+		p.pos += n
+		trailingSpace = space
 	}
 	if trailingSpace {
 		return AVA{}, p.errf("unescaped trailing space")
@@ -357,6 +345,24 @@ func (p *dnParser) stringValue(typ string) (AVA, error) {
 		return AVA{}, p.errf("value is not valid UTF-8")
 	}
 	return AVA{typ: typ, val: string(val)}, nil
+}
+
+// valueChar decodes the byte c at p.pos of a string value that began at start.
+// It returns the decoded byte, how many input bytes it used, and whether it
+// was an unescaped space (which must not end the value).
+func (p *dnParser) valueChar(c byte, start int) (b byte, n int, space bool, err error) {
+	switch {
+	case c == '\\':
+		b, n, err = p.escape()
+		return b, n, false, err
+	case c == ' ' && p.pos == start:
+		return 0, 0, false, p.errf("unescaped leading space")
+	case c == ' ':
+		return c, 1, true, nil
+	case c == '"' || c == '<' || c == '>' || c == ';' || c == 0:
+		return 0, 0, false, p.errf("unescaped special character %q", c)
+	}
+	return c, 1, false, nil
 }
 
 // escape decodes the escape at p.pos and returns the byte and its length.

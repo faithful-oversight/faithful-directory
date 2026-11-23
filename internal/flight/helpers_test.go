@@ -241,10 +241,18 @@ type rig struct {
 
 func newRig(t *testing.T, pol Policy) *rig {
 	t.Helper()
+	return newRigOver(t, pol, newClock(), NewMemoryStore())
+}
+
+// newRigOver builds a rig with a fresh engine, runner, sink and executor over
+// the given clock and store. Passing an existing rig's clock and store
+// simulates a process restart.
+func newRigOver(t *testing.T, pol Policy, clk *fakeClock, store *MemoryStore) *rig {
+	t.Helper()
 	if pol == nil {
 		pol = allowAll
 	}
-	r := &rig{t: t, clk: newClock(), sink: &recSink{}, store: NewMemoryStore(), exec: newExec(), policy: pol}
+	r := &rig{t: t, clk: clk, sink: &recSink{}, store: store, exec: newExec(), policy: pol}
 	r.met = &fakeMetrics{clk: r.clk, step: time.Minute, gen: healthy}
 	eng, err := NewEngine(pol, r.clk, r.sink)
 	if err != nil {

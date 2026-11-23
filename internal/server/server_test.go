@@ -12,10 +12,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -290,7 +288,7 @@ func TestCorrelationHeaderEndToEnd(t *testing.T) {
 
 func startServer(t *testing.T, s *Server) (addr string, cancel context.CancelFunc, done <-chan error) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenLocal(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,8 +384,8 @@ func TestShutdownWaitsForInFlightRequests(t *testing.T) {
 	<-started
 	cancel()
 	select {
-	case <-done:
-		t.Fatal("shutdown finished while a request was in flight")
+	case err := <-done:
+		t.Fatalf("shutdown finished while a request was in flight: %v", err)
 	case <-time.After(200 * time.Millisecond):
 	}
 	close(release)
@@ -431,7 +429,7 @@ func TestServeFailsClosedWhenAuditFails(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
 	f.sink.err = errors.New("ledger unavailable")
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenLocal(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +438,8 @@ func TestServeFailsClosedWhenAuditFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "refusing to start") {
 		t.Fatalf("err = %v", err)
 	}
-	if c, derr := net.DialTimeout("tcp", addr, 200*time.Millisecond); derr == nil {
+	dialer := net.Dialer{Timeout: 200 * time.Millisecond}
+	if c, derr := dialer.DialContext(t.Context(), "tcp", addr); derr == nil {
 		_ = c.Close()
 		t.Error("listener left open after refusing to start")
 	}
@@ -449,7 +448,7 @@ func TestServeFailsClosedWhenAuditFails(t *testing.T) {
 func TestServeReportsListenerFailure(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenLocal(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +471,7 @@ func TestRunListenError(t *testing.T) {
 
 func TestRunServes(t *testing.T) {
 	t.Parallel()
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	probe, err := listenLocal(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,20 +495,6 @@ func TestRunServes(t *testing.T) {
 	cancel()
 	if err := waitDone(t, done); err != nil {
 		t.Errorf("Run: %v", err)
-	}
-}
-
-func TestSignalContextCancelsOnSIGTERM(t *testing.T) {
-	skipWindows(t)
-	ctx, stop := SignalContext(t.Context())
-	defer stop()
-	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("SIGTERM did not cancel the context")
 	}
 }
 

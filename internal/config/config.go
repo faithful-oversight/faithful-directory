@@ -29,7 +29,7 @@ const Redacted = "[set]"
 type Duration time.Duration
 
 // D returns the value as a time.Duration.
-func (d *Duration) D() time.Duration { return time.Duration(*d) }
+func (d Duration) D() time.Duration { return time.Duration(d) }
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (d *Duration) UnmarshalJSON(b []byte) error {

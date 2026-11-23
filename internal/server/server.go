@@ -269,7 +269,8 @@ func (s *Server) startAttrs(ln net.Listener) map[string]string {
 // Run listens on the configured address and serves until ctx is canceled,
 // then shuts down gracefully.
 func (s *Server) Run(ctx context.Context) error {
-	ln, err := net.Listen("tcp", s.cfg.Server.Listen)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", s.cfg.Server.Listen)
 	if err != nil {
 		return fmt.Errorf("server: listen: %w", err)
 	}
@@ -332,14 +333,22 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
 		_ = srv.Close()
-		<-errCh
+		s.awaitServe(errCh)
 		s.recordStop(bg, StatusFailure, "shutdown_timeout", "graceful shutdown timed out; connections closed")
 		return fmt.Errorf("%w: %w", ErrShutdownTimeout, err)
 	}
-	<-errCh
+	s.awaitServe(errCh)
 	s.recordStop(bg, StatusSuccess, "", "server stopped")
 	s.log.Info("shutdown complete")
 	return nil
+}
+
+// awaitServe waits for the serve goroutine to return after a shutdown.
+// http.ErrServerClosed is the expected result; anything else is logged.
+func (s *Server) awaitServe(errCh <-chan error) {
+	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		s.log.Warn("serve returned an unexpected error during shutdown", slog.String("error", err.Error()))
+	}
 }
 
 func (s *Server) recordStop(ctx context.Context, status, code, detail string) {

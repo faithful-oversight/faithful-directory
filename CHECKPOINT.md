@@ -3,7 +3,7 @@
 Read this first when resuming work. Update it before ending any session.
 
 - Updated: 2026-11-22 (Claude, main session)
-- Phase: **0 — foundation** ([plan](docs/engineering/phase-0-plan.md))
+- Phase: **0—foundation** ([plan](docs/engineering/phase-0-plan.md))
 - Branch: `claude/phase-0-foundation` (PR to `main` when the workstreams below are integrated and reviewed)
 - CI: workflows are committed but gated by the repository variable `FD_CI_ENABLED`; they do not run until Filip sets it to `true`.
 

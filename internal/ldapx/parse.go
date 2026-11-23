@@ -183,12 +183,9 @@ func (p *parser) wildcard(attr, value string) (*node, error) {
 	return n, nil
 }
 
-func (p *parser) extensible(attr, rest string) (*node, error) {
-	head, value, found := strings.Cut(rest, ":=")
-	if !found {
-		return nil, p.errf("expected ':='")
-	}
-	n := &node{kind: kExt, attr: attr}
+// extensibleOptions reads the optional ":dn" and ":rule" parts that sit
+// between the attribute and ":=" into n.
+func (p *parser) extensibleOptions(n *node, head string) error {
 	var parts []string
 	if head != "" {
 		parts = strings.Split(head[1:], ":")
@@ -201,11 +198,23 @@ func (p *parser) extensible(attr, rest string) (*node, error) {
 	case 0:
 	case 1:
 		if parts[0] == "" {
-			return nil, p.errf("empty matching rule")
+			return p.errf("empty matching rule")
 		}
 		n.rule = parts[0]
 	default:
-		return nil, p.errf("malformed extensible match")
+		return p.errf("malformed extensible match")
+	}
+	return nil
+}
+
+func (p *parser) extensible(attr, rest string) (*node, error) {
+	head, value, found := strings.Cut(rest, ":=")
+	if !found {
+		return nil, p.errf("expected ':='")
+	}
+	n := &node{kind: kExt, attr: attr}
+	if err := p.extensibleOptions(n, head); err != nil {
+		return nil, err
 	}
 	if n.attr == "" && n.rule == "" {
 		return nil, p.errf("extensible match needs an attribute or a rule")

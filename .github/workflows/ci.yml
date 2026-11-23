@@ -10,7 +10,8 @@ on:
     # check result, and the title becomes the squash commit message.
     types: [opened, synchronize, reopened, edited]
   push:
-    branches: [main]
+    # integration/** covers a long-lived integration branch the owner may use.
+    branches: [main, "integration/**"]
   merge_group:
   schedule:
     # Nightly deep checks: long fuzzing, flake detection, mutation testing, all links.

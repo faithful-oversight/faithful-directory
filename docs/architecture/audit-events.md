@@ -75,7 +75,7 @@ One entry per attribute: `attribute`, `operation` (`add`, `remove`, `replace`), 
 
 ## 4. What must be logged
 
-Every action in this catalog emits an event on success, failure and denial. The `compliance` field lists the control IDs; the full mapping is in the [requirements matrix](../compliance/audit-logging-requirements.md).
+Every action in this catalog emits an event on success, failure, and denial. The `compliance` field lists the control IDs; the full mapping is in the [requirements matrix](../compliance/audit-logging-requirements.md).
 
 | Group | Actions |
 |---|---|

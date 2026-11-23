@@ -119,12 +119,12 @@ func TestBuilders(t *testing.T) {
 func TestBuilderErrors(t *testing.T) {
 	t.Parallel()
 	deep := Eq("a", "b")
-	for i := 0; i < MaxFilterDepth; i++ {
+	for range MaxFilterDepth {
 		deep = Not(deep)
 	}
 	huge := Eq("a", strings.Repeat("x", MaxFilterLength))
 	share := Eq("a", strings.Repeat("x", 1000))
-	for i := 0; i < 25; i++ {
+	for range 25 {
 		share = And(share, share) // exponential if not bounded
 	}
 	tests := []struct {
@@ -203,9 +203,9 @@ func TestEqualDifferences(t *testing.T) {
 
 func TestImmutability(t *testing.T) {
 	t.Parallel()
-	any := []string{"b"}
-	f := Substring("cn", "a", any, "c")
-	any[0] = "evil)(x=*"
+	parts := []string{"b"}
+	f := Substring("cn", "a", parts, "c")
+	parts[0] = "evil)(x=*"
 	if got := f.String(); got != "(cn=a*b*c)" {
 		t.Fatalf("caller mutation leaked: %q", got)
 	}
@@ -342,7 +342,7 @@ func TestParseWideFilter(t *testing.T) {
 	t.Parallel()
 	var sb strings.Builder
 	sb.WriteString("(|")
-	for i := 0; i < 500; i++ {
+	for range 500 {
 		sb.WriteString("(cn=a)")
 	}
 	sb.WriteString(")")

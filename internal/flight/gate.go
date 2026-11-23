@@ -100,7 +100,7 @@ func Evaluate(gates []Gate, samples []Sample, now time.Time, opts EvalOptions) E
 		case !ok || now.Sub(s.At) > maxAge:
 			g.Status = GateUnknown
 			unknown = true
-			ev.Reasons = append(ev.Reasons, fmt.Sprintf("%s: no fresh sample", g.Name))
+			ev.Reasons = append(ev.Reasons, g.Name+": no fresh sample")
 		case !g.Comparator.holds(s.Value, g.Limit):
 			g.Status = GateBreach
 			breach = true

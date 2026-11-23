@@ -39,7 +39,7 @@ func NewTLSConfig(cfg config.TLSConfig, rl *CertReloader) *tls.Config {
 	if cfg.MinVersion == "1.3" {
 		minVersion = tls.VersionTLS13
 	}
-	return &tls.Config{ //nolint:gosec // MinVersion is TLS 1.2 or 1.3, chosen above
+	return &tls.Config{
 		MinVersion:       minVersion,
 		CipherSuites:     append([]uint16(nil), cipherSuites...),
 		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384},

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -60,12 +61,7 @@ var edges = map[Stage][]Stage{
 // CanTransition reports whether the stage graph has an edge from to. It is the
 // pure graph only; CheckTransition adds the flight-specific rules.
 func CanTransition(from, to Stage) bool {
-	for _, t := range edges[from] {
-		if t == to {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(edges[from], to)
 }
 
 func isSafetyMove(to Stage) bool { return to == StageRolledBack || to == StageFailed }
@@ -98,6 +94,20 @@ func rolledBackAll(f *Flight) bool {
 // effects, whether f may move to the given stage at now. Every refusal is a
 // *TransitionError wrapping one of the package sentinels.
 func CheckTransition(f *Flight, to Stage, now time.Time) error {
+	if err := checkGeneralRules(f, to); err != nil {
+		return err
+	}
+	if f.Stage == StageDraft {
+		if err := checkFromDraft(f, to); err != nil {
+			return err
+		}
+	}
+	return checkTargetRules(f, to, now)
+}
+
+// checkGeneralRules holds the refusals that apply to every transition: the
+// flight is live, the edge exists, no rollback is pending and no hold blocks it.
+func checkGeneralRules(f *Flight, to Stage) error {
 	if f.Stage.Terminal() {
 		return refuse(f, to, ErrTerminal, "flight already ended")
 	}
@@ -110,12 +120,14 @@ func CheckTransition(f *Flight, to Stage, now time.Time) error {
 	if f.Held && !isSafetyMove(to) {
 		return refuse(f, to, ErrHeld, "held by "+f.HeldBy)
 	}
-	if f.Stage == StageDraft {
-		if err := checkFromDraft(f, to); err != nil {
-			return err
-		}
-	}
+	return nil
+}
+
+// checkTargetRules holds the refusals specific to the stage being entered.
+func checkTargetRules(f *Flight, to Stage, now time.Time) error {
 	switch to {
+	case StageDraft:
+		// No edge leads back to draft; checkGeneralRules already refused it.
 	case StageCanary:
 		if f.OneStep {
 			return refuse(f, to, ErrOneStep, "one-step flights skip the canary")
@@ -125,14 +137,7 @@ func CheckTransition(f *Flight, to Stage, now time.Time) error {
 			return refuse(f, to, ErrIllegalTransition, "canary steps are not all verified")
 		}
 	case StagePromoted:
-		if f.Stage == StageObserve {
-			if !f.Eligible(now) {
-				return refuse(f, to, ErrNotEligible, "watch window open or gates not ok")
-			}
-			if !allIn(f.PromotePlan(), f.Verified) {
-				return refuse(f, to, ErrIllegalTransition, "promotion steps are not all verified")
-			}
-		}
+		return checkPromotion(f, now)
 	case StageRolledBack:
 		if !rolledBackAll(f) {
 			return refuse(f, to, ErrRollbackPending, "applied steps have not all been rolled back")
@@ -141,6 +146,21 @@ func CheckTransition(f *Flight, to Stage, now time.Time) error {
 		if len(f.Applied) > 0 {
 			return refuse(f, to, ErrIllegalTransition, "steps were applied; roll back instead")
 		}
+	}
+	return nil
+}
+
+// checkPromotion applies the extra rules for leaving Observe for Promoted.
+// Promotion straight from draft (one-step flights) is covered by checkFromDraft.
+func checkPromotion(f *Flight, now time.Time) error {
+	if f.Stage != StageObserve {
+		return nil
+	}
+	if !f.Eligible(now) {
+		return refuse(f, StagePromoted, ErrNotEligible, "watch window open or gates not ok")
+	}
+	if !allIn(f.PromotePlan(), f.Verified) {
+		return refuse(f, StagePromoted, ErrIllegalTransition, "promotion steps are not all verified")
 	}
 	return nil
 }
@@ -158,6 +178,8 @@ func checkFromDraft(f *Flight, to Stage) error {
 		if !f.OneStep || len(f.Applied) == 0 {
 			return refuse(f, to, ErrIllegalTransition, "nothing was applied to roll back from draft")
 		}
+	case StageDraft, StageCanary, StageObserve, StageFailed:
+		// No draft-specific rule beyond approval, below.
 	}
 	if (to == StageCanary || to == StagePromoted) && f.RequiresApproval {
 		if f.ApprovedBy == "" {
@@ -277,10 +299,10 @@ func (e *Engine) commit(ctx context.Context, f *Flight, to Stage, actor, reason 
 	switch to {
 	case StageObserve:
 		n.WatchStart = now
-	case StagePromoted:
+	case StagePromoted, StageRolledBack:
 		n.Promoting = false
-	case StageRolledBack:
-		n.Promoting = false
+	case StageDraft, StageCanary, StageFailed:
+		// No stage-specific bookkeeping.
 	}
 	ev := eventFor(EventFlightTransition, f, now)
 	ev.To, ev.Actor, ev.Reason = to, actor, reason

@@ -180,7 +180,7 @@ func TestDriftOrderingAndIDs(t *testing.T) {
 	if err != nil || len(got) != 4 {
 		t.Fatalf("%v %v", got, err)
 	}
-	var order []string
+	order := make([]string, 0, len(got))
 	for _, d := range got {
 		p := d.ProposedFix.Plan[0]
 		order = append(order, p.ID+":"+p.Params["principal"]+"/"+p.Params["scope"]+"/"+p.Params["action"])

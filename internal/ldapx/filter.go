@@ -5,6 +5,7 @@ package ldapx
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -67,8 +68,8 @@ type Filter struct{ n *node }
 
 func fail(err error) Filter { return Filter{&node{kind: kErr, err: err}} }
 
-func invalid(format string, args ...any) Filter {
-	return fail(fmt.Errorf("%w: %s", ErrInvalidFilter, fmt.Sprintf(format, args...)))
+func invalid(msg string) Filter {
+	return fail(fmt.Errorf("%w: %s", ErrInvalidFilter, msg))
 }
 
 func composite(k kind, fs []Filter) Filter {
@@ -138,22 +139,20 @@ func Present(attr string) Filter {
 	return Filter{&node{kind: kPresent, attr: attr}}
 }
 
-// Substring matches attr against initial*any[0]*...*final. Empty initial or
+// Substring matches attr against initial*parts[0]*...*final. Empty initial or
 // final means that part is absent. At least one component must be non-empty
-// (use Present otherwise) and no element of any may be empty.
-func Substring(attr, initial string, any []string, final string) Filter {
+// (use Present otherwise) and no element of parts may be empty.
+func Substring(attr, initial string, parts []string, final string) Filter {
 	if err := ValidateAttribute(attr); err != nil {
 		return fail(err)
 	}
-	if initial == "" && final == "" && len(any) == 0 {
+	if initial == "" && final == "" && len(parts) == 0 {
 		return invalid("substring needs at least one component; use Present")
 	}
-	for _, a := range any {
-		if a == "" {
-			return invalid("empty substring component")
-		}
+	if slices.Contains(parts, "") {
+		return invalid("empty substring component")
 	}
-	return Filter{&node{kind: kSubstr, attr: attr, initial: initial, final: final, any: append([]string(nil), any...)}}
+	return Filter{&node{kind: kSubstr, attr: attr, initial: initial, final: final, any: append([]string(nil), parts...)}}
 }
 
 // ExtensibleMatch builds (attr[:dn][:rule]:=value). attr may be empty if rule
@@ -230,26 +229,45 @@ func (n *node) render(w *writer, depth int) error {
 	if depth > MaxFilterDepth {
 		return fmt.Errorf("%w: limit %d", ErrTooDeep, MaxFilterDepth)
 	}
-	if n.kind == kErr {
-		return n.err
-	}
-	steps := []string{"("}
 	switch n.kind {
+	case kErr:
+		return n.err
 	case kAnd, kOr, kNot:
-		op := map[kind]string{kAnd: "&", kOr: "|", kNot: "!"}[n.kind]
-		if err := w.put("(" + op); err != nil {
-			return err
-		}
-		for _, k := range n.kids {
-			if err := k.render(w, depth+1); err != nil {
-				return err
-			}
-		}
-		return w.put(")")
+		return n.renderComposite(w, depth)
 	case kTrue:
 		return w.put("(&)")
 	case kFalse:
 		return w.put("(|)")
+	case kEq, kGE, kLE, kApprox, kPresent, kSubstr, kExt:
+		// Leaf nodes: written piece by piece below.
+	}
+	for _, s := range n.leafSteps() {
+		if err := w.put(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// renderComposite writes an And, Or or Not node and its children.
+func (n *node) renderComposite(w *writer, depth int) error {
+	op := map[kind]string{kAnd: "&", kOr: "|", kNot: "!"}[n.kind]
+	if err := w.put("(" + op); err != nil {
+		return err
+	}
+	for _, k := range n.kids {
+		if err := k.render(w, depth+1); err != nil {
+			return err
+		}
+	}
+	return w.put(")")
+}
+
+// leafSteps returns the pieces of a leaf node (a comparison, presence,
+// substring or extensible match) in output order, parentheses included.
+func (n *node) leafSteps() []string {
+	steps := []string{"("}
+	switch n.kind {
 	case kPresent:
 		steps = append(steps, n.attr, "=*")
 	case kSubstr:
@@ -275,13 +293,7 @@ func (n *node) render(w *writer, depth int) error {
 		}
 		steps = append(steps, n.attr, op, v)
 	}
-	steps = append(steps, ")")
-	for _, s := range steps {
-		if err := w.put(s); err != nil {
-			return err
-		}
-	}
-	return nil
+	return append(steps, ")")
 }
 
 // Build renders the filter as an RFC 4515 string, or returns the first error
@@ -319,26 +331,19 @@ func equalNode(a, b *node) bool {
 	if a == b {
 		return true
 	}
-	if a == nil || b == nil {
-		return false
-	}
-	if a.kind != b.kind || a.attr != b.attr || a.value != b.value || a.initial != b.initial ||
-		a.final != b.final || a.rule != b.rule || a.dnAttrs != b.dnAttrs ||
-		len(a.any) != len(b.any) || len(a.kids) != len(b.kids) {
+	if a == nil || b == nil || !sameFields(a, b) {
 		return false
 	}
 	if a.kind == kErr {
 		return a.err.Error() == b.err.Error()
 	}
-	for i := range a.any {
-		if a.any[i] != b.any[i] {
-			return false
-		}
-	}
-	for i := range a.kids {
-		if !equalNode(a.kids[i], b.kids[i]) {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(a.any, b.any) && slices.EqualFunc(a.kids, b.kids, equalNode)
+}
+
+// sameFields compares the scalar fields of two nodes and the lengths of their
+// lists, so the element-wise comparison can assume equal lengths.
+func sameFields(a, b *node) bool {
+	return a.kind == b.kind && a.attr == b.attr && a.value == b.value &&
+		a.initial == b.initial && a.final == b.final && a.rule == b.rule &&
+		a.dnAttrs == b.dnAttrs && len(a.any) == len(b.any) && len(a.kids) == len(b.kids)
 }

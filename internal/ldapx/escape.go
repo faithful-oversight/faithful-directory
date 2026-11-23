@@ -38,7 +38,7 @@ func EscapeValue(s string) string {
 				b.WriteByte(s[i])
 			}
 		case !unicode.IsPrint(r):
-			for j := 0; j < size; j++ {
+			for j := range size {
 				writeHex(&b, s[i+j])
 			}
 		default:

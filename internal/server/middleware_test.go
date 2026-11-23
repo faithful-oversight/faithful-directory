@@ -76,7 +76,10 @@ func TestValidTraceparent(t *testing.T) {
 		"00-4bf92f3577b34da6a3ce929d0e0e47zz-00f067aa0ba902b7-01",
 		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902zz-01",
 		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-zz",
-		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01x", // later version must separate with '-'
+		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01x",         // later version must separate with '-'
+		"10-00000000000000000000000000000001-0000000000000001-00- ",        // found by fuzzing: space in the tail
+		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-a\tb",     // control character in the tail
+		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-\xc3\xa9", // non-ASCII in the tail
 	}
 	for _, s := range valid {
 		if !ValidTraceparent(s) {
@@ -139,7 +142,7 @@ func TestRequestContextRejectsInjection(t *testing.T) {
 		var cid string
 		h := chain(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { cid = CorrelationIDFrom(r.Context()) }),
 			requestContext(newIDSource(strings.NewReader(strings.Repeat("\x07", 4096)))))
-		r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 		r.Header["X-Correlation-Id"] = []string{attack} // bypass Header.Set canonicalization checks
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
@@ -162,7 +165,7 @@ func TestRequestContextRejectsDuplicateAndBadHeaders(t *testing.T) {
 	h := chain(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		cid, tp = CorrelationIDFrom(r.Context()), TraceparentFrom(r.Context())
 	}), requestContext(newIDSource(strings.NewReader(strings.Repeat("\x05", 4096)))))
-	r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	r.Header.Add("X-Correlation-ID", "FD-1")
 	r.Header.Add("X-Correlation-ID", "FD-2")
 	r.Header.Add("Traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
@@ -245,7 +248,7 @@ func TestSecurityHeaders(t *testing.T) {
 		t.Error("HSTS must not be sent over plain HTTP")
 	}
 
-	r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	r.TLS = &tls.ConnectionState{}
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -278,7 +281,7 @@ func TestBodyLimit(t *testing.T) {
 	}
 	// declared length too large: rejected before the handler reads anything
 	n, readErr = -1, nil
-	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("a", 11)))
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(strings.Repeat("a", 11)))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusRequestEntityTooLarge || n != -1 {
@@ -291,7 +294,7 @@ func TestBodyLimit(t *testing.T) {
 		t.Errorf("error = %v", got)
 	}
 	// undeclared length (chunked) hits the reader limit
-	r = httptest.NewRequest(http.MethodPost, "/", io.NopCloser(strings.NewReader(strings.Repeat("a", 100))))
+	r = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", io.NopCloser(strings.NewReader(strings.Repeat("a", 100))))
 	r.ContentLength = -1
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -356,7 +359,7 @@ func TestRateLimitMiddleware(t *testing.T) {
 		t.Errorf("Retry-After = %q", w.Header().Get("Retry-After"))
 	}
 	// A different client is unaffected.
-	r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	r.RemoteAddr = "198.51.100.7:1000"
 	w2 := httptest.NewRecorder()
 	h.ServeHTTP(w2, r)
@@ -508,7 +511,7 @@ func TestAccessLog(t *testing.T) {
 		fmt.Fprint(w, "short")
 	}), requestContext(newIDSource(strings.NewReader(strings.Repeat("\x02", 1024)))), accessLog(lg, clk.Now))
 
-	r := httptest.NewRequest(http.MethodPost, "/login?access_token=SECRETTOKEN&code=abc&user=bob", strings.NewReader("password=BODYSECRET"))
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/login?access_token=SECRETTOKEN&code=abc&user=bob", strings.NewReader("password=BODYSECRET"))
 	r.Header.Set("User-Agent", "agent/1.0")
 	r.Header.Set("Authorization", "Bearer HEADERSECRET")
 	r.Header.Set("Cookie", "sid=COOKIESECRET")
@@ -560,7 +563,7 @@ func TestAccessLogTruncatesAndRecordsTLS(t *testing.T) {
 	logs := &syncBuffer{}
 	lg := logging.New(logging.Options{Writer: logs})
 	h := chain(okHandler, accessLog(lg, time.Now))
-	r := httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("a", 5000), http.NoBody)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/"+strings.Repeat("a", 5000), http.NoBody)
 	r.Header.Set("User-Agent", strings.Repeat("u", 1000))
 	r.TLS = &tls.ConnectionState{}
 	h.ServeHTTP(httptest.NewRecorder(), r)
@@ -698,7 +701,7 @@ func TestAuditSinks(t *testing.T) {
 func TestWriteErrorHasNoInternals(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	writeError(w, r, 418, "teapot", "short and stout")
 	if w.Header().Get("Content-Type") != "application/json" || w.Code != 418 {
 		t.Errorf("code %d type %q", w.Code, w.Header().Get("Content-Type"))

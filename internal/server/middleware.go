@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -93,7 +94,7 @@ func allZero(s string) bool { return strings.Trim(s, "0") == "" }
 // ValidTraceparent reports whether s is a well-formed W3C Trace Context
 // traceparent: version-traceid-parentid-flags in lowercase hex, with
 // non-zero IDs. Version 00 must be exactly 55 bytes; later versions may
-// append fields after a dash. Version ff is invalid.
+// append fields after a dash, made of printable non-space ASCII only. Version ff is invalid.
 func ValidTraceparent(s string) bool {
 	if len(s) < 55 || s[2] != '-' || s[35] != '-' || s[52] != '-' {
 		return false
@@ -108,7 +109,19 @@ func ValidTraceparent(s string) bool {
 	if version == "00" {
 		return len(s) == 55
 	}
-	return len(s) == 55 || s[55] == '-'
+	return len(s) == 55 || (s[55] == '-' && isVisibleASCII(s[55:]))
+}
+
+// isVisibleASCII reports whether every byte of s is a printable, non-space
+// ASCII character, so a value cannot smuggle whitespace or control characters
+// into a header.
+func isVisibleASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] <= ' ' || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // idSource generates request and correlation IDs from an injectable reader.
@@ -506,10 +519,7 @@ func rateLimit(lim *Limiter, rej *rejector) middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ok, wait := lim.Allow(ClientKey(r.RemoteAddr))
 			if !ok {
-				secs := int64((wait + time.Second - 1) / time.Second)
-				if secs < 1 {
-					secs = 1
-				}
+				secs := max(int64((wait+time.Second-1)/time.Second), 1)
 				w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
 				rej.reject(w, r, http.StatusTooManyRequests, "rate_limited", "too many requests")
 				return
@@ -537,8 +547,8 @@ func withTimeout(d time.Duration) middleware {
 
 // chain applies middleware so the first listed is outermost.
 func chain(h http.Handler, mws ...middleware) http.Handler {
-	for i := len(mws) - 1; i >= 0; i-- {
-		h = mws[i](h)
+	for _, mw := range slices.Backward(mws) {
+		h = mw(h)
 	}
 	return h
 }

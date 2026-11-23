@@ -61,7 +61,7 @@ func TestHappyPathStaged(t *testing.T) {
 	got = r.load(f.ID)
 	eq(t, got.Stage, StagePromoted)
 	eq(t, strings.Join(got.Applied, ","), "c1,c2,p1,p2")
-	var seq []string
+	seq := make([]string, 0, len(got.History))
 	for _, h := range got.History {
 		seq = append(seq, h.Event+":"+string(h.To))
 	}
@@ -145,7 +145,7 @@ func TestCreateValidation(t *testing.T) {
 	cancel()
 	g, _ := New(testSpec(), t0)
 	if err := r.runner.Create(ctx, g); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled create: %v", err)
+		t.Fatalf("canceled create: %v", err)
 	}
 }
 
@@ -469,7 +469,7 @@ func TestCancelDuringCanaryIsResumable(t *testing.T) {
 	eq(t, r.sink.count(EventFlightResumed), 1)
 }
 
-func TestCancelledContextBeforeAnythingHappens(t *testing.T) {
+func TestCanceledContextBeforeAnythingHappens(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, nil)
 	f := r.create(testSpec())
@@ -780,9 +780,9 @@ func TestResumeFinishesPromotionAfterCancel(t *testing.T) {
 	if _, err := r2.runner.Watch(bg, g.ID); err != nil {
 		t.Fatal(err)
 	}
-	r2.exec.onApply = func(_ context.Context, s Step) error {
+	r2.exec.onApply = func(ctx context.Context, s Step) error {
 		if s.ID == "p1" {
-			return r2.runner.Hold(bg, g.ID, "sam", "stop the line")
+			return r2.runner.Hold(ctx, g.ID, "sam", "stop the line")
 		}
 		return nil
 	}
@@ -950,16 +950,16 @@ func TestMemoryStore(t *testing.T) {
 	ctx, cancel := context.WithCancel(bg)
 	cancel()
 	if err := s.Create(ctx, f); err == nil {
-		t.Fatal("cancelled create")
+		t.Fatal("canceled create")
 	}
 	if _, err := s.Load(ctx, f.ID); err == nil {
-		t.Fatal("cancelled load")
+		t.Fatal("canceled load")
 	}
 	if err := s.Save(ctx, f); err == nil {
-		t.Fatal("cancelled save")
+		t.Fatal("canceled save")
 	}
 	if _, err := s.ListByStage(ctx, StageDraft); err == nil {
-		t.Fatal("cancelled list")
+		t.Fatal("canceled list")
 	}
 }
 
@@ -983,10 +983,7 @@ func TestResumeFromStoreWithFreshRunner(t *testing.T) {
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("list: %v %v", pending, err)
 	}
-	r2 := &rig{t: t, clk: r.clk, sink: &recSink{}, store: r.store, exec: newExec()}
-	r2.met = &fakeMetrics{clk: r.clk, step: time.Minute, gen: healthy}
-	r2.eng, _ = NewEngine(allowAll, r.clk, r2.sink)
-	r2.runner, _ = NewRunner(RunnerConfig{Engine: r2.eng, Store: r.store, Executor: r2.exec, Metrics: r2.met, Interval: time.Minute})
+	r2 := newRigOver(t, nil, r.clk, r.store)
 	out, err := r2.runner.Resume(bg, pending[0].ID, "mchen", "restart")
 	if err != nil || out != OutcomeEligible {
 		t.Fatalf("resume: %v %v", out, err)

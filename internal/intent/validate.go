@@ -29,7 +29,7 @@ const (
 )
 
 var (
-	idPattern       = regexp.MustCompile(`^INT-[0-9]{3,6}$`)
+	idPattern       = regexp.MustCompile(`^INT-\d{3,6}$`)
 	typePattern     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$`)
 	attrPattern     = regexp.MustCompile(`^(principal|resource|context)(\.[A-Za-z_][A-Za-z0-9_]*)+$`)
 	durationPattern = regexp.MustCompile(`^([0-9]{1,4}d)?([0-9]{1,4}h)?([0-9]{1,4}m)?([0-9]{1,4}s)?([0-9]{1,4}ms)?$`)
@@ -48,12 +48,12 @@ func ValidIntentID(id string) bool { return idPattern.MatchString(id) }
 // text checks free text: valid UTF-8, no control characters, no invisible or
 // bidirectional formatting characters (which can disguise what an approver
 // reads), within the length limit.
-func text(field, s string, max int, required bool) error {
+func text(field, s string, limit int, required bool) error {
 	if required && strings.TrimSpace(s) == "" {
 		return invalid(field, "is required")
 	}
-	if utf8.RuneCountInString(s) > max {
-		return invalid(field, "is longer than %d characters", max)
+	if utf8.RuneCountInString(s) > limit {
+		return invalid(field, "is longer than %d characters", limit)
 	}
 	if !utf8.ValidString(s) {
 		return invalid(field, "is not valid UTF-8")
@@ -70,7 +70,7 @@ func typeName(field, s string) error {
 	if len(s) > maxIdentifier || !typePattern.MatchString(s) {
 		return invalid(field, "%q is not a valid entity type", s)
 	}
-	for _, seg := range strings.Split(s, "::") {
+	for seg := range strings.SplitSeq(s, "::") {
 		if reserved[seg] {
 			return invalid(field, "%q uses a reserved word", s)
 		}
@@ -78,12 +78,12 @@ func typeName(field, s string) error {
 	return nil
 }
 
-func uniqueStrings(field string, list []string, max int, required bool) error {
+func uniqueStrings(field string, list []string, limit int, required bool) error {
 	if required && len(list) == 0 {
 		return invalid(field, "needs at least one entry")
 	}
-	if len(list) > max {
-		return invalid(field, "has more than %d entries", max)
+	if len(list) > limit {
+		return invalid(field, "has more than %d entries", limit)
 	}
 	seen := map[string]bool{}
 	for _, s := range list {
@@ -135,6 +135,18 @@ func (i *Intent) Validate() error {
 }
 
 func (r Rule) validate(p string) error {
+	for _, check := range []func(string) error{
+		r.validateEffectAndPrincipal, r.validateActionsAndResource, r.validateConditionSets,
+		r.validateApprovals, r.validateRequirements,
+	} {
+		if err := check(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r Rule) validateEffectAndPrincipal(p string) error {
 	switch r.Effect {
 	case "", EffectPermit, EffectForbid:
 	default:
@@ -146,10 +158,12 @@ func (r Rule) validate(p string) error {
 		}
 	}
 	if r.PrincipalType != "" {
-		if err := typeName(p+".principal_type", r.PrincipalType); err != nil {
-			return err
-		}
+		return typeName(p+".principal_type", r.PrincipalType)
 	}
+	return nil
+}
+
+func (r Rule) validateActionsAndResource(p string) error {
 	if err := uniqueStrings(p+".actions", r.Actions, maxActions, true); err != nil {
 		return err
 	}
@@ -162,10 +176,12 @@ func (r Rule) validate(p string) error {
 		if r.ResourceType == "" {
 			return invalid(p+".resource_id", "needs a resource_type")
 		}
-		if err := text(p+".resource_id", r.ResourceID, maxLiteral, true); err != nil {
-			return err
-		}
+		return text(p+".resource_id", r.ResourceID, maxLiteral, true)
 	}
+	return nil
+}
+
+func (r Rule) validateConditionSets(p string) error {
 	for _, set := range []struct {
 		name  string
 		conds []Condition
@@ -179,35 +195,48 @@ func (r Rule) validate(p string) error {
 			}
 		}
 	}
-	if r.Approvals != nil {
-		a := r.Approvals
-		if a.Count < 1 || a.Count > maxApprovals {
-			return invalid(p+".approvals.count", "must be between 1 and %d", maxApprovals)
-		}
-		if err := uniqueStrings(p+".approvals.roles", a.Roles, maxRoles, false); err != nil {
-			return err
-		}
+	return nil
+}
+
+func (r Rule) validateApprovals(p string) error {
+	if r.Approvals == nil {
+		return nil
 	}
+	a := r.Approvals
+	if a.Count < 1 || a.Count > maxApprovals {
+		return invalid(p+".approvals.count", "must be between 1 and %d", maxApprovals)
+	}
+	return uniqueStrings(p+".approvals.roles", a.Roles, maxRoles, false)
+}
+
+func (r Rule) validateRequirements(p string) error {
 	if r.MaxDuration != "" && !durationPattern.MatchString(r.MaxDuration) {
 		return invalid(p+".max_duration", "%q is not a duration such as 4h or 1d12h", r.MaxDuration)
 	}
-	if r.Effect == EffectForbid {
-		if r.Approvals != nil || r.MaxDuration != "" || r.RequireVerification || r.RequireStepUp || r.RequireTicket {
-			return invalid(p, "a forbid rule cannot carry approval, duration or verification requirements; use unless")
-		}
+	if r.Effect == EffectForbid &&
+		(r.Approvals != nil || r.MaxDuration != "" || r.RequireVerification || r.RequireStepUp || r.RequireTicket) {
+		return invalid(p, "a forbid rule cannot carry approval, duration or verification requirements; use unless")
 	}
 	return nil
 }
 
 func (c Condition) validate(p string) error {
+	if err := c.validateOperands(p); err != nil {
+		return err
+	}
+	return c.validateOperator(p)
+}
+
+// validateOperands checks the attribute, the optional reference and the
+// optional literal value.
+func (c Condition) validateOperands(p string) error {
 	if len(c.Attribute) > maxIdentifier || !attrPattern.MatchString(c.Attribute) {
 		return invalid(p+".attribute", "%q is not principal.x, resource.x or context.x", c.Attribute)
 	}
 	if err := checkAttrWords(p+".attribute", c.Attribute); err != nil {
 		return err
 	}
-	hasRef := c.Ref != ""
-	if hasRef {
+	if c.Ref != "" {
 		if len(c.Ref) > maxIdentifier || !attrPattern.MatchString(c.Ref) {
 			return invalid(p+".ref", "%q is not an attribute reference", c.Ref)
 		}
@@ -215,17 +244,21 @@ func (c Condition) validate(p string) error {
 			return err
 		}
 	}
-	if c.Value != nil {
-		if !c.Value.valid() {
-			return invalid(p+".value", "is empty")
-		}
-		if c.Value.kind == kindString {
-			if err := text(p+".value", c.Value.s, maxStringValue, false); err != nil {
-				return err
-			}
-		}
+	if c.Value == nil {
+		return nil
 	}
-	hasValue := c.Value != nil
+	if !c.Value.valid() {
+		return invalid(p+".value", "is empty")
+	}
+	if c.Value.kind == kindString {
+		return text(p+".value", c.Value.s, maxStringValue, false)
+	}
+	return nil
+}
+
+// validateOperator checks that the operator fits the operands present.
+func (c Condition) validateOperator(p string) error {
+	hasRef, hasValue := c.Ref != "", c.Value != nil
 	switch c.Op {
 	case "":
 		if hasValue || hasRef {

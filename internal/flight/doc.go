@@ -16,7 +16,7 @@
 //     requests rollback.
 //   - A Runner that drives a flight through an Executor and a MetricsSource,
 //     rolls back automatically (in reverse order, then reads back), and
-//     persists every step to a Store so that a cancelled or crashed run can be
+//     persists every step to a Store so that a canceled or crashed run can be
 //     resumed.
 //   - An EventSink interface through which every transition, hold, step and
 //     gate evaluation is reported. The integration layer maps these domain
