@@ -26,6 +26,9 @@ var (
 	ErrTooDeep = errors.New("ldapx: filter nested too deeply")
 	// ErrInvalidDN reports a malformed distinguished name.
 	ErrInvalidDN = errors.New("ldapx: invalid distinguished name")
+	// ErrNonCanonical reports a DN component that cannot be canonicalized, so
+	// a security comparison cannot be trusted. Callers must deny.
+	ErrNonCanonical = errors.New("ldapx: DN component cannot be canonicalized")
 	// ErrInvalidGUID reports a malformed GUID.
 	ErrInvalidGUID = errors.New("ldapx: invalid GUID")
 	// ErrInvalidSID reports a malformed security identifier.

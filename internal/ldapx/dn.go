@@ -56,11 +56,18 @@ func (a AVA) String() string {
 	return a.typ + "=" + EscapeDNValue(a.val)
 }
 
-func (a AVA) canonical() string {
-	if a.hex {
-		return strings.ToLower(a.typ) + "=#" + hex.EncodeToString([]byte(a.val))
+// canon returns the normalized form of the AVA and whether it is fully
+// canonical (known attribute type name or OID, and a value that is either a
+// string or a decodable DirectoryString #hex). See canon.go.
+func (a AVA) canon() (string, bool) {
+	t, ok := canonType(a.typ)
+	if !a.hex {
+		return t + "=" + EscapeDNValue(foldString(a.val)), ok
 	}
-	return strings.ToLower(a.typ) + "=" + EscapeDNValue(foldString(a.val))
+	if s, dok := decodeDirectoryString([]byte(a.val)); dok {
+		return t + "=" + EscapeDNValue(foldString(s)), ok
+	}
+	return t + "=#" + hex.EncodeToString([]byte(a.val)), false
 }
 
 // RDN is a relative distinguished name: one or more AVAs joined by '+'.
@@ -91,14 +98,17 @@ func (r RDN) String() string {
 	return strings.Join(parts, "+")
 }
 
-// canonical sorts AVAs so that multi-valued RDNs compare as sets.
-func (r RDN) canonical() string {
+// canon sorts AVAs so that multi-valued RDNs compare as sets.
+func (r RDN) canon() (string, bool) {
 	parts := make([]string, len(r.avas))
+	all := true
 	for i, a := range r.avas {
-		parts[i] = a.canonical()
+		var ok bool
+		parts[i], ok = a.canon()
+		all = all && ok
 	}
 	sort.Strings(parts)
-	return strings.Join(parts, "+")
+	return strings.Join(parts, "+"), all
 }
 
 // DN is an immutable distinguished name. RDNs are ordered leaf first, as
@@ -148,17 +158,25 @@ func (d DN) String() string {
 }
 
 // Canonical returns a normalized string usable as a map key: attribute types
-// lower-cased, string values case-folded, multi-valued RDNs sorted.
+// lower-cased with well-known OIDs and long names mapped to their short names
+// (2.5.4.11 and organizationalUnitName become ou), string values case-folded,
+// #hex values that hold a BER DirectoryString decoded to that string, and
+// multi-valued RDNs sorted.
 //
 // AD semantics (assumption, verify against a real domain): AD compares DN
 // string values case-insensitively. This package uses Unicode simple case
 // folding, does not normalize Unicode forms and does not collapse
-// insignificant spaces. Values written as #hexstring compare byte for byte
-// and never equal a string value.
+// insignificant spaces. A #hex value that cannot be decoded stays opaque and
+// never equals a string value.
+//
+// SECURITY: Canonical, Equal and IsDescendantOf cannot know every alias AD
+// accepts (unknown OIDs, other BER types). Never base an allow or deny
+// decision on them; use EqualStrict, IsDescendantOfStrict or
+// IsSelfOrDescendantOfStrict and treat an error as "deny".
 func (d DN) Canonical() string {
 	parts := make([]string, len(d.rdns))
 	for i, r := range d.rdns {
-		parts[i] = r.canonical()
+		parts[i], _ = r.canon()
 	}
 	return strings.Join(parts, ",")
 }
@@ -169,7 +187,9 @@ func (d DN) Equal(other DN) bool {
 		return false
 	}
 	for i := range d.rdns {
-		if d.rdns[i].canonical() != other.rdns[i].canonical() {
+		x, _ := d.rdns[i].canon()
+		y, _ := other.rdns[i].canon()
+		if x != y {
 			return false
 		}
 	}
@@ -177,7 +197,8 @@ func (d DN) Equal(other DN) bool {
 }
 
 // IsDescendantOf reports whether child is strictly below parent in the tree.
-// Every non-root DN is a descendant of the root DN.
+// Every non-root DN is a descendant of the root DN. It is NOT safe for
+// security decisions; use IsDescendantOfStrict.
 func IsDescendantOf(child, parent DN) bool {
 	return len(child.rdns) > len(parent.rdns) && hasSuffix(child, parent)
 }
@@ -185,6 +206,59 @@ func IsDescendantOf(child, parent DN) bool {
 // IsSelfOrDescendantOf reports whether child equals parent or is below it.
 func IsSelfOrDescendantOf(child, parent DN) bool {
 	return len(child.rdns) >= len(parent.rdns) && hasSuffix(child, parent)
+}
+
+// CheckCanonical returns ErrNonCanonical if any component of d cannot be
+// reduced to a canonical form: an attribute type that is a numeric OID this
+// package does not know, or a #hex value that is not a decodable
+// DirectoryString (UTF8String, PrintableString, IA5String, TeletexString
+// limited to ASCII, BMPString). AD might resolve such a component to the same
+// object as a different spelling, so a comparison involving it is unsafe.
+func (d DN) CheckCanonical() error {
+	for _, r := range d.rdns {
+		if _, ok := r.canon(); !ok {
+			return fmt.Errorf("%w: %q", ErrNonCanonical, clip(r.String()))
+		}
+	}
+	return nil
+}
+
+func checkBoth(a, b DN) error {
+	if err := a.CheckCanonical(); err != nil {
+		return err
+	}
+	return b.CheckCanonical()
+}
+
+// EqualStrict is Equal for security decisions: it returns ErrNonCanonical if
+// either DN has a component that cannot be canonicalized. Callers must treat
+// an error as "deny".
+func EqualStrict(a, b DN) (bool, error) {
+	if err := checkBoth(a, b); err != nil {
+		return false, err
+	}
+	return a.Equal(b), nil
+}
+
+// IsDescendantOfStrict is IsDescendantOf for security decisions such as
+// "never touch objects under this OU". It returns ErrNonCanonical if either
+// DN contains a component that cannot be canonicalized (the whole DNs are
+// checked, not only the compared suffix). Callers must treat an error as
+// "deny"; the boolean is false whenever err is non-nil.
+func IsDescendantOfStrict(child, parent DN) (bool, error) {
+	if err := checkBoth(child, parent); err != nil {
+		return false, err
+	}
+	return IsDescendantOf(child, parent), nil
+}
+
+// IsSelfOrDescendantOfStrict is IsSelfOrDescendantOf with the same fail-closed
+// behavior as IsDescendantOfStrict.
+func IsSelfOrDescendantOfStrict(child, parent DN) (bool, error) {
+	if err := checkBoth(child, parent); err != nil {
+		return false, err
+	}
+	return IsSelfOrDescendantOf(child, parent), nil
 }
 
 func hasSuffix(child, parent DN) bool {

@@ -149,3 +149,44 @@ func FuzzGUID(f *testing.F) {
 		}
 	})
 }
+
+func FuzzDNEquivalence(f *testing.F) {
+	for _, s := range []string{"Tier0", "", "a,b", "#x", " sp ", "caf\u00e9", "\u212a", strings.Repeat("z", 300)} {
+		f.Add(s, uint8(0))
+	}
+	f.Fuzz(func(t *testing.T, v string, form uint8) {
+		if !utf8.ValidString(v) {
+			return
+		}
+		if form%4 == 2 && strings.ContainsFunc(v, func(r rune) bool { return r > 0xffff }) {
+			return // BMPString cannot hold supplementary characters
+		}
+		plain := "OU=" + EscapeDNValue(v) + ",DC=corp"
+		var alt string
+		switch form % 4 {
+		case 0:
+			alt = "2.5.4.11=" + tlv(0x0c, []byte(v)) + ",0.9.2342.19200300.100.1.25=CORP"
+		case 1:
+			alt = "organizationalUnitName=" + EscapeDNValue(v) + ",domainComponent=Corp"
+		case 2:
+			alt = "ou=" + tlv(0x1e, bmp(v)) + ",dc=corp"
+		default:
+			alt = "OU=" + tlv(0x0c, []byte(v)) + ",DC=corp"
+		}
+		p, err := ParseDN(plain)
+		if err != nil {
+			t.Fatalf("plain %q: %v", plain, err)
+		}
+		a, err := ParseDN(alt)
+		if err != nil {
+			t.Fatalf("alt %q: %v", alt, err)
+		}
+		if !p.Equal(a) || p.Canonical() != a.Canonical() {
+			t.Fatalf("%q and %q should be equal", plain, alt)
+		}
+		child := mustDN(t, "CN=x,"+alt)
+		if ok, err := IsDescendantOfStrict(child, p); err != nil || !ok {
+			t.Fatalf("descendant %q: %v %v", alt, ok, err)
+		}
+	})
+}
