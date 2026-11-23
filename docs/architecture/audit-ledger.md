@@ -1,0 +1,277 @@
+# Audit ledger: hashing, signing and verification
+
+- Status: **[DRAFTED]** 2026-11-22. Describes the behavior of `internal/audit` as implemented. [Audit events](audit-events.md) defines the event envelope; this page defines how events are chained, signed and verified. Code: `internal/audit`, `cmd/fdirctl`.
+- Audience: reviewers, auditors, and anyone writing an independent verifier. Section 11 lists a worked example you can check an implementation against.
+
+Faithful Directory supports tamper evidence. It does not make an organization compliant. Control references appear by identifier only, and the identifiers in the catalog are marked pending verification.
+
+## 1. What the ledger guarantees
+
+Given a ledger export (events plus checkpoints) and the public checkpoint keys, a verifier that does not trust the writer can prove or refute these statements:
+
+1. The events are contiguous: sequence numbers run 1, 2, 3 ... with no gap, repeat or reorder.
+2. Each event commits to the one before it (`prev_hash`), so changing or removing an event changes every later hash.
+3. Signed checkpoints commit to the hash at a given sequence number, so a rewrite of anchored history is detected without trusting the ledger writer.
+4. Checkpoints form their own chain, so a deleted checkpoint is noticed.
+5. Both the full form and the pseudonymized form of an event verify against the same chain (section 4).
+
+It cannot prove that the events are complete (an event the application never logged is invisible), and it has the limits in section 9.
+
+## 2. Files and records
+
+The default store is two append-only JSON Lines files: `events.jsonl` and `checkpoints.jsonl`. One record per line, UTF-8, terminated by a line feed. The same format is the export format for audit.
+
+- A record is a JSON object exactly as `internal/audit` writes it. The parser requires the record to equal its own re-serialization: unknown fields, duplicate keys, a key spelled in another case, a missing field and a redundant empty field are all errors. Whitespace and key order do not matter. This means what is stored, what is parsed and what is hashed are the same content.
+- A line longer than 4 MiB, a blank line, and a final line without a terminator are errors (`ErrCorrupt`, `ErrTruncated`).
+- Files are created with mode 0600. The file store takes an exclusive advisory lock on the events file on Unix.
+
+Events carry an `integrity` object:
+
+| Field | Meaning |
+|-------|---------|
+| `seq` | Position in the chain, starting at 1. |
+| `prev_hash` | `hash` of the previous event; 64 zeros for the first. |
+| `hash` | Hash of this event (section 4), 64 lower-case hex digits. |
+| `checkpoint_id` | The newest checkpoint that existed when this event was written (the one with the highest `seq` below this event's `seq`), or empty if none. |
+| `key_id` | The checkpoint signing key in use. |
+
+## 3. Canonical JSON
+
+Every hash and signature is computed over canonical JSON, produced by `audit.Canonicalize`. It follows RFC 8785 (JCS):
+
+- No insignificant whitespace.
+- Object members sorted by their names as sequences of UTF-16 code units (not UTF-8 bytes; the two orders differ for characters above U+FFFF).
+- Numbers in ECMAScript `Number.prototype.toString` form (shortest round-trip, exponent rules as in the ECMAScript specification).
+- Strings with minimal escaping: `"` and `\` escaped, control characters below U+0020 as `\b \t \n \f \r` or `\u00xx` in lower case, everything else literal UTF-8. Invalid UTF-8 is replaced with U+FFFD before output.
+
+It is deliberately stricter than RFC 8785 in four ways, so that two readers cannot see different events behind one hash:
+
+1. A duplicate object member name is an error.
+2. Nesting deeper than 64 levels is an error.
+3. A number whose magnitude exceeds 2^53 is an error, integer or not. Larger integers would be silently rounded and could make two identifiers hash alike. Carry such values as strings.
+4. Trailing data after the value is an error.
+
+`internal/audit/canonical_test.go` holds the vectors, including the RFC 8785 examples.
+
+## 4. The event hash: the verification form
+
+### 4.1 Rule
+
+```text
+hash = lower-case hex ( SHA-256 ( canonical JSON of the verification form ) )
+```
+
+The verification form is the event object with exactly three changes:
+
+1. `integrity.hash` is set to the empty string `""`.
+2. The value at every path listed in `privacy.personal_data` is replaced by its pseudonym token (section 4.2). A value that already is a token is left alone.
+3. `privacy.pseudonymized` is set to `false`.
+
+Nothing else is added or removed. Fields with empty values that the schema always writes (for example `"targets": null`) stay in the form, because the stored record is already exactly the written form (section 2).
+
+### 4.2 Pseudonym token
+
+```text
+token = "fdpseud1:" + key_id + ":" + lower-case hex ( HMAC-SHA256 ( key, "fd.audit.pseudonym.v1" || 0x00 || canonical JSON of the value ) )
+```
+
+- `key_id` matches `[A-Za-z0-9._-]{1,64}`. The key is at least 32 bytes.
+- The input is the canonical JSON of the value, so the string `"5"` and the number `5` give different tokens, and structured values (an IP endpoint object, say) are supported.
+- The domain string keeps tokens separate from change-value fingerprints (`fd.audit.fingerprint.v1`) even if an operator reuses a key.
+- Tokens are deterministic for a given key, so the same person gives the same token across events. This lets analysts correlate; it also means the key must be protected like a signing key.
+
+### 4.3 Paths
+
+`privacy.personal_data` is a list of dotted paths into the event. A segment is a field name, a canonical array index (`0`, not `00` or `+0`), or `*` for every element of an array. Paths must be rooted at one of: `actor`, `src_endpoint`, `dst_endpoint`, `targets`, `changes`, `authorization`, `message`, `status_detail`, `privacy.data_subjects`. No path may contain or equal another (wildcards count as matching any index). A path that points at nothing is skipped. Identifying and chaining fields (`schema`, ids, times, `action`, `status`, `integrity`, `compliance`, the rest of `privacy`) can never be declared personal.
+
+### 4.4 Why this design
+
+A plain hash of the stored bytes cannot survive pseudonymization, which changes the bytes. The spec requires that archived or exported events can have personal data replaced while the chain stays verifiable. Hashing the verification form makes the full event and any pseudonymized copy of it hash identically. The consequences, each covered by tests:
+
+| Property | How it holds |
+|----------|--------------|
+| Both forms verify against one chain. | Both reduce to the same verification form. |
+| A pseudonymized copy verifies with public keys only. | Its personal values are already tokens; no secret is needed. |
+| A full-form event needs the pseudonymization key to verify. | The tokens must be recomputed. Without a key the verifier reports `pseudonym_key_required`. It never passes silently. |
+| Changing a personal value changes the hash. | The token of the new value differs. In a pseudonymized copy, a forged token or plaintext also differs. |
+| `privacy.pseudonymized` cannot lie. | It is excluded from the hash, so the verifier derives what it must be: true if and only if the event declares personal data, at least one path resolved, and every resolved value is a token. A mismatch is `pseudonymization_inconsistent`. |
+| A caller cannot smuggle in an unverifiable value. | `Append` refuses an event in which any personal-data field already looks like a token. |
+
+Cost: pseudonymization is irreversible without the original, and the privacy guarantee depends on the secrecy of the key (an attacker with the key can confirm guesses). Because tokens link equal values, pseudonymized data is still personal data under most privacy regimes; the point is minimization, not anonymization.
+
+## 5. Checkpoints
+
+A checkpoint is a signed statement "the ledger's hash at sequence `seq` was `hash`".
+
+```json
+{"schema":"fd.audit.checkpoint.v1","checkpoint_id":"<UUIDv7>","prev_checkpoint_id":"<UUIDv7, omitted on the first>","seq":2,"hash":"<event hash at seq>","time":"2026-11-22T12:00:02Z","key_id":"k1","alg":"Ed25519","signature":"<base64url, no padding>"}
+```
+
+### 5.1 Signed bytes
+
+```text
+signed bytes = "fd.audit.checkpoint.v1" || 0x0A || canonical JSON of the checkpoint without "signature"
+```
+
+`prev_checkpoint_id` is part of the signed object when present and absent when empty. The signature is Ed25519 over those bytes (Ed25519 is deterministic, so a vector is exact), written as base64url without padding. The verifier requires canonical encoding: a signature with padding or stray characters is rejected. The domain tag stops a signature made for a checkpoint from being valid for anything else the key signs.
+
+### 5.2 Rules
+
+- `checkpoint_id` is a UUIDv7, unique within the ledger. `seq` strictly increases. `time` never goes backwards (it may repeat; the writer clamps it after a clock step).
+- `prev_checkpoint_id` names the preceding checkpoint. The first checkpoint has none (unless verification starts at an anchor, section 6.3).
+- `time` is UTC.
+- Events written after a checkpoint carry its `checkpoint_id`, so each event pins the checkpoint history that existed at that moment.
+- A checkpoint is written every `CheckpointEvery` events and on demand. If the signer is unavailable, events are still written and chained; the writer retries on the next append. Past `MaxUnanchored` events without a checkpoint (default 4 times `CheckpointEvery`) the writer fails closed (section 8).
+
+### 5.3 Keys
+
+The writer talks to a `Signer` interface (`KeyID`, `PublicKey`, `Sign`), so the private key can live in an HSM, a cloud KMS or a separate key service, apart from the process that writes events. The in-memory `NewEd25519Signer` is for tests and small deployments. Rotation is a new `key_id`: old checkpoints stay verifiable with the old public key (`Config.TrustedKeys` for the writer, a key list for `fdirctl`), and a rotation is logged as `audit.key.rotate`.
+
+## 6. Verification algorithm
+
+`audit.Verify` (in memory) and `audit.Verifier` (streaming, used by `fdirctl`) implement it. Input: events in stored order, checkpoints in stored order, public keys by `key_id`, an optional pseudonymization key, an optional anchor.
+
+### 6.1 Static checks on checkpoints
+
+For each checkpoint, in order:
+
+1. `schema` is `fd.audit.checkpoint.v1`; `checkpoint_id` is a UUIDv7 not seen before; `seq` is at least 1; `hash` is 64 lower-case hex digits; `time` is present and UTC.
+2. A public key exists for `key_id`, and the Ed25519 signature over the signed bytes verifies.
+3. If there is a previous checkpoint: `seq` is greater, `time` is not earlier, and `prev_checkpoint_id` names it. If there is none: `prev_checkpoint_id` is empty (unless an anchor is given).
+
+### 6.2 Events
+
+For each event, with `expected` starting at 1 and `prev` at 64 zeros:
+
+1. Shape: `schema` is `fd.audit.v1`; `seq` at least 1; `prev_hash` and `hash` are 64 lower-case hex.
+2. `seq == expected`. Otherwise: equal to the previous `seq` is `seq_duplicate`; lower is `seq_order` (replayed or reordered); higher is `seq_gap` (events missing).
+3. `prev_hash == prev`.
+4. Recompute the hash from the verification form. If personal data must be tokenized and no key was given, fail `pseudonym_key_required`. If the result differs from `hash`, fail `hash_mismatch`.
+5. `privacy.pseudonymized` equals the derived value (section 4.4).
+6. `checkpoint_id` equals the ID of the newest checkpoint whose `seq` is lower than this event's `seq` (or empty if none).
+7. Set `expected = seq + 1`, `prev = hash`.
+
+### 6.3 After the last event
+
+For each checkpoint: `seq` must not exceed the last event's `seq` (otherwise events were removed from the end: `checkpoint_beyond_end`), and `hash` must equal the verified hash of the event at that `seq` (`checkpoint_hash_mismatch`).
+
+With an anchor `(seq, hash)` verification starts mid-chain: the first event must have `seq` one greater and `prev_hash` equal to the anchor hash. Use it for archives split into parts; the anchor must come from a trusted source such as an earlier checkpoint.
+
+### 6.4 Result
+
+The verifier reports the first failure only, with its kind, the zero-based position of the event or checkpoint, the sequence number, the event ID, the JSON path of the field, and a short detail that never quotes personal or secret values. Event failures are reported before checkpoint failures, so the lowest-position problem in the event chain wins. On success it reports counts, the first and last sequence, the head hash, the newest checkpointed sequence and the number of events after it.
+
+| Kind | Meaning |
+|------|---------|
+| `bad_structure` | Event shape is wrong, or it cannot be canonicalized. |
+| `seq_gap`, `seq_duplicate`, `seq_order` | Events missing, repeated, or out of order. |
+| `prev_hash_mismatch` | The link to the previous event is broken. |
+| `hash_mismatch` | The event content differs from what was hashed. |
+| `pseudonym_key_required` | A full-form event needs the pseudonymization key. |
+| `pseudonymization_inconsistent` | `privacy.pseudonymized` disagrees with the tokens. |
+| `checkpoint_reference` | An event names the wrong checkpoint: one was removed, added or altered. |
+| `checkpoint_bad_structure` | A checkpoint is malformed or repeats an ID. |
+| `checkpoint_unknown_key` | No public key for the checkpoint's `key_id`. |
+| `checkpoint_bad_signature` | The signature does not verify. |
+| `checkpoint_order` | Checkpoint `seq` or `time` goes backwards. |
+| `checkpoint_chain` | `prev_checkpoint_id` does not name the preceding checkpoint. |
+| `checkpoint_beyond_end` | A checkpoint covers an event that is not in the ledger. |
+| `checkpoint_hash_mismatch` | A checkpoint's hash differs from the event hash at its `seq`. |
+| `checkpoint_unknown_event` | A checkpoint covers an event outside the verified range (anchor mode). |
+
+## 7. Pseudonymized exports
+
+`audit.Pseudonymize(event, pseudonymizer)` returns a copy with the declared personal values replaced by tokens and `privacy.pseudonymized` true; integrity fields are untouched. Applying it again changes nothing. An event with no declared personal data comes back unchanged. A pseudonymized copy verifies with public keys only (`fdirctl audit verify` without `--pseudonym-key`); the report says how many events were verified in pseudonymized form.
+
+## 8. Failure behavior
+
+The ledger fails closed: if it cannot record an event, the caller must not perform the action.
+
+| Situation | Behavior |
+|-----------|----------|
+| Event invalid, sealed, pseudonymized, or secret-bearing | `Append` returns `ErrInvalidEvent` (or `ErrAlreadySealed`); nothing is written. Errors name field paths, never values. |
+| Store write fails (disk full, I/O error, short write) | `Append` returns `ErrPersist`; the head does not move. The ledger refuses all later appends (`ErrLedgerFailed`), because the file may now end in a partial line. Recovery is to reopen the ledger, which re-verifies everything. |
+| Checkpoint signing fails | The event is already stored and chained. `CheckpointErr` exposes the error; the next append retries. After `MaxUnanchored` events without a checkpoint, `Append` returns `ErrCheckpointOverdue` and writes nothing. |
+| Checkpoint write fails | As a store write failure: the ledger fails closed. |
+| Process crashes mid-write | The file may end in a partial last line. `Open` refuses it (`ErrTruncated`) and refuses any store whose chain does not verify (`ErrChainInvalid`), including bad signatures and unknown checkpoint keys. |
+| Operator recovery | `RepairTruncatedTail` removes only an unterminated final line, which was never acknowledged to a caller, and reports the bytes removed. It is an explicit step, to be run while nothing has the store open (it takes the file lock). Complete records are never touched, and the reopened ledger re-verifies. |
+| Second writer | The file store holds an exclusive advisory lock on Unix and returns `ErrLocked` to a second opener. On other platforms the operator must ensure one writer. |
+| Clock steps back | Checkpoint times are clamped to the previous one; event times are whatever the caller set (the envelope carries `time_sync`). |
+
+Each record is written with a single write call followed by `fsync`, and the file's directory entry is synced when the file is created. The store never rewrites, truncates or reorders a file it has open.
+
+## 9. Threat model and limits
+
+**Detected** (given trusted public keys): editing an event; deleting, inserting, duplicating or reordering events; replaying an old event; truncating the ledger below a checkpoint; editing, deleting, reordering or forging checkpoints; swapping the checkpoint key for another; recomputing every hash after an edit in anchored history (the signed checkpoint no longer matches); tampering with a pseudonymized copy; falsely marking a full event as pseudonymized or the reverse.
+
+**Not detected, by design or by the limits of the technique:**
+
+1. **Rewriting after the last anchor by someone who can write the files.** Events after the newest checkpoint are chained but not signed. An attacker with write access can replace or drop them, and recompute the hashes (the hash has no secret). `VerifyResult.UnanchoredEvents` and the `fdirctl` note say how many events are in that window. Mitigation: frequent checkpoints, and shipping checkpoints out of reach of the writer (the SIEM, a write-once archive, or an external transparency anchor).
+2. **Deleting the tail up to a checkpoint.** If an attacker removes the newest events and keeps every remaining checkpoint covering a retained event, the shorter ledger verifies. Mitigation: an independent record of the newest checkpoint (the `audit.checkpoint` event delivered to the SIEM, or an external anchor); compare it with the ledger head.
+3. **An attacker who holds the signing key** can rewrite history and re-sign. This is the stated limit in the threat model (T2). The key is kept apart from the writer (HSM, KMS or key service) so that compromising the application host does not yield it.
+4. **An attacker who holds the pseudonymization key** can confirm guesses of personal values and, on full-form events, forge personal fields consistently. They cannot change anything the verification form covers without the signing key once a checkpoint covers it.
+5. **Omission.** Nothing detects an action that was never logged. Fail-closed writes make a skipped log a skipped action, but only for code paths that call `Append`.
+6. **Metadata.** Event sizes, counts and timing are visible. Event `time` is as honest as the host clock; checkpoint times are signed by the writer's clock, not a trusted time source.
+7. **Denial of service.** Anyone who can fill the disk or lock the files stops the ledger. It fails closed, so this stops audited actions rather than hiding them.
+
+The ledger does not hide the existence of personal data in the full form; protect the files and exports with the controls in [audit events](audit-events.md) section 5.
+
+## 10. Operating notes
+
+```text
+fdirctl audit verify --events events.jsonl --checkpoints checkpoints.jsonl --pubkey keys.txt \
+    [--pseudonym-key key.hex --pseudonym-key-id pk1] [--anchor-seq N --anchor-hash HEX]
+```
+
+- `--pubkey` takes a PEM Ed25519 public key (trusted for every key ID in the checkpoints) or a text file of lines `<key_id> <32-byte key as hex or base64>`; `#` starts a comment. Use the list form when you have rotated keys.
+- `--pseudonym-key` is the key as hex or base64 text. It is only needed for full-form events that declare personal data.
+- Exit codes: 0 verified; 1 verification failed (the report names the first problem); 2 usage error; 3 an input could not be read or parsed, or the run was interrupted. Any nonzero code means the ledger was not verified; a truncated or corrupt file exits 3.
+- An export with no events and no checkpoints is an input error, not a pass.
+- The verifier streams the events file, so memory does not grow with ledger size. It never writes.
+
+## 11. Test vectors
+
+`internal/audit/testdata/golden` holds a small deterministic ledger: `events.jsonl` (3 events), `checkpoints.jsonl` (1 checkpoint, at `seq` 2), and `public-key.txt`. Fixed clock, entropy and keys. `TestGoldenLedger` fails if the code stops producing these files byte for byte, and checks that they verify in both forms. The pseudonymization key is not stored; it is the 32 bytes 100, 101, ... 131 with key ID `pk1` (`python3 -c 'print(bytes(range(100,132)).hex())'` writes it as hex).
+
+```text
+fdirctl audit verify --events internal/audit/testdata/golden/events.jsonl \
+    --checkpoints internal/audit/testdata/golden/checkpoints.jsonl \
+    --pubkey internal/audit/testdata/golden/public-key.txt \
+    --pseudonym-key key.hex --pseudonym-key-id pk1
+```
+
+Expected: `OK`, 3 events, 1 checkpoint covering `seq` 2, head hash `04a301443da421978d2b996e8035603328b71590b797760a62e5f17aca87d4b2`, one event after the newest checkpoint.
+
+Selected values:
+
+| Item | Value |
+|------|-------|
+| Event 1 `hash` | `f78c5d9a1e452c107f2e7b581a13feac85da0ab3b031c3a6860381e205571adc` |
+| Event 2 `hash` | `8ad7ea14b053bba0c62911a4a6f05ced0d507f259d010f439908cfda1e475aed` (also the checkpoint's `hash`) |
+| Token of the string `"Ada Admin"`, key ID `pk1` | `fdpseud1:pk1:3d974a717af16471738683b0fba19c17e9aee6e39af5862285278ec08588cdab` |
+| Checkpoint public key `k1` (hex) | `00d05a1d1ea251396d557afbd4588b3c6d99dbeb972fed10a32562ea26dcdcfa` |
+
+The signed bytes of the checkpoint (a line feed follows the tag):
+
+```text
+fd.audit.checkpoint.v1
+{"alg":"Ed25519","checkpoint_id":"01a20320-a9d0-7676-ade3-9c5f16ca833d","hash":"8ad7ea14b053bba0c62911a4a6f05ced0d507f259d010f439908cfda1e475aed","key_id":"k1","schema":"fd.audit.checkpoint.v1","seq":2,"time":"2026-11-22T12:00:02Z"}
+```
+
+The signature in `checkpoints.jsonl` is `RmHumoem7kUQxQRJnyEo1dM-_e1a-QOCAKa-UH4QhzxYppltBnWke_H0Pw-fETMVxTuvJuYqWjXa0SRzLS2SDw`.
+
+The verification form of event 1 (2,538 bytes of canonical JSON; its SHA-256 is event 1's `hash`). The six tokens replace `actor.name`, `actor.upn`, `message`, `src_endpoint.ip`, `targets.0.dn` and `targets.0.name`; `integrity.hash` is empty and `privacy.pseudonymized` is false:
+
+```json
+{"action":"user.create","activity_id":1,"activity_name":"Create","actor":{"auth":{"amr":["pwd","otp"],"assurance":"aal2","method":"password+totp","mfa":true},"name":"fdpseud1:pk1:3d974a717af16471738683b0fba19c17e9aee6e39af5862285278ec08588cdab","session_uid":"sess-1","tier":"0","type":"user","uid":"u-admin","upn":"fdpseud1:pk1:651f6ce7c67f4cc6b3bad25ccf72388e194dff8c9e84dae1b626454a803e4f32"},"authorization":{"break_glass":false,"decision":"allow","policy_ids":["pol-1"],"reasons":["policy permits"],"self_approval":false,"sod_checked":true},"changes":[{"after":"New Name","attribute":"displayName","before":"Old Name","operation":"replace"}],"class_name":"Account Change","class_uid":3001,"compliance":["CJIS-6.1:AU-3","CJIS-6.1:AU-3(1)","HIPAA-SR:164.312(b)","ISO-27001-2022:A.8.15","NIST-800-171r3:03.03.02","NIST-800-53r5:AU-2","NIST-800-53r5:AU-3","NIST-800-53r5:AU-3(1)","NYDFS-500-2023:500.6(a)","PCI-DSS-4.0.1:10.2.1.2","PCI-DSS-4.0.1:10.2.1.5","PCI-DSS-4.0.1:10.2.2","SOC2-TSC-2017r2022:CC6.1","SOC2-TSC-2017r2022:CC6.2","SOC2-TSC-2017r2022:CC7.2","SOX-PCAOB-AS2201:B28"],"correlation":{"correlation_uid":"FD-FEB26B21DC90550AC17F"},"dst_endpoint":{"hostname":"dc1.corp.example","ip":"192.0.2.53","service":"ldaps","tenant":"corp"},"duration_ms":42,"event_id":"01a20320-a5e8-7d73-aae6-9f5d10cc813f","integrity":{"hash":"","key_id":"k1","prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","seq":1},"message":"fdpseud1:pk1:a2961ed379f26df8987c665f264ee47b4195cd2c8117cb09af873eb10c3ee5fb","observed_time":"2026-11-22T12:00:01Z","observer":{"deployment_id":"dep-1","location":"site-a","node_id":"node-1","product":"Faithful Directory","version":"0.0.0-test"},"privacy":{"data_subjects":["t-1"],"legal_hold":false,"personal_data":["actor.name","actor.upn","message","src_endpoint.ip","targets.0.dn","targets.0.name"],"pseudonymized":false,"purpose":"access_management","retention_class":"standard"},"schema":"fd.audit.v1","severity":"Low","severity_id":2,"src_endpoint":{"device_compliant":true,"device_id":"dev-1","hostname":"ws1.corp.example","ip":"fdpseud1:pk1:9cc9cead3b232ab641292faa0849b0817a9a9299956c9ac617bd3da694326c21","port":44321,"user_agent":"test/1.0"},"status":"success","targets":[{"directory":"ad","dn":"fdpseud1:pk1:56615301e37a775301bd7f29e03cdee1ad37604a80b8b2dcf65f69f72c508dfc","name":"fdpseud1:pk1:708b0d76137040b2f01725cc0ffd2a9bce7204445e7067929af1f0e078561e7a","type":"user","uid":"t-1"}],"time":"2026-11-22T12:00:01Z","time_sync":{"offset_ms":2,"source":"ntp","synced":true}}
+```
+
+## 12. Decisions for review
+
+1. **Hash of the verification form, not of stored bytes** (section 4). It is what lets pseudonymized copies verify. The alternative, storing a second "pseudonymized hash" per event, doubles the chain and still needs the key.
+2. **The pseudonymized flag is outside the hash but derived.** A flag that is hashed would differ between forms; a flag that is not checked could lie. Deriving it from the tokens is the middle path.
+3. **No secret in the hash.** The chain is unkeyed so that anyone can verify the non-personal content. The price is limit 1 in section 9; signed checkpoints, not the chain, defend anchored history.
+4. **Strict records** (section 2). Rejecting any record that is not exactly what the writer produces removes ambiguity at the cost of tolerance for hand-edited or third-party files, which are not a supported input.
+5. **Numbers above 2^53 are rejected** (section 3), which departs from RFC 8785. Identifiers and byte counts above that must be strings.
+6. **Checkpoint cadence and `MaxUnanchored`** trade write availability against the size of the unsigned window. The defaults are a starting point for the operations owner.
+7. **Pending verification.** The compliance control identifiers on each action are from the requirements matrix and are marked pending verification against the framework texts in `internal/audit/compliance_controls.go`.

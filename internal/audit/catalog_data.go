@@ -1,0 +1,467 @@
+// SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+// SPDX-License-Identifier: Apache-2.0
+
+package audit
+
+// Actions (spec section 4, revision 2). The catalog in defaultSpecs must
+// contain every one; TestCatalogMatchesSpecDocument compares the two.
+const (
+	// Sign-in to Faithful Directory.
+	ActionAuthLogin     Action = "auth.login"
+	ActionAuthLogout    Action = "auth.logout"
+	ActionAuthStepUp    Action = "auth.step_up"
+	ActionAuthFailure   Action = "auth.failure"
+	ActionSessionRevoke Action = "session.revoke"
+	ActionBreakGlassUse Action = "break_glass.use"
+
+	// Identity lifecycle.
+	ActionUserCreate         Action = "user.create"
+	ActionUserUpdate         Action = "user.update"
+	ActionUserDisable        Action = "user.disable"
+	ActionUserEnable         Action = "user.enable"
+	ActionUserDelete         Action = "user.delete"
+	ActionUserUnlock         Action = "user.unlock"
+	ActionUserPasswordReset  Action = "user.password.reset"
+	ActionUserPasswordSet    Action = "user.password.set"
+	ActionUserMFAReset       Action = "user.mfa.reset"
+	ActionUserTAPIssue       Action = "user.tap.issue"
+	ActionUserSessionsRevoke Action = "user.sessions.revoke"
+
+	// Access.
+	ActionGroupCreate       Action = "group.create"
+	ActionGroupDelete       Action = "group.delete"
+	ActionGroupMemberAdd    Action = "group.member.add"
+	ActionGroupMemberRemove Action = "group.member.remove"
+	ActionAccessRequest     Action = "access.request"
+	ActionAccessDecision    Action = "access.decision"
+	ActionAccessExpire      Action = "access.expire"
+	ActionElevationGrant    Action = "elevation.grant"
+	ActionElevationExpire   Action = "elevation.expire"
+	ActionReviewDecision    Action = "review.decision"
+
+	// Secrets (reads are logged).
+	ActionSecretLAPSRead      Action = "secret.laps.read"
+	ActionSecretBitLockerRead Action = "secret.bitlocker.read"
+	ActionSecretRotate        Action = "secret.rotate"
+
+	// Policy and change.
+	ActionIntentCreate        Action = "intent.create"
+	ActionIntentVersion       Action = "intent.version"
+	ActionIntentDriftDetected Action = "intent.drift.detected"
+	ActionFlightCreate        Action = "flight.create"
+	ActionFlightStage         Action = "flight.stage"
+	ActionFlightPromote       Action = "flight.promote"
+	ActionFlightRollback      Action = "flight.rollback"
+	ActionFlightHold          Action = "flight.hold"
+	ActionWorkflowChange      Action = "workflow.change"
+	ActionWorkflowRun         Action = "workflow.run"
+
+	// Directory drift.
+	ActionDirectoryChangeExternal Action = "directory.change.external"
+	ActionDirectoryChangeReverted Action = "directory.change.reverted"
+
+	// Audit system.
+	ActionAuditLogRead         Action = "audit.log.read"
+	ActionAuditExport          Action = "audit.export"
+	ActionAuditVerify          Action = "audit.verify"
+	ActionAuditCheckpoint      Action = "audit.checkpoint"
+	ActionAuditStart           Action = "audit.start"
+	ActionAuditStop            Action = "audit.stop"
+	ActionAuditDeliveryBacklog Action = "audit.delivery.backlog"
+	ActionAuditRetentionPurge  Action = "audit.retention.purge"
+
+	// Platform.
+	ActionConfigChange    Action = "config.change"
+	ActionConnectorChange Action = "connector.change"
+	ActionRoleAssign      Action = "role.assign"
+	ActionRoleRevoke      Action = "role.revoke"
+	ActionCertRenew       Action = "cert.renew"
+	ActionUpdateStart     Action = "update.start"
+	ActionUpdateRollback  Action = "update.rollback"
+	ActionBackupRun       Action = "backup.run"
+	ActionRestoreRun      Action = "restore.run"
+	ActionNodeStart       Action = "node.start"
+	ActionNodeStop        Action = "node.stop"
+	ActionTimeSyncLost    Action = "time.sync.lost"
+
+	// Privacy requests.
+	ActionPrivacyRequestAccess Action = "privacy.request.access"
+	ActionPrivacyRequestDelete Action = "privacy.request.delete"
+	ActionPrivacyRequestResult Action = "privacy.request.result"
+
+	// Other directory objects.
+	ActionObjectCreate Action = "object.create"
+	ActionObjectUpdate Action = "object.update"
+	ActionObjectDelete Action = "object.delete"
+	ActionObjectMove   Action = "object.move"
+	ActionGroupUpdate  Action = "group.update"
+
+	// Credentials and factors.
+	ActionUserPasswordChange      Action = "user.password.change"
+	ActionUserMFAEnroll           Action = "user.mfa.enroll"
+	ActionUserMFARemove           Action = "user.mfa.remove"
+	ActionAPIKeyCreate            Action = "apikey.create"
+	ActionAPIKeyRevoke            Action = "apikey.revoke"
+	ActionAPIKeyRotate            Action = "apikey.rotate"
+	ActionServiceAccountSecretRot Action = "service_account.secret.rotate"
+
+	// Reads of sensitive data.
+	ActionObjectRead      Action = "object.read"
+	ActionDirectoryExport Action = "directory.export"
+
+	// Audit system (more).
+	ActionAuditPause              Action = "audit.pause"
+	ActionAuditDestinationChange  Action = "audit.destination.change"
+	ActionAuditProfileChange      Action = "audit.profile.change"
+	ActionAuditReviewRecord       Action = "audit.review.record"
+	ActionAuditAlertRaise         Action = "audit.alert.raise"
+	ActionAuditLedgerWriteFailure Action = "audit.ledger.write_failure"
+	ActionAuditCapacityWarning    Action = "audit.capacity.warning"
+	ActionAuditTamperDetected     Action = "audit.tamper.detected"
+	ActionAuditVerifyResult       Action = "audit.verify.result"
+	ActionAuditKeyRotate          Action = "audit.key.rotate"
+	ActionAuditLegalHoldSet       Action = "audit.legal_hold.set"
+	ActionAuditLegalHoldRelease   Action = "audit.legal_hold.release"
+
+	// Time and connectors.
+	ActionTimeConfigChange      Action = "time.config.change"
+	ActionTimeSyncRestored      Action = "time.sync.restored"
+	ActionConnectorHealthFailed Action = "connector.health.failed"
+
+	// Reviews and incidents.
+	ActionReviewCampaignStart    Action = "review.campaign.start"
+	ActionReviewCampaignComplete Action = "review.campaign.complete"
+	ActionIncidentLink           Action = "incident.link"
+)
+
+// OCSF classes used by the catalog.
+//
+// PENDING VERIFICATION: class and activity numbers follow the OCSF schema as
+// remembered for the 1.x line. ADR 0009 leaves the pinned OCSF version open;
+// when it is chosen, check every mapping below against that version.
+type ocsfClass struct {
+	uid  int
+	name string
+}
+
+var (
+	clsAccountChange  = ocsfClass{3001, "Account Change"}
+	clsAuthentication = ocsfClass{3002, "Authentication"}
+	clsAuthorizeSess  = ocsfClass{3003, "Authorize Session"}
+	clsUserAccessMgmt = ocsfClass{3005, "User Access Management"}
+	clsGroupMgmt      = ocsfClass{3006, "Group Management"}
+	clsAppLifecycle   = ocsfClass{6002, "Application Lifecycle"}
+	clsAPIActivity    = ocsfClass{6003, "API Activity"}
+)
+
+type activity struct {
+	id   int
+	name string
+}
+
+// actOther is OCSF activity 99, whose caption is free text.
+func actOther(name string) activity { return activity{99, name} }
+
+var (
+	automated  = []ActorType{ActorSystem, ActorWorkflow}
+	systemOnly = []ActorType{ActorSystem}
+	humanOrAPI = []ActorType{ActorUser, ActorService}
+)
+
+const (
+	retStandard   = "standard"
+	retPrivileged = "privileged"
+	retPrivacy    = "privacy_request"
+)
+
+type specInput struct {
+	action    Action
+	group     string
+	title     string
+	class     ocsfClass
+	act       activity
+	severity  int
+	purpose   string
+	retention string
+	rules     Rules
+}
+
+func (in specInput) spec() ActionSpec {
+	ids := append([]string(nil), baselineControls...)
+	ids = append(ids, groupControls[in.group]...)
+	ids = append(ids, actionControls[in.action]...)
+	if in.rules.DstRequired || in.rules.DurationRequired {
+		ids = append(ids, additionalInfoControls...)
+	}
+	if in.rules.FailureRequired {
+		ids = append(ids, failureControls...)
+	}
+	return ActionSpec{
+		Action: in.action, Group: in.group, Title: in.title,
+		ClassUID: in.class.uid, ClassName: in.class.name,
+		ActivityID: in.act.id, ActivityName: in.act.name,
+		Severity: in.severity, Purpose: in.purpose, RetentionClass: in.retention,
+		Rules: in.rules, Compliance: ids,
+	}
+}
+
+// remote marks an action that calls a directory or connector, so it must
+// record where it went and how long it took.
+func remote(r Rules) Rules {
+	r.DstRequired, r.DurationRequired = true, true
+	return r
+}
+
+// defaultSpecs returns the catalog of spec section 4. Required-field rules
+// are per action; see Rules for the semantics.
+func defaultSpecs() []ActionSpec {
+	objTypes := []TargetType{TargetComputer, TargetOU, TargetGPO, TargetServiceAccount, TargetGMSA, TargetCertTemplate, TargetSetting}
+	anyDirObj := append([]TargetType{TargetUser, TargetGroup}, objTypes...)
+	members := []TargetType{TargetGroup, TargetUser, TargetComputer, TargetServiceAccount, TargetGMSA}
+	userT := []TargetType{TargetUser}
+	groupT := []TargetType{TargetGroup}
+	secretT := []TargetType{TargetSecret}
+	auditT := []TargetType{TargetAuditLog}
+	settingT := []TargetType{TargetSetting}
+	flightT := []TargetType{TargetFlight}
+	intentT := []TargetType{TargetIntent}
+	priv := []Classification{ClassPrivileged, ClassRegulated}
+
+	in := []specInput{
+		// Sign-in to Faithful Directory.
+		{ActionAuthLogin, "auth", "Sign-in succeeded", clsAuthentication, activity{1, "Logon"}, SeverityInformational, PurposeSecurity, retStandard,
+			Rules{ActorTypes: humanOrAPI, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
+		{ActionAuthLogout, "auth", "Sign-out", clsAuthentication, activity{2, "Logoff"}, SeverityInformational, PurposeSecurity, retStandard,
+			Rules{ActorTypes: humanOrAPI, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
+		{ActionAuthStepUp, "auth", "Step-up authentication", clsAuthentication, actOther("Step Up"), SeverityInformational, PurposeSecurity, retStandard,
+			Rules{ActorTypes: humanOrAPI, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
+		{ActionAuthFailure, "auth", "Sign-in failed", clsAuthentication, activity{1, "Logon"}, SeverityMedium, PurposeSecurity, retStandard,
+			Rules{ActorTypes: humanOrAPI, Statuses: []Status{StatusFailure, StatusDenied}, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
+		{ActionSessionRevoke, "auth", "Session revoked", clsAuthentication, actOther("Session Revoke"), SeverityLow, PurposeSecurity, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesForbidden}},
+		{ActionBreakGlassUse, "auth", "Break-glass access used", clsAuthorizeSess, activity{1, "Assign Privileges"}, SeverityCritical, PurposeSecurity, retPrivileged,
+			Rules{ActorTypes: humanOrAPI, Targets: TargetsRequired, BreakGlass: true, JustificationRequired: true}},
+
+		// Identity lifecycle.
+		{ActionUserCreate, "identity", "User created", clsAccountChange, activity{1, "Create"}, SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired})},
+		{ActionUserUpdate, "identity", "User updated", clsAccountChange, actOther("Update"), SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired})},
+		{ActionUserDisable, "identity", "User disabled", clsAccountChange, activity{3, "Disable"}, SeverityMedium, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired})},
+		{ActionUserEnable, "identity", "User enabled", clsAccountChange, activity{2, "Enable"}, SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired})},
+		{ActionUserDelete, "identity", "User deleted", clsAccountChange, activity{8, "Delete"}, SeverityMedium, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT})},
+		{ActionUserUnlock, "identity", "User unlocked", clsAccountChange, actOther("Unlock"), SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired, HelpDeskVerification: true})},
+		{ActionUserSessionsRevoke, "identity", "User sessions revoked", clsAuthentication, actOther("Sessions Revoke"), SeverityMedium, PurposeSecurity, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesForbidden})},
+
+		// Credentials and factors.
+		{ActionUserPasswordReset, "credentials", "Password reset", clsAccountChange, activity{5, "Password Reset"}, SeverityMedium, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired, HelpDeskVerification: true})},
+		{ActionUserPasswordSet, "credentials", "Password set", clsAccountChange, activity{4, "Password Change"}, SeverityMedium, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired})},
+		{ActionUserPasswordChange, "credentials", "Password changed by the user", clsAccountChange, activity{4, "Password Change"}, SeverityLow, PurposeSecurity, retStandard,
+			remote(Rules{ActorTypes: []ActorType{ActorUser}, Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired, SelfService: true})},
+		{ActionUserMFAReset, "credentials", "MFA reset", clsAccountChange, actOther("MFA Factor Reset"), SeverityHigh, PurposeAccessManagement, retPrivileged,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, HelpDeskVerification: true})},
+		{ActionUserMFAEnroll, "credentials", "MFA factor enrolled", clsAccountChange, activity{6, "MFA Factor Enable"}, SeverityLow, PurposeSecurity, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT})},
+		{ActionUserMFARemove, "credentials", "MFA factor removed", clsAccountChange, activity{7, "MFA Factor Disable"}, SeverityMedium, PurposeSecurity, retPrivileged,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, HelpDeskVerification: true})},
+		{ActionUserTAPIssue, "credentials", "Temporary access pass issued", clsAccountChange, actOther("Temporary Access Pass Issue"), SeverityHigh, PurposeAccessManagement, retPrivileged,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, HelpDeskVerification: true})},
+		{ActionAPIKeyCreate, "credentials", "API key created", clsAPIActivity, activity{1, "Create"}, SeverityMedium, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: secretT, SecretAction: true}},
+		{ActionAPIKeyRevoke, "credentials", "API key revoked", clsAPIActivity, activity{4, "Delete"}, SeverityMedium, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: secretT, SecretAction: true}},
+		{ActionAPIKeyRotate, "credentials", "API key rotated", clsAPIActivity, activity{3, "Update"}, SeverityMedium, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: secretT, Changes: ChangesRequired, SecretAction: true}},
+		{ActionServiceAccountSecretRot, "credentials", "Service account secret rotated", clsAPIActivity, activity{3, "Update"}, SeverityHigh, PurposeSecurity, retPrivileged,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: []TargetType{TargetServiceAccount, TargetGMSA, TargetSecret}, Changes: ChangesRequired, SecretAction: true})},
+
+		// Access.
+		{ActionGroupCreate, "access", "Group created", clsGroupMgmt, activity{5, "Create"}, SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: groupT})},
+		{ActionGroupDelete, "access", "Group deleted", clsGroupMgmt, activity{6, "Delete"}, SeverityMedium, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: groupT})},
+		{ActionGroupUpdate, "access", "Group updated", clsGroupMgmt, actOther("Update"), SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: groupT, Changes: ChangesRequired})},
+		{ActionGroupMemberAdd, "access", "Group member added", clsGroupMgmt, activity{3, "Add User"}, SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: members, Changes: ChangesRequired})},
+		{ActionGroupMemberRemove, "access", "Group member removed", clsGroupMgmt, activity{4, "Remove User"}, SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: members, Changes: ChangesRequired})},
+		{ActionAccessRequest, "access", "Access requested", clsUserAccessMgmt, actOther("Access Request"), SeverityInformational, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, Changes: ChangesForbidden, JustificationRequired: true}},
+		{ActionAccessDecision, "access", "Access request decided", clsUserAccessMgmt, actOther("Access Decision"), SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, ApprovalsOnAllow: true}},
+		{ActionAccessExpire, "access", "Access expired", clsUserAccessMgmt, activity{2, "Revoke Privileges"}, SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{ActorTypes: automated, Targets: TargetsRequired})},
+		{ActionElevationGrant, "access", "Privilege elevation granted", clsUserAccessMgmt, activity{1, "Assign Privileges"}, SeverityHigh, PurposeAccessManagement, retPrivileged,
+			remote(Rules{Targets: TargetsRequired})},
+		{ActionElevationExpire, "access", "Privilege elevation expired", clsUserAccessMgmt, activity{2, "Revoke Privileges"}, SeverityLow, PurposeAccessManagement, retPrivileged,
+			remote(Rules{ActorTypes: automated, Targets: TargetsRequired})},
+		{ActionReviewDecision, "access", "Access review decided", clsUserAccessMgmt, actOther("Access Review Decision"), SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired}},
+
+		// Secrets.
+		{ActionSecretLAPSRead, "secrets", "LAPS password read", clsAPIActivity, activity{2, "Read"}, SeverityHigh, PurposeSecurity, retPrivileged,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: secretT, Changes: ChangesForbidden, SecretAction: true})},
+		{ActionSecretBitLockerRead, "secrets", "BitLocker recovery key read", clsAPIActivity, activity{2, "Read"}, SeverityHigh, PurposeSecurity, retPrivileged,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: secretT, Changes: ChangesForbidden, SecretAction: true})},
+		{ActionSecretRotate, "secrets", "Secret rotated", clsAPIActivity, activity{3, "Update"}, SeverityMedium, PurposeSecurity, retPrivileged,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: secretT, Changes: ChangesRequired, SecretAction: true})},
+
+		// Other directory objects.
+		{ActionObjectCreate, "objects", "Directory object created", clsAPIActivity, activity{1, "Create"}, SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: objTypes, Changes: ChangesRequired})},
+		{ActionObjectUpdate, "objects", "Directory object updated", clsAPIActivity, activity{3, "Update"}, SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: objTypes, Changes: ChangesRequired})},
+		{ActionObjectDelete, "objects", "Directory object deleted", clsAPIActivity, activity{4, "Delete"}, SeverityMedium, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: objTypes})},
+		{ActionObjectMove, "objects", "Directory object moved", clsAPIActivity, actOther("Move"), SeverityLow, PurposeAccessManagement, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: objTypes, Changes: ChangesRequired})},
+
+		// Reads of sensitive data.
+		{ActionObjectRead, "reads", "Privileged or regulated object read", clsAPIActivity, activity{2, "Read"}, SeverityMedium, PurposeSecurity, retStandard,
+			remote(Rules{Targets: TargetsRequired, TargetTypes: anyDirObj, Changes: ChangesForbidden, ClassifiedAny: priv})},
+		{ActionDirectoryExport, "reads", "Directory data exported", clsAPIActivity, actOther("Export"), SeverityHigh, PurposeSecurity, retPrivileged,
+			remote(Rules{ActorTypes: humanOrAPI, Targets: TargetsRequired, TargetTypes: anyDirObj, Changes: ChangesForbidden, BytesOutRequired: true})},
+
+		// Policy and change.
+		{ActionIntentCreate, "policy", "Intent created", clsAPIActivity, activity{1, "Create"}, SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: intentT}},
+		{ActionIntentVersion, "policy", "Intent version published", clsAPIActivity, activity{3, "Update"}, SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: intentT}},
+		{ActionIntentDriftDetected, "policy", "Intent drift detected", clsAPIActivity, actOther("Drift Detected"), SeverityHigh, PurposeSecurity, retStandard,
+			Rules{ActorTypes: automated, Targets: TargetsRequired}},
+		{ActionFlightCreate, "policy", "Flight created", clsAPIActivity, activity{1, "Create"}, SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true}},
+		{ActionFlightStage, "policy", "Flight stage changed", clsAPIActivity, actOther("Flight Stage"), SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, FlightStageRequired: true}},
+		{ActionFlightPromote, "policy", "Flight promoted", clsAPIActivity, actOther("Flight Promote"), SeverityMedium, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, FlightStageRequired: true}},
+		{ActionFlightRollback, "policy", "Flight rolled back", clsAPIActivity, actOther("Flight Rollback"), SeverityHigh, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, FlightStageRequired: true}},
+		{ActionFlightHold, "policy", "Flight held", clsAPIActivity, actOther("Flight Hold"), SeverityMedium, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true}},
+		{ActionWorkflowChange, "policy", "Workflow changed", clsAPIActivity, activity{3, "Update"}, SeverityMedium, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: []TargetType{TargetSetting, TargetIntent}, Changes: ChangesRequired}},
+		{ActionWorkflowRun, "policy", "Workflow run", clsAPIActivity, actOther("Workflow Run"), SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsOptional}},
+
+		// Directory drift.
+		{ActionDirectoryChangeExternal, "drift", "Directory change made outside Faithful Directory", clsAPIActivity, actOther("External Change Detected"), SeverityHigh, PurposeSecurity, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: anyDirObj, Changes: ChangesRequired, SrcOptional: true, DstRequired: true}},
+		{ActionDirectoryChangeReverted, "drift", "External directory change reverted", clsAPIActivity, actOther("External Change Reverted"), SeverityMedium, PurposeSecurity, retStandard,
+			remote(Rules{ActorTypes: automated, Targets: TargetsRequired, TargetTypes: anyDirObj, Changes: ChangesRequired})},
+
+		// Audit system.
+		{ActionAuditLogRead, "audit", "Audit log read", clsAPIActivity, activity{2, "Read"}, SeverityMedium, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: auditT, Changes: ChangesForbidden}},
+		{ActionAuditExport, "audit", "Audit log exported", clsAPIActivity, activity{2, "Read"}, SeverityHigh, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: auditT, Changes: ChangesForbidden, BytesOutRequired: true}},
+		{ActionAuditVerify, "audit", "Audit ledger verification requested", clsAPIActivity, actOther("Verify"), SeverityLow, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: auditT, Changes: ChangesForbidden}},
+		{ActionAuditVerifyResult, "audit", "Audit ledger verification result", clsAPIActivity, actOther("Verify Result"), SeverityLow, PurposeSecurity, retPrivileged,
+			Rules{ActorTypes: automated, Targets: TargetsRequired, TargetTypes: auditT, Changes: ChangesForbidden}},
+		{ActionAuditCheckpoint, "audit", "Audit checkpoint signed", clsAPIActivity, actOther("Checkpoint"), SeverityInformational, PurposeSecurity, retPrivileged,
+			Rules{ActorTypes: automated, Targets: TargetsOptional, TargetTypes: auditT}},
+		{ActionAuditStart, "audit", "Audit logging started", clsAppLifecycle, activity{3, "Start"}, SeverityLow, PurposeSecurity, retPrivileged,
+			Rules{ActorTypes: systemOnly, Targets: TargetsOptional, TargetTypes: auditT}},
+		{ActionAuditStop, "audit", "Audit logging stopped", clsAppLifecycle, activity{4, "Stop"}, SeverityHigh, PurposeSecurity, retPrivileged,
+			Rules{ActorTypes: systemOnly, Targets: TargetsOptional, TargetTypes: auditT}},
+		{ActionAuditPause, "audit", "Audit logging paused", clsAppLifecycle, actOther("Pause"), SeverityHigh, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: auditT}},
+		{ActionAuditDestinationChange, "audit", "Audit destination changed", clsAPIActivity, activity{3, "Update"}, SeverityMedium, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: settingT, Changes: ChangesRequired}},
+		{ActionAuditProfileChange, "audit", "Audit destination profile changed", clsAPIActivity, activity{3, "Update"}, SeverityMedium, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: settingT, Changes: ChangesRequired}},
+		{ActionAuditReviewRecord, "audit", "Audit log review recorded", clsAPIActivity, actOther("Log Review"), SeverityInformational, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: auditT}},
+		{ActionAuditAlertRaise, "audit", "Audit alert raised", clsAPIActivity, actOther("Alert"), SeverityHigh, PurposeSecurity, retPrivileged,
+			Rules{ActorTypes: automated, Targets: TargetsOptional}},
+		{ActionAuditLedgerWriteFailure, "audit", "Audit ledger write failure", clsAPIActivity, actOther("Ledger Write Failure"), SeverityCritical, PurposeSecurity, retPrivileged,
+			Rules{ActorTypes: systemOnly, Targets: TargetsOptional, TargetTypes: auditT, FailureRequired: true}},
+		{ActionAuditCapacityWarning, "audit", "Audit storage capacity warning", clsAPIActivity, actOther("Capacity Warning"), SeverityHigh, PurposeSecurity, retPrivileged,
+			Rules{ActorTypes: systemOnly, Targets: TargetsOptional, TargetTypes: auditT}},
+		{ActionAuditTamperDetected, "audit", "Audit tampering detected", clsAPIActivity, actOther("Tamper Detected"), SeverityCritical, PurposeSecurity, retPrivileged,
+			Rules{ActorTypes: automated, Targets: TargetsRequired, TargetTypes: auditT, FailureRequired: true}},
+		{ActionAuditDeliveryBacklog, "audit", "Audit delivery backlog", clsAPIActivity, actOther("Delivery Backlog"), SeverityHigh, PurposeSecurity, retPrivileged,
+			Rules{ActorTypes: automated, Targets: TargetsOptional, FailureRequired: true}},
+		{ActionAuditKeyRotate, "audit", "Audit signing key rotated", clsAPIActivity, activity{3, "Update"}, SeverityHigh, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: secretT, SecretAction: true}},
+		{ActionAuditLegalHoldSet, "audit", "Legal hold set", clsAPIActivity, actOther("Legal Hold Set"), SeverityHigh, PurposeLegalObligation, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: auditT, HoldRequired: true}},
+		{ActionAuditLegalHoldRelease, "audit", "Legal hold released", clsAPIActivity, actOther("Legal Hold Release"), SeverityHigh, PurposeLegalObligation, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: auditT, HoldRequired: true}},
+		{ActionAuditRetentionPurge, "audit", "Audit retention purge", clsAPIActivity, activity{4, "Delete"}, SeverityCritical, PurposeLegalObligation, retPrivileged,
+			Rules{ActorTypes: automated, Targets: TargetsRequired, TargetTypes: auditT}},
+
+		// Platform.
+		{ActionConfigChange, "platform", "Configuration changed", clsAPIActivity, activity{3, "Update"}, SeverityMedium, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: settingT, Changes: ChangesRequired}},
+		{ActionConnectorChange, "platform", "Connector changed", clsAPIActivity, activity{3, "Update"}, SeverityMedium, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: settingT, Changes: ChangesRequired}},
+		{ActionRoleAssign, "platform", "Role assigned", clsUserAccessMgmt, activity{1, "Assign Privileges"}, SeverityHigh, PurposeAccessManagement, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: []TargetType{TargetUser, TargetGroup, TargetServiceAccount}, Changes: ChangesRequired}},
+		{ActionRoleRevoke, "platform", "Role revoked", clsUserAccessMgmt, activity{2, "Revoke Privileges"}, SeverityMedium, PurposeAccessManagement, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: []TargetType{TargetUser, TargetGroup, TargetServiceAccount}, Changes: ChangesRequired}},
+		{ActionCertRenew, "platform", "Certificate renewed", clsAPIActivity, actOther("Certificate Renew"), SeverityLow, PurposeSecurity, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: []TargetType{TargetCertTemplate, TargetSetting, TargetComputer, TargetServiceAccount}}},
+		{ActionUpdateStart, "platform", "Update started", clsAppLifecycle, activity{8, "Update"}, SeverityMedium, PurposeSecurity, retStandard,
+			Rules{Targets: TargetsOptional}},
+		{ActionUpdateRollback, "platform", "Update rolled back", clsAppLifecycle, actOther("Rollback"), SeverityHigh, PurposeSecurity, retStandard,
+			Rules{Targets: TargetsOptional}},
+		{ActionBackupRun, "platform", "Backup run", clsAPIActivity, actOther("Backup"), SeverityLow, PurposeSecurity, retStandard,
+			Rules{Targets: TargetsOptional}},
+		{ActionRestoreRun, "platform", "Restore run", clsAPIActivity, actOther("Restore"), SeverityHigh, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsOptional}},
+		{ActionNodeStart, "platform", "Node started", clsAppLifecycle, activity{3, "Start"}, SeverityLow, PurposeSecurity, retStandard,
+			Rules{ActorTypes: systemOnly, Targets: TargetsOptional}},
+		{ActionNodeStop, "platform", "Node stopped", clsAppLifecycle, activity{4, "Stop"}, SeverityMedium, PurposeSecurity, retStandard,
+			Rules{ActorTypes: systemOnly, Targets: TargetsOptional}},
+
+		// Time and connectors.
+		{ActionTimeSyncLost, "time", "Time synchronization lost", clsAPIActivity, actOther("Time Sync Lost"), SeverityHigh, PurposeSecurity, retStandard,
+			Rules{ActorTypes: systemOnly, Targets: TargetsOptional, FailureRequired: true}},
+		{ActionTimeSyncRestored, "time", "Time synchronization restored", clsAPIActivity, actOther("Time Sync Restored"), SeverityLow, PurposeSecurity, retStandard,
+			Rules{ActorTypes: systemOnly, Targets: TargetsOptional, FailureRequired: true, RestoredRequired: true}},
+		{ActionTimeConfigChange, "time", "Time configuration changed", clsAPIActivity, activity{3, "Update"}, SeverityHigh, PurposeSecurity, retPrivileged,
+			Rules{Targets: TargetsRequired, TargetTypes: settingT, Changes: ChangesRequired}},
+		{ActionConnectorHealthFailed, "platform", "Connector health check failed", clsAPIActivity, actOther("Connector Health Failed"), SeverityHigh, PurposeSecurity, retStandard,
+			Rules{ActorTypes: automated, Targets: TargetsRequired, TargetTypes: settingT, FailureRequired: true, DstRequired: true}},
+
+		// Reviews and incidents.
+		{ActionReviewCampaignStart, "review", "Access review campaign started", clsUserAccessMgmt, actOther("Review Campaign Start"), SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired}},
+		{ActionReviewCampaignComplete, "review", "Access review campaign completed", clsUserAccessMgmt, actOther("Review Campaign Complete"), SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired}},
+		{ActionIncidentLink, "review", "Event linked to an incident", clsAPIActivity, actOther("Incident Link"), SeverityMedium, PurposeSecurity, retStandard,
+			Rules{ActorTypes: humanOrAPI, Targets: TargetsOptional, IncidentRequired: true}},
+
+		// Privacy requests.
+		{ActionPrivacyRequestAccess, "privacy", "Data subject access request", clsAPIActivity, actOther("Data Subject Access Request"), SeverityLow, PurposeLegalObligation, retPrivacy,
+			Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesForbidden, DataSubjectsRequired: true, PrivacyRequest: PrivacyAccess, RetentionLocked: true}},
+		{ActionPrivacyRequestDelete, "privacy", "Data subject deletion request", clsAPIActivity, actOther("Data Subject Deletion Request"), SeverityMedium, PurposeLegalObligation, retPrivacy,
+			Rules{Targets: TargetsRequired, TargetTypes: userT, DataSubjectsRequired: true, PrivacyRequest: PrivacyDelete, RetentionLocked: true}},
+		{ActionPrivacyRequestResult, "privacy", "Data subject request result", clsAPIActivity, actOther("Data Subject Request Result"), SeverityLow, PurposeLegalObligation, retPrivacy,
+			Rules{Targets: TargetsRequired, TargetTypes: userT, DataSubjectsRequired: true, PrivacyRequest: "any", RetentionLocked: true}},
+	}
+	out := make([]ActionSpec, len(in))
+	for i, s := range in {
+		out[i] = s.spec()
+	}
+	return out
+}
+
+// DefaultSecretAttributes returns the directory attributes that hold secrets.
+// Changes to these attributes are always redacted.
+func DefaultSecretAttributes() []string {
+	return []string{
+		"unicodePwd", "userPassword", "ms-Mcs-AdmPwd", "msLAPS-Password",
+		"msLAPS-EncryptedPassword", "msFVE-RecoveryPassword",
+	}
+}
