@@ -71,6 +71,19 @@ func TestCatalogComplete(t *testing.T) {
 	}
 }
 
+// extraActionsPendingSpec lists catalog actions that the server emits but spec
+// section 4 does not name yet. The spec file is owned elsewhere; when it gains
+// these actions, the test below fails until they are removed from this list,
+// so the list cannot rot.
+var extraActionsPendingSpec = map[Action]bool{
+	ActionServerConfigLoad: true,
+	ActionServerStart:      true,
+	ActionServerStop:       true,
+	ActionServerPanic:      true,
+	ActionServerTLSReload:  true,
+	ActionRequestRejected:  true,
+}
+
 func TestCatalogMatchesSpecDocument(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../../docs/architecture/audit-events.md")
@@ -99,9 +112,92 @@ func TestCatalogMatchesSpecDocument(t *testing.T) {
 		}
 	}
 	for _, a := range c.Actions() {
-		if !want[a] {
+		switch {
+		case want[a] && extraActionsPendingSpec[a]:
+			t.Errorf("action %s is now in spec section 4: remove it from extraActionsPendingSpec", a)
+		case !want[a] && !extraActionsPendingSpec[a]:
 			t.Errorf("catalog action %s is not in spec section 4", a)
 		}
+	}
+	for a := range extraActionsPendingSpec {
+		if _, ok := c.Lookup(a); !ok {
+			t.Errorf("pending action %s is not in the catalog", a)
+		}
+	}
+}
+
+// TestServerActions checks the actions internal/server emits, with the shapes
+// its AuditEvent converter will produce.
+func TestServerActions(t *testing.T) {
+	t.Parallel()
+	clock := NewManualClock(testEpoch)
+	build := func(t *testing.T, a Action, mutate func(*Builder)) error {
+		t.Helper()
+		b := NewWith(testDefaults(), a).Message("Server event.")
+		mutate(b)
+		decision := Authorization{Decision: DecisionAllow, Reasons: []string{"system action"}}
+		if strings.Contains(string(a), "rejected") || a == ActionAuthFailure {
+			decision = Authorization{Decision: DecisionDeny, Reasons: []string{"unauthenticated"}}
+		}
+		b.Authz(decision)
+		_, err := b.Build(clock)
+		return err
+	}
+	src := Endpoint{IP: "192.0.2.77", Port: 5150}
+	t.Run("anonymous actor", func(t *testing.T) {
+		t.Parallel()
+		a := AnonymousActor()
+		if a.Type != ActorUser || a.UID != AnonymousActorUID || a.Auth != nil || a.Name != "" {
+			t.Errorf("unexpected anonymous actor %+v", a)
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		action Action
+		mutate func(*Builder)
+		want   string // empty means valid
+	}{
+		{"auth.failure anonymous", ActionAuthFailure, func(b *Builder) {
+			b.Actor(AnonymousActor()).Source(src).Outcome(StatusDenied, "unauthenticated", "no credentials presented")
+		}, ""},
+		{"auth.failure anonymous needs src", ActionAuthFailure, func(b *Builder) {
+			b.Actor(AnonymousActor()).Outcome(StatusDenied, "unauthenticated", "no credentials presented")
+		}, "src_endpoint"},
+		{"request.rejected anonymous", ActionRequestRejected, func(b *Builder) {
+			b.Actor(AnonymousActor()).Source(src).Outcome(StatusDenied, "rate_limited", "too many requests")
+		}, ""},
+		{"request.rejected cannot succeed", ActionRequestRejected, func(b *Builder) {
+			b.Actor(AnonymousActor()).Source(src)
+		}, "status"},
+		{"request.rejected needs a code", ActionRequestRejected, func(b *Builder) {
+			b.Actor(AnonymousActor()).Source(src).Outcome(StatusDenied, "", "")
+		}, "status_code"},
+		{"server.panic failure", ActionServerPanic, func(b *Builder) {
+			b.Actor(Actor{Type: ActorSystem, UID: "fd-server"}).Outcome(StatusFailure, "panic", "handler panic recovered")
+		}, ""},
+		{"server.panic cannot succeed", ActionServerPanic, func(b *Builder) {
+			b.Actor(Actor{Type: ActorSystem, UID: "fd-server"})
+		}, "status"},
+		{"server.tls.reload failure", ActionServerTLSReload, func(b *Builder) {
+			b.Actor(Actor{Type: ActorSystem, UID: "fd-server"}).Outcome(StatusFailure, "reload_failed", "certificate reload failed")
+		}, ""},
+		{"server.tls.reload denied is not allowed", ActionServerTLSReload, func(b *Builder) {
+			b.Actor(Actor{Type: ActorSystem, UID: "fd-server"}).Outcome(StatusDenied, "x", "x")
+		}, "status"},
+		{"server.start needs a system actor", ActionServerStart, func(b *Builder) {
+			b.Actor(Actor{Type: ActorUser, UID: "u1", Auth: &ActorAuth{Method: "password"}}).Source(src)
+		}, "actor.type"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := build(t, tc.action, tc.mutate)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("unexpected error: %v", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("error %v does not mention %q", err, tc.want)
+			}
+		})
 	}
 }
 

@@ -25,8 +25,8 @@ func TestRunVersion(t *testing.T) {
 func TestRunUsageError(t *testing.T) {
 	t.Parallel()
 	var out, errb bytes.Buffer
-	if code := run(nil, &out, &errb); code != 2 {
-		t.Fatalf("exit %d, want 2", code)
+	if code := run(nil, &out, &errb); code != 64 {
+		t.Fatalf("exit %d, want 64", code)
 	}
 	if !strings.Contains(errb.String(), "Usage") {
 		t.Errorf("no usage text: %q", errb.String())

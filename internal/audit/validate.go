@@ -62,14 +62,7 @@ func isUTC(t time.Time) bool {
 	return off == 0 && t.Year() >= 1970 && t.Year() <= 9999
 }
 
-func containsActorType(list []ActorType, t ActorType) bool {
-	for _, v := range list {
-		if v == t {
-			return true
-		}
-	}
-	return false
-}
+func containsActorType(list []ActorType, t ActorType) bool { return slices.Contains(list, t) }
 
 func (c *Catalog) validate(e Event, sealed bool) error {
 	var p problems
@@ -155,7 +148,7 @@ func (c *Catalog) validateActor(p *problems, e Event, spec ActionSpec) {
 	if a.Type == ActorWorkflow {
 		p.addf("actor.workflow_uid", a.WorkflowUID != "", "required for workflow actors")
 	}
-	if a.Type == ActorUser && e.Action != ActionAuthFailure {
+	if a.Type == ActorUser && !spec.Rules.Unauthenticated {
 		if a.Auth == nil || a.Auth.Method == "" {
 			p.add("actor.auth.method", "required for user actors")
 		}

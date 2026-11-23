@@ -18,6 +18,34 @@ import (
 // Directory supports these requirements; it does not make an organization
 // compliant.
 
+// Control IDs that many catalog entries share.
+const (
+	ctlPCIAdminActions     = "PCI-DSS-4.0.1:10.2.1.2"
+	ctlPCIAccountChanges   = "PCI-DSS-4.0.1:10.2.1.5"
+	ctlPCILogStartStop     = "PCI-DSS-4.0.1:10.2.1.6"
+	ctlPCIChangeDetection  = "PCI-DSS-4.0.1:10.3.4"
+	ctlPCIFailureDetection = "PCI-DSS-4.0.1:10.7.2"
+	ctlSOXITGC             = "SOX-PCAOB-AS2201:B28"
+	ctlSOC2CC61            = "SOC2-TSC-2017r2022:CC6.1"
+	ctlSOC2CC63            = "SOC2-TSC-2017r2022:CC6.3"
+	ctlSOC2CC81            = "SOC2-TSC-2017r2022:CC8.1"
+	ctlNISTAU93            = "NIST-800-53r5:AU-9(3)"
+	ctlNISTAU94            = "NIST-800-53r5:AU-9(4)"
+	ctlCJISAU2             = "CJIS-6.1:AU-2"
+)
+
+// Catalog groups. A group selects the controls every action in it supports.
+const (
+	grpIdentity    = "identity"
+	grpCredentials = "credentials"
+	grpAccess      = "access"
+	grpPolicy      = "policy"
+	grpObjects     = "objects"
+	grpAudit       = "audit"
+	grpPlatform    = "platform"
+	grpRequest     = "request"
+)
+
 // Control describes one framework requirement that audit events can support.
 type Control struct {
 	// ID is "<framework>:<reference>", for example "NIST-800-53r5:AU-2".
@@ -33,17 +61,17 @@ type Control struct {
 var controlTable = []Control{
 	{"PCI-DSS-4.0.1:10.2.1", "Audit logs enabled and active on all components", false},
 	{"PCI-DSS-4.0.1:10.2.1.1", "Log individual user access to cardholder data", false},
-	{"PCI-DSS-4.0.1:10.2.1.2", "Log all actions by administrative access", false},
+	{ctlPCIAdminActions, "Log all actions by administrative access", false},
 	{"PCI-DSS-4.0.1:10.2.1.3", "Log access to audit logs", false},
 	{"PCI-DSS-4.0.1:10.2.1.4", "Log invalid logical access attempts", false},
-	{"PCI-DSS-4.0.1:10.2.1.5", "Log credential changes, account creation, privilege elevation", false},
-	{"PCI-DSS-4.0.1:10.2.1.6", "Log start, stop, pause of audit logs", false},
+	{ctlPCIAccountChanges, "Log credential changes, account creation, privilege elevation", false},
+	{ctlPCILogStartStop, "Log start, stop, pause of audit logs", false},
 	{"PCI-DSS-4.0.1:10.2.1.7", "Log creation and deletion of system-level objects", false},
 	{"PCI-DSS-4.0.1:10.2.2", "Required content of each log entry", false},
 	{"PCI-DSS-4.0.1:10.3.1", "Restrict read access to audit logs", false},
 	{"PCI-DSS-4.0.1:10.3.2", "Protect audit logs from modification", false},
 	{"PCI-DSS-4.0.1:10.3.3", "Back up logs to secure central location", false},
-	{"PCI-DSS-4.0.1:10.3.4", "Change detection on audit logs", false},
+	{ctlPCIChangeDetection, "Change detection on audit logs", false},
 	{"PCI-DSS-4.0.1:10.4.1", "Review key-system logs at least daily", false},
 	{"PCI-DSS-4.0.1:10.4.1.1", "Automated log review mechanisms", false},
 	{"PCI-DSS-4.0.1:10.4.2", "Periodic review of other components", false},
@@ -52,21 +80,21 @@ var controlTable = []Control{
 	{"PCI-DSS-4.0.1:10.6.1", "Synchronize system clocks", false},
 	{"PCI-DSS-4.0.1:10.6.2", "Use designated time sources", false},
 	{"PCI-DSS-4.0.1:10.6.3", "Restrict and log time-setting changes", false},
-	{"PCI-DSS-4.0.1:10.7.2", "Detect and alert on failure of critical security controls", false},
+	{ctlPCIFailureDetection, "Detect and alert on failure of critical security controls", false},
 	{"PCI-DSS-4.0.1:10.7.3", "Respond to failures of critical security controls", false},
-	{"SOX-PCAOB-AS2201:B28", "ITGC reliance: program change, access, operations controls", false},
+	{ctlSOXITGC, "ITGC reliance: program change, access, operations controls", false},
 	{"SOX-PCAOB-AS2201:47", "Reliability of automated controls depends on ITGCs", false},
 	{"SOX-SEC-S-X:2-06", "Auditor workpaper retention, 7 years", false},
 	{"SOX-SEC-802:18USC1519", "No alteration or destruction of records to obstruct", false},
-	{"SOC2-TSC-2017r2022:CC6.1", "Logical access security", false},
+	{ctlSOC2CC61, "Logical access security", false},
 	{"SOC2-TSC-2017r2022:CC6.2", "User registration and authorization", false},
-	{"SOC2-TSC-2017r2022:CC6.3", "Access changes and removal", false},
+	{ctlSOC2CC63, "Access changes and removal", false},
 	{"SOC2-TSC-2017r2022:CC6.8", "Detect or prevent unauthorized software", false},
 	{"SOC2-TSC-2017r2022:CC7.1", "Detect configuration changes", false},
 	{"SOC2-TSC-2017r2022:CC7.2", "Monitor for anomalies", false},
 	{"SOC2-TSC-2017r2022:CC7.3", "Evaluate security events", false},
 	{"SOC2-TSC-2017r2022:CC7.4", "Incident response", false},
-	{"SOC2-TSC-2017r2022:CC8.1", "Change management", false},
+	{ctlSOC2CC81, "Change management", false},
 	{"HIPAA-SR:164.308(a)(1)(ii)(D)", "Review of information system activity", false},
 	{"HIPAA-SR:164.308(a)(5)(ii)(C)", "Log-in monitoring", false},
 	{"HIPAA-SR:164.312(a)(2)(i)", "Unique user identification", false},
@@ -94,8 +122,8 @@ var controlTable = []Control{
 	{"NIST-800-53r5:AU-8", "Time stamps", false},
 	{"NIST-800-53r5:AU-9", "Protection of audit information", false},
 	{"NIST-800-53r5:AU-9(2)", "Store on separate system", false},
-	{"NIST-800-53r5:AU-9(3)", "Cryptographic protection", false},
-	{"NIST-800-53r5:AU-9(4)", "Limit management to privileged subset", false},
+	{ctlNISTAU93, "Cryptographic protection", false},
+	{ctlNISTAU94, "Limit management to privileged subset", false},
 	{"NIST-800-53r5:AU-10", "Non-repudiation", false},
 	{"NIST-800-53r5:AU-11", "Audit record retention", false},
 	{"NIST-800-53r5:AU-12", "Audit record generation", false},
@@ -114,7 +142,7 @@ var controlTable = []Control{
 	{"ISO-27001-2022:A.5.28", "Collection of evidence", false},
 	{"NYDFS-500-2023:500.6(a)", "Audit trail systems", false},
 	{"NYDFS-500-2023:500.6(b)", "Keep audit trail records 5 years", false},
-	{"CJIS-6.1:AU-2", "Event logging", false},
+	{ctlCJISAU2, "Event logging", false},
 	{"CJIS-6.1:AU-3", "Content of audit records", false},
 	{"CJIS-6.1:AU-3(1)", "Additional audit information", false},
 	{"CJIS-6.1:AU-3(3)", "Limit personal information in audit records", false},
@@ -177,64 +205,66 @@ var additionalInfoControls = []string{"NIST-800-53r5:AU-3(1)", "CJIS-6.1:AU-3(1)
 // failureControls apply to failures of the logging system and other critical
 // security controls.
 var failureControls = []string{
-	"PCI-DSS-4.0.1:10.7.2", "PCI-DSS-4.0.1:10.7.3", "NIST-800-53r5:AU-5",
+	ctlPCIFailureDetection, "PCI-DSS-4.0.1:10.7.3", "NIST-800-53r5:AU-5",
 	"NIST-800-171r3:03.03.04", "CJIS-6.1:AU-5",
 }
 
 // groupControls add controls per catalog group.
 var groupControls = map[string][]string{
-	"auth": {"SOC2-TSC-2017r2022:CC6.1", "HIPAA-SR:164.308(a)(5)(ii)(C)", "CJIS-6.1:AU-2"},
-	"identity": {
-		"PCI-DSS-4.0.1:10.2.1.5", "PCI-DSS-4.0.1:10.2.1.2", "SOC2-TSC-2017r2022:CC6.1",
-		"SOC2-TSC-2017r2022:CC6.2", "SOX-PCAOB-AS2201:B28",
+	"auth": {ctlSOC2CC61, "HIPAA-SR:164.308(a)(5)(ii)(C)", ctlCJISAU2},
+	grpIdentity: {
+		ctlPCIAccountChanges, ctlPCIAdminActions, ctlSOC2CC61,
+		"SOC2-TSC-2017r2022:CC6.2", ctlSOXITGC,
 	},
-	"credentials": {
-		"PCI-DSS-4.0.1:10.2.1.5", "CJIS-6.1:AU-2", "SOC2-TSC-2017r2022:CC6.1", "HIPAA-SR:164.312(d)",
+	grpCredentials: {
+		ctlPCIAccountChanges, ctlCJISAU2, ctlSOC2CC61, "HIPAA-SR:164.312(d)",
 	},
-	"access": {
-		"PCI-DSS-4.0.1:10.2.1.5", "SOC2-TSC-2017r2022:CC6.2", "SOC2-TSC-2017r2022:CC6.3", "SOX-PCAOB-AS2201:B28",
+	grpAccess: {
+		ctlPCIAccountChanges, "SOC2-TSC-2017r2022:CC6.2", ctlSOC2CC63, ctlSOXITGC,
 	},
-	"secrets":  {"SOC2-TSC-2017r2022:CC6.1", "PCI-DSS-4.0.1:10.2.1.2"},
-	"policy":   {"SOC2-TSC-2017r2022:CC8.1", "SOX-PCAOB-AS2201:B28", "PCI-DSS-4.0.1:10.2.1.2"},
-	"drift":    {"SOC2-TSC-2017r2022:CC7.1", "SOC2-TSC-2017r2022:CC8.1"},
-	"objects":  {"PCI-DSS-4.0.1:10.2.1.7", "PCI-DSS-4.0.1:10.2.1.2", "SOC2-TSC-2017r2022:CC8.1"},
-	"reads":    {"PCI-DSS-4.0.1:10.2.1.1", "CJIS-6.1:AU-2"},
-	"audit":    {"NIST-800-53r5:AU-9", "PCI-DSS-4.0.1:10.3.2"},
-	"platform": {"SOC2-TSC-2017r2022:CC8.1", "SOX-PCAOB-AS2201:B28"},
-	"time":     {"PCI-DSS-4.0.1:10.6.1", "NIST-800-53r5:AU-8", "NIST-800-171r3:03.03.07", "ISO-27001-2022:A.8.17", "CJIS-6.1:AU-8"},
-	"privacy":  {"CPPA-REGS-2026:7101", "GDPR-2016-679:Art.30"},
-	"review":   {"SOX-PCAOB-AS2201:B28", "SOC2-TSC-2017r2022:CC6.3"},
+	"secrets":   {ctlSOC2CC61, ctlPCIAdminActions},
+	grpPolicy:   {ctlSOC2CC81, ctlSOXITGC, ctlPCIAdminActions},
+	"drift":     {"SOC2-TSC-2017r2022:CC7.1", ctlSOC2CC81},
+	grpObjects:  {"PCI-DSS-4.0.1:10.2.1.7", ctlPCIAdminActions, ctlSOC2CC81},
+	"reads":     {"PCI-DSS-4.0.1:10.2.1.1", ctlCJISAU2},
+	grpAudit:    {"NIST-800-53r5:AU-9", "PCI-DSS-4.0.1:10.3.2"},
+	grpPlatform: {ctlSOC2CC81, ctlSOXITGC},
+	grpRequest:  {"PCI-DSS-4.0.1:10.2.1.4", ctlSOC2CC61},
+	"time":      {"PCI-DSS-4.0.1:10.6.1", "NIST-800-53r5:AU-8", "NIST-800-171r3:03.03.07", "ISO-27001-2022:A.8.17", "CJIS-6.1:AU-8"},
+	"privacy":   {"CPPA-REGS-2026:7101", "GDPR-2016-679:Art.30"},
+	"review":    {ctlSOXITGC, ctlSOC2CC63},
 }
 
 // actionControls add controls for individual actions.
 var actionControls = map[Action][]string{
 	ActionAuthLogin:   {"HIPAA-SR:164.312(d)"},
 	ActionAuthFailure: {"PCI-DSS-4.0.1:10.2.1.4"},
+	ActionServerPanic: {"SOC2-TSC-2017r2022:CC7.3"},
 	ActionBreakGlassUse: {
-		"PCI-DSS-4.0.1:10.2.1.2", "PCI-DSS-4.0.1:10.2.1.5", "SOX-PCAOB-AS2201:B28",
+		ctlPCIAdminActions, ctlPCIAccountChanges, ctlSOXITGC,
 	},
-	ActionElevationGrant:      {"CJIS-6.1:AU-2"},
-	ActionRoleAssign:          {"PCI-DSS-4.0.1:10.2.1.5", "SOC2-TSC-2017r2022:CC6.3", "CJIS-6.1:AU-2"},
-	ActionRoleRevoke:          {"PCI-DSS-4.0.1:10.2.1.5", "SOC2-TSC-2017r2022:CC6.3", "CJIS-6.1:AU-2"},
+	ActionElevationGrant:      {ctlCJISAU2},
+	ActionRoleAssign:          {ctlPCIAccountChanges, ctlSOC2CC63, ctlCJISAU2},
+	ActionRoleRevoke:          {ctlPCIAccountChanges, ctlSOC2CC63, ctlCJISAU2},
 	ActionIntentDriftDetected: {"SOC2-TSC-2017r2022:CC7.1"},
 
-	ActionAuditLogRead:      {"PCI-DSS-4.0.1:10.2.1.3", "CJIS-6.1:AU-2", "NIST-800-53r5:AU-9(4)"},
-	ActionAuditExport:       {"PCI-DSS-4.0.1:10.2.1.3", "CJIS-6.1:AU-2", "NIST-800-53r5:AU-9(4)"},
-	ActionAuditVerify:       {"PCI-DSS-4.0.1:10.3.4", "NIST-800-53r5:AU-9(3)"},
-	ActionAuditVerifyResult: {"PCI-DSS-4.0.1:10.3.4", "NIST-800-53r5:AU-9(3)"},
+	ActionAuditLogRead:      {"PCI-DSS-4.0.1:10.2.1.3", ctlCJISAU2, ctlNISTAU94},
+	ActionAuditExport:       {"PCI-DSS-4.0.1:10.2.1.3", ctlCJISAU2, ctlNISTAU94},
+	ActionAuditVerify:       {ctlPCIChangeDetection, ctlNISTAU93},
+	ActionAuditVerifyResult: {ctlPCIChangeDetection, ctlNISTAU93},
 	ActionAuditCheckpoint: {
-		"PCI-DSS-4.0.1:10.3.4", "NIST-800-53r5:AU-9(3)", "NIST-800-53r5:AU-10",
+		ctlPCIChangeDetection, ctlNISTAU93, "NIST-800-53r5:AU-10",
 	},
-	ActionAuditStart:              {"PCI-DSS-4.0.1:10.2.1", "PCI-DSS-4.0.1:10.2.1.6"},
-	ActionAuditStop:               {"PCI-DSS-4.0.1:10.2.1", "PCI-DSS-4.0.1:10.2.1.6"},
-	ActionAuditPause:              {"PCI-DSS-4.0.1:10.2.1", "PCI-DSS-4.0.1:10.2.1.6", "NIST-800-53r5:AU-9(4)"},
-	ActionAuditDestinationChange:  {"PCI-DSS-4.0.1:10.2.1.6", "NIST-800-53r5:AU-9(4)", "PCI-DSS-4.0.1:10.3.3"},
-	ActionAuditProfileChange:      {"PCI-DSS-4.0.1:10.2.1.6", "NIST-800-53r5:AU-9(4)"},
-	ActionAuditDeliveryBacklog:    {"PCI-DSS-4.0.1:10.7.2", "NIST-800-53r5:AU-4"},
-	ActionAuditLedgerWriteFailure: {"PCI-DSS-4.0.1:10.7.2", "NIST-800-53r5:AU-4"},
-	ActionAuditCapacityWarning:    {"NIST-800-53r5:AU-4", "PCI-DSS-4.0.1:10.7.2"},
+	ActionAuditStart:              {"PCI-DSS-4.0.1:10.2.1", ctlPCILogStartStop},
+	ActionAuditStop:               {"PCI-DSS-4.0.1:10.2.1", ctlPCILogStartStop},
+	ActionAuditPause:              {"PCI-DSS-4.0.1:10.2.1", ctlPCILogStartStop, ctlNISTAU94},
+	ActionAuditDestinationChange:  {ctlPCILogStartStop, ctlNISTAU94, "PCI-DSS-4.0.1:10.3.3"},
+	ActionAuditProfileChange:      {ctlPCILogStartStop, ctlNISTAU94},
+	ActionAuditDeliveryBacklog:    {ctlPCIFailureDetection, "NIST-800-53r5:AU-4"},
+	ActionAuditLedgerWriteFailure: {ctlPCIFailureDetection, "NIST-800-53r5:AU-4"},
+	ActionAuditCapacityWarning:    {"NIST-800-53r5:AU-4", ctlPCIFailureDetection},
 	ActionAuditTamperDetected: {
-		"PCI-DSS-4.0.1:10.3.4", "PCI-DSS-4.0.1:10.7.2", "NIST-800-53r5:AU-9", "CJIS-6.1:AU-9",
+		ctlPCIChangeDetection, ctlPCIFailureDetection, "NIST-800-53r5:AU-9", "CJIS-6.1:AU-9",
 	},
 	ActionAuditReviewRecord: {
 		"PCI-DSS-4.0.1:10.4.1", "PCI-DSS-4.0.1:10.4.2", "PCI-DSS-4.0.1:10.4.3",
@@ -245,7 +275,7 @@ var actionControls = map[Action][]string{
 		"PCI-DSS-4.0.1:10.4.1.1", "PCI-DSS-4.0.1:10.4.3", "NIST-800-53r5:AU-6",
 		"ISO-27001-2022:A.8.16", "SOC2-TSC-2017r2022:CC7.3",
 	},
-	ActionAuditKeyRotate: {"NIST-800-53r5:AU-9(3)", "GDPR-2016-679:Art.32"},
+	ActionAuditKeyRotate: {ctlNISTAU93, "GDPR-2016-679:Art.32"},
 	ActionAuditLegalHoldSet: {
 		"SOX-SEC-802:18USC1519", "GDPR-2016-679:Art.5(1)(e)", "NIST-800-53r5:AU-11",
 	},

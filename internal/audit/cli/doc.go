@@ -20,7 +20,7 @@
 //
 //	0  the ledger verified
 //	1  verification failed; the report names the first problem
-//	2  usage error (bad flags or arguments)
+//	64 usage error (bad flags or arguments), as in cmd/faithful-directory
 //	3  the inputs could not be read or parsed, or the run was interrupted
 //
 // Any nonzero code means the ledger was not verified. Exit 3 is not "the tool

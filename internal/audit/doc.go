@@ -3,8 +3,8 @@
 
 // Package audit implements the Faithful Directory audit trail: the fd.audit.v1
 // event envelope, the action catalog, validation, redaction, a tamper-evident
-// hash-chain ledger with signed checkpoints, verification, and the OCSF and
-// CEF encodings. It uses only the Go standard library.
+// hash-chain ledger with signed checkpoints, verification, and the OCSF, CEF
+// and LEEF encodings. It uses only the Go standard library.
 //
 // The specification is docs/architecture/audit-events.md (events) and
 // docs/architecture/audit-ledger.md (hashing, canonical form, checkpoints and

@@ -18,8 +18,9 @@ const (
 	ExitOK = 0
 	// ExitVerifyFailed means verification found a problem.
 	ExitVerifyFailed = 1
-	// ExitUsage means the command line was wrong.
-	ExitUsage = 2
+	// ExitUsage means the command line was wrong. 64 (EX_USAGE from sysexits.h)
+	// matches cmd/faithful-directory, so scripts see one convention across binaries.
+	ExitUsage = 64
 	// ExitInput means an input could not be read or parsed, or the run was interrupted.
 	ExitInput = 3
 )
@@ -105,7 +106,7 @@ func parseVerifyArgs(args []string, stderr io.Writer) (verifyArgs, int, bool) {
 	fs.Usage = func() {
 		say(stderr, "Usage: %s audit verify --events FILE --checkpoints FILE --pubkey FILE [options]\n\nOptions:\n", program)
 		fs.PrintDefaults()
-		say(stderr, "\nExit codes: 0 verified, 1 verification failed, 2 usage error, 3 input could not be read or parsed.\nAny nonzero code means the ledger was not verified.\n")
+		say(stderr, "\nExit codes: 0 verified, 1 verification failed, 64 usage error, 3 input could not be read or parsed.\nAny nonzero code means the ledger was not verified.\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

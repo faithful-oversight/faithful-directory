@@ -183,6 +183,12 @@ The verifier reports the first failure only, with its kind, the zero-based posit
 
 `audit.Pseudonymize(event, pseudonymizer)` returns a copy with the declared personal values replaced by tokens and `privacy.pseudonymized` true; integrity fields are untouched. Applying it again changes nothing. An event with no declared personal data comes back unchanged. A pseudonymized copy verifies with public keys only (`fdirctl audit verify` without `--pseudonym-key`); the report says how many events were verified in pseudonymized form.
 
+### SIEM encodings
+
+`EncodeOCSF`, `EncodeCEF` and `EncodeLEEF` render an event for a destination, each in the `full` or `minimal` profile. All three derive from the same event and never add a field that the event does not hold. `minimal` drops free text (message, status detail), names, host names and user agents; identifiers, outcomes, controls and the ledger hash stay.
+
+CEF escapes header fields (`\\`, `\|`) and extension values (`\\`, `\=`, line breaks as `\n` and `\r`), so delimiters and line breaks survive a round trip. LEEF 2.0 has no value escaping, so `EncodeLEEF` sanitizes instead: it declares the tab delimiter in the header (`x09`), and any delimiter, control character or Unicode line separator inside a value becomes a space. That is lossy by design; a consumer that needs exact text should read the OCSF form. LEEF header fields use the same `\\` and `\|` convention as CEF, which LEEF 2.0 does not define but common parsers apply.
+
 ## 8. Failure behavior
 
 The ledger fails closed: if it cannot record an event, the caller must not perform the action.
@@ -225,7 +231,7 @@ fdirctl audit verify --events events.jsonl --checkpoints checkpoints.jsonl --pub
 
 - `--pubkey` takes a PEM Ed25519 public key (trusted for every key ID in the checkpoints) or a text file of lines `<key_id> <32-byte key as hex or base64>`; `#` starts a comment. Use the list form when you have rotated keys.
 - `--pseudonym-key` is the key as hex or base64 text. It is only needed for full-form events that declare personal data.
-- Exit codes: 0 verified; 1 verification failed (the report names the first problem); 2 usage error; 3 an input could not be read or parsed, or the run was interrupted. Any nonzero code means the ledger was not verified; a truncated or corrupt file exits 3.
+- Exit codes: 0 verified; 1 verification failed (the report names the first problem); 64 usage error (the same code `faithful-directory` uses); 3 an input could not be read or parsed, or the run was interrupted. Any nonzero code means the ledger was not verified; a truncated or corrupt file exits 3.
 - An export with no events and no checkpoints is an input error, not a pass.
 - The verifier streams the events file, so memory does not grow with ledger size. It never writes.
 
@@ -274,4 +280,6 @@ The verification form of event 1 (2,538 bytes of canonical JSON; its SHA-256 is 
 4. **Strict records** (section 2). Rejecting any record that is not exactly what the writer produces removes ambiguity at the cost of tolerance for hand-edited or third-party files, which are not a supported input.
 5. **Numbers above 2^53 are rejected** (section 3), which departs from RFC 8785. Identifiers and byte counts above that must be strings.
 6. **Checkpoint cadence and `MaxUnanchored`** trade write availability against the size of the unsigned window. The defaults are a starting point for the operations owner.
-7. **Pending verification.** The compliance control identifiers on each action are from the requirements matrix and are marked pending verification against the framework texts in `internal/audit/compliance_controls.go`.
+7. **Server actions are ahead of the spec.** `server.config.load`, `server.start`, `server.stop`, `server.panic`, `server.tls.reload` and `request.rejected` are in the catalog because `internal/server` emits them, but spec section 4 does not list them yet. `TestCatalogMatchesSpecDocument` allows exactly those six until the spec catches up, then fails if they stay on the allowlist.
+8. **Anonymous callers.** `auth.failure` and `request.rejected` may carry a user actor without an auth block (`Rules.Unauthenticated`). `audit.AnonymousActor()` is the reserved actor (`uid` `fd:anonymous`) for requests that presented no credentials.
+9. **Pending verification.** The compliance control identifiers on each action are from the requirements matrix and are marked pending verification against the framework texts in `internal/audit/compliance_controls.go`.

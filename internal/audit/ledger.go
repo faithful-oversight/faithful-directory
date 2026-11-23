@@ -222,10 +222,8 @@ func (l *Ledger) checkpointLocked(ctx context.Context) (Checkpoint, error) {
 		return l.lastCheckpoint(ctx)
 	}
 	now := l.cfg.Clock.Now()
-	ns := now.UnixNano()
-	if ns < l.lastTime {
-		ns = l.lastTime // never let checkpoint times go backwards after a clock step
-	}
+	// Never let checkpoint times go backwards after a clock step.
+	ns := max(now.UnixNano(), l.lastTime)
 	t := utc(now)
 	if ns != now.UnixNano() {
 		t = utc(time.Unix(0, ns))

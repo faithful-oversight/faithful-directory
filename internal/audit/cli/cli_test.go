@@ -100,7 +100,7 @@ func readLines(tb testing.TB, path string) []string {
 
 func writeFile(tb testing.TB, path, content string) {
 	tb.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil { //nolint:gosec // G703: test helper; callers pass paths under tb.TempDir()
 		tb.Fatal(err)
 	}
 }
@@ -587,5 +587,13 @@ func TestVerifyStopsAtFirstFailureInLargeFile(t *testing.T) {
 	}
 	if !strings.Contains(out, "seq_duplicate") && !strings.Contains(out, "seq_order") {
 		t.Errorf("%s", out)
+	}
+}
+
+func TestExitCodeValues(t *testing.T) {
+	t.Parallel()
+	// Scripts depend on these numbers; they match cmd/faithful-directory where the meanings overlap.
+	if ExitOK != 0 || ExitVerifyFailed != 1 || ExitInput != 3 || ExitUsage != 64 {
+		t.Errorf("exit codes changed: %d %d %d %d", ExitOK, ExitVerifyFailed, ExitInput, ExitUsage)
 	}
 }

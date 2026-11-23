@@ -173,7 +173,7 @@ func (f *failAfter) Read(p []byte) (int, error) {
 	}
 	f.read += len(p)
 	for i := range p {
-		p[i] = byte(f.read + i)
+		p[i] = byte((f.read + i) & 0xff)
 	}
 	return len(p), nil
 }

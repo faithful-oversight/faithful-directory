@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -580,9 +581,7 @@ func TestParseRequiresTheWrittenForm(t *testing.T) {
 	}
 	for name, mutate := range cases {
 		c := map[string]json.RawMessage{}
-		for k, v := range m {
-			c[k] = v
-		}
+		maps.Copy(c, m)
 		mutate(c)
 		if _, err := ParseEvent(remarshal(c)); !errors.Is(err, ErrCorrupt) {
 			t.Errorf("%s: accepted (%v)", name, err)

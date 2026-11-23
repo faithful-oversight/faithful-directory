@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -125,7 +126,7 @@ func RepairTruncatedTail(path string) (int64, error) {
 		return 0, nil
 	}
 	keep := 0
-	for i := len(data) - 1; i >= 0; i-- {
+	for i := range slices.Backward(data) {
 		if data[i] == '\n' {
 			keep = i + 1
 			break

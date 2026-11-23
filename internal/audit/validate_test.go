@@ -129,7 +129,7 @@ func mutations() []mutation {
 			}
 		}, "actor.type"},
 		{"workflow uid", func(_ ActionSpec, e Event) bool { return e.Actor.Type == ActorWorkflow }, func(e *Event, _ ActionSpec) { e.Actor.WorkflowUID = "" }, "actor.workflow_uid"},
-		{"user auth", func(s ActionSpec, e Event) bool { return e.Actor.Type == ActorUser && s.Action != ActionAuthFailure }, func(e *Event, _ ActionSpec) { e.Actor.Auth = nil }, "actor.auth.method"},
+		{"user auth", func(s ActionSpec, e Event) bool { return e.Actor.Type == ActorUser && !s.Rules.Unauthenticated }, func(e *Event, _ ActionSpec) { e.Actor.Auth = nil }, "actor.auth.method"},
 		{"assurance", func(_ ActionSpec, e Event) bool { return e.Actor.Auth != nil }, func(e *Event, _ ActionSpec) { e.Actor.Auth.Assurance = "aal9" }, "actor.auth.assurance"},
 		{"on_behalf_of", always, func(e *Event, _ ActionSpec) { e.Actor.OnBehalfOf = &Principal{} }, "actor.on_behalf_of"},
 		{"src missing", func(s ActionSpec, e Event) bool {

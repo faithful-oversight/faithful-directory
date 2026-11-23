@@ -16,7 +16,7 @@
 //
 //	0  success (for audit verify: the ledger verified)
 //	1  audit verify found a problem; the ledger did not verify
-//	2  usage error
+//	64 usage error (same as cmd/faithful-directory)
 //	3  an input file could not be read or parsed, or the run was interrupted
 package main
 

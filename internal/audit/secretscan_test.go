@@ -18,7 +18,7 @@ func patternNames(fs []Finding) string {
 
 func TestScanSecretsPositive(t *testing.T) {
 	t.Parallel()
-	cases := map[string]string{
+	cases := map[string]string{ //nolint:gosec // G101: the keys name kinds of secret; the values are fixtures assembled at run time
 		"jwt":                   "token is " + fakeJWT(),
 		"pem-private-key":       "x " + fakePEMHeader() + " y",
 		"aws-access-key-id":     "key " + fakeAWSKey(),

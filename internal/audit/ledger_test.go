@@ -21,7 +21,7 @@ func TestLedgerAppendHappyPath(t *testing.T) {
 		t.Fatal("append count")
 	}
 	for i, e := range events {
-		if e.Integrity.Seq != uint64(i)+1 { //nolint:gosec // G115: i is a small slice index
+		if e.Integrity.Seq != uint64(i)+1 {
 			t.Errorf("event %d has seq %d", i, e.Integrity.Seq)
 		}
 		wantPrev := GenesisPrevHash

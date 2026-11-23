@@ -531,5 +531,6 @@ func FuzzValidate(f *testing.F) {
 		_ = ScanEvent(e, ScanOptions{})
 		_, _ = EncodeOCSF(e, ProfileFull)
 		_, _ = EncodeCEF(e, ProfileMinimal)
+		_, _ = EncodeLEEF(e, ProfileFull)
 	})
 }

@@ -30,7 +30,7 @@ func formatUUIDv7(ms int64, randA uint16, tail [8]byte) string {
 	binary.BigEndian.PutUint64(ts[:], uint64(ms)) // #nosec G115 -- range checked by caller
 	copy(b[0:6], ts[2:8])
 	b[6] = 0x70 | byte(randA>>8)&0x0f
-	b[7] = byte(randA)
+	b[7] = byte(randA & 0xff)
 	copy(b[8:], tail[:])
 	b[8] = 0x80 | b[8]&0x3f
 	var h [32]byte

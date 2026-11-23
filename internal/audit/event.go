@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 )
 
@@ -82,12 +83,7 @@ var allTargetTypes = []TargetType{
 
 // Valid reports whether t is a defined target type.
 func (t TargetType) Valid() bool {
-	for _, v := range allTargetTypes {
-		if v == t {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(allTargetTypes, t)
 }
 
 // Classification labels data sensitivity on a target (spec section 3.2).
@@ -197,6 +193,19 @@ type TimeSync struct {
 	OffsetMS int64  `json:"offset_ms"`
 }
 
+// AnonymousActorUID is the reserved actor UID for a caller that presented no
+// credentials. No real account may use it (the colon is not valid in a
+// directory UID).
+const AnonymousActorUID = "fd:anonymous"
+
+// AnonymousActor returns the actor for events that happen before a caller is
+// authenticated: auth.failure when no credentials were presented, and
+// request.rejected. It is a user actor without an auth block, which the
+// catalog permits only for those actions.
+func AnonymousActor() Actor {
+	return Actor{Type: ActorUser, UID: AnonymousActorUID}
+}
+
 // Actor is who acted (spec section 3.1).
 type Actor struct {
 	Type            ActorType  `json:"type"`
@@ -301,12 +310,7 @@ type Target struct {
 
 // HasClassification reports whether the target carries c.
 func (t Target) HasClassification(c Classification) bool {
-	for _, v := range t.Classification {
-		if v == c {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(t.Classification, c)
 }
 
 // Change is one attribute change (spec section 3.3).

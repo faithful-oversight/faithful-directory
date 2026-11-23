@@ -30,10 +30,10 @@ func strongSecrets() map[string]string {
 }
 
 // outputsOf renders an event through every output path: JSON, canonical JSON,
-// OCSF (both profiles), CEF (both profiles) and the pseudonymized copy.
+// OCSF, CEF and LEEF (each in both profiles) and the pseudonymized copy.
 func outputsOf(tb testing.TB, e Event) []string {
 	tb.Helper()
-	out := make([]string, 0, 8)
+	out := make([]string, 0, 10)
 	raw, err := json.Marshal(e)
 	if err != nil {
 		tb.Fatal(err)
@@ -55,6 +55,11 @@ func outputsOf(tb testing.TB, e Event) []string {
 			tb.Fatal(err)
 		}
 		out = append(out, c)
+		l, err := EncodeLEEF(e, p)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		out = append(out, l)
 	}
 	ps, err := Pseudonymize(e, testPseudonymizer(tb))
 	if err != nil {

@@ -6,6 +6,7 @@ package audit
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -71,6 +72,10 @@ type Rules struct {
 	TargetTypes []TargetType
 	// Changes says whether changes are required or forbidden.
 	Changes ChangesRule
+	// Unauthenticated lets a user actor carry no auth block, for events that
+	// happen before authentication succeeds: a failed sign-in, or a request
+	// rejected before it was authenticated. See AnonymousActor.
+	Unauthenticated bool
 	// SrcOptional waives src_endpoint for human or API actors, for events
 	// whose origin is genuinely unknown, such as external directory changes.
 	SrcOptional bool
@@ -270,7 +275,7 @@ func (c *Catalog) Actions() []Action {
 	for a := range c.specs {
 		out = append(out, a)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out
 }
 
