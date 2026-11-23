@@ -1,6 +1,6 @@
 # Audit events (schema `fd.audit.v1`)
 
-- Status: **[DRAFTED]** 2026-11-22, revision 2 (applies all 14 gaps from the requirements matrix, section 9). Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
+- Status: **[DRAFTED]** 2026-11-22, revision 3 (revision 2 applied all 14 gaps from the requirements matrix; revision 3 adds the server-process actions and the shared correlation-ID rule). Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
 - Filip's direction (2026-11-22): verbose audit logs where it counts most, and logging that meets at least the baseline requirements of the ten most common compliance frameworks (PCI DSS, SOX, SOC 2, California privacy law and others).
 
 Faithful Directory supports these requirements. It does not make an organization compliant. Control references appear by identifier only.
@@ -41,7 +41,7 @@ The canonical form is JSON with OCSF-aligned names ([ADR 0009](../adr/0009-ocsf-
 | `targets` | array | yes for actions on objects | Section 3.2; may be empty only for system events |
 | `changes` | array | yes for modifications | Section 3.3 |
 | `authorization` | object | yes | Section 3.4 |
-| `correlation` | object | yes | `correlation_uid` (`FD-…`), `traceparent` (W3C), `parent_event_id`, `request_id`, `change_set_id`, `flight_id`, `flight_stage`, `incident_id` (optional link to the customer's incident record) |
+| `correlation` | object | yes | `correlation_uid` (`FD-` plus 1–12 digits; one rule shared with the HTTP edge in `internal/correlation`), `traceparent` (W3C), `parent_event_id`, `request_id`, `change_set_id`, `flight_id`, `flight_stage`, `incident_id` (optional link to the customer's incident record) |
 | `observer` | object | yes | `product`, `version`, `node_id`, `deployment_id`, `location` (site or region label), `tenant_id` (reserved) |
 | `integrity` | object | yes | `seq`, `prev_hash`, `hash` (SHA-256, hex), `checkpoint_id`, `key_id` |
 | `privacy` | object | yes | Section 3.5 |
@@ -94,6 +94,7 @@ Every action in this catalog emits an event on success, failure, and denial. The
 | Audit system (more) | `audit.pause`, `audit.destination.change`, `audit.profile.change`, `audit.review.record`, `audit.alert.raise`, `audit.ledger.write_failure`, `audit.capacity.warning`, `audit.tamper.detected`, `audit.verify.result`, `audit.key.rotate`, `audit.legal_hold.set`, `audit.legal_hold.release` |
 | Time and connectors | `time.config.change`, `time.sync.restored`, `connector.health.failed` |
 | Reviews and incidents | `review.campaign.start`, `review.campaign.complete`, `incident.link` |
+| Server process | `server.config.load`, `server.start`, `server.stop`, `server.panic`, `server.tls.reload`, `request.rejected` |
 
 ## 5. Retention and protection
 
