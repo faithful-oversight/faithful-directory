@@ -1,0 +1,22 @@
+# Go build and test output
+/bin/
+/dist/
+*.test
+*.out
+coverage.out
+coverage.html
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Never commit real data or credentials
+*.env
+.env*
+*.pem
+*.key
+*.pfx
+*.evtx
+real-data/

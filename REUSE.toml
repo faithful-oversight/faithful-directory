@@ -1,0 +1,23 @@
+version = 1
+
+[[annotations]]
+path = [
+  "**/*.md",
+  "**/*.toml",
+  "**/*.yml",
+  "**/*.yaml",
+  "**/*.json",
+  "**/*.txt",
+  "**/*.html",
+  "**/*.css",
+  "**/*.js",
+  "docs/design/end-state-src/**",
+  ".editorconfig",
+  ".gitattributes",
+  ".gitignore",
+  ".github/CODEOWNERS",
+  "NOTICE",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Faithful Oversight, LLC"
+SPDX-License-Identifier = "Apache-2.0"

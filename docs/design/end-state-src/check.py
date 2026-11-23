@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Render every role x view in headless Chromium, fail on any page error or failed-to-draw banner.
+Usage: python3 check.py [--shots DIR]"""
+import sys, pathlib, json
+from playwright.sync_api import sync_playwright
+here = pathlib.Path(__file__).resolve().parent
+url = (here.parent / "faithful-directory-end-state.html").as_uri()
+shots = pathlib.Path(sys.argv[sys.argv.index("--shots") + 1]) if "--shots" in sys.argv else None
+errors = []
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+    pg = b.new_page(viewport={"width": 1440, "height": 900})
+    pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+    pg.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    pg.goto(url)
+    roles = pg.evaluate("Object.keys(FD.roleCfg)")
+    for role in roles:
+        views = pg.evaluate(f"FD.roleCfg['{role}'].views.concat(['settings'])")
+        pg.evaluate(f"FD.state.role='{role}'")
+        for v in views:
+            pg.evaluate(f"FD.go('{v}')"); pg.wait_for_timeout(60)
+            bad = pg.evaluate("!!document.querySelector('#view .banner.crit') && document.querySelector('#view').innerText.includes('failed to draw')")
+            empty = pg.evaluate("document.querySelector('#view').innerText.trim().length < 40")
+            notyet = pg.evaluate("document.querySelector('#view').innerText.includes('not in the preview yet')")
+            if bad or empty or notyet: errors.append(f"{role}/{v}: {'draw error' if bad else 'empty' if empty else 'missing view'}")
+            if shots and role in ("admin",): shots.mkdir(parents=True, exist_ok=True); pg.screenshot(path=str(shots / f"{role}-{v}.png"))
+    b.close()
+print(json.dumps({"errors": errors}, indent=1))
+sys.exit(1 if errors else 0)
