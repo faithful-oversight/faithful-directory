@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -185,7 +187,7 @@ func checkFromDraft(f *Flight, to Stage) error {
 		if f.ApprovedBy == "" {
 			return refuse(f, to, ErrApprovalRequired, "flight requires approval")
 		}
-		if f.ApprovedBy == f.CreatedBy {
+		if sameActor(f.ApprovedBy, f.CreatedBy) {
 			return refuse(f, to, ErrSelfApproval, "approver is the creator")
 		}
 	}
@@ -219,18 +221,32 @@ func (e *Engine) emit(ctx context.Context, ev Event) error {
 	return nil
 }
 
+// actorPattern is the one accepted shape of an actor ID. Actors are immutable
+// internal identifiers (not display names): ASCII only, no whitespace, so two
+// distinct IDs cannot look alike through spacing, Unicode normalization or
+// homoglyphs. Case is the one remaining difference, and sameActor ignores it.
+var actorPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@:+-]{0,127}$`)
+
+// ValidActor reports whether s is an acceptable actor ID.
+func ValidActor(s string) bool { return actorPattern.MatchString(s) }
+
+// sameActor compares actor IDs for separation-of-duties and reserved-name
+// checks. IDs that differ only by case are the same person for these
+// purposes, so "MChen" cannot approve what "mchen" created.
+func sameActor(a, b string) bool { return strings.EqualFold(a, b) }
+
 func checkActorReason(f *Flight, to Stage, actor, reason string, allowRunner bool) error {
 	if actor == "" {
 		return refuse(f, to, ErrActorRequired, "no actor")
 	}
-	if actor == RunnerActor && !allowRunner {
+	if !ValidActor(actor) {
+		return refuse(f, to, ErrActorRequired, "actor must be an ASCII ID without whitespace")
+	}
+	if !allowRunner && sameActor(actor, RunnerActor) {
 		return refuse(f, to, ErrReservedActor, actor)
 	}
 	if reason == "" {
 		return refuse(f, to, ErrReasonRequired, "no reason")
-	}
-	if err := checkText("actor", actor, 128, true); err != nil {
-		return refuse(f, to, ErrActorRequired, err.Error())
 	}
 	if err := checkText("reason", reason, maxText, true); err != nil {
 		return refuse(f, to, ErrReasonRequired, err.Error())
@@ -336,7 +352,7 @@ func (e *Engine) Approve(ctx context.Context, f *Flight, actor, reason string) e
 		return refuse(f, f.Stage, ErrIllegalTransition, "flight does not require approval")
 	case f.ApprovedBy != "":
 		return refuse(f, f.Stage, ErrIllegalTransition, "already approved")
-	case actor == f.CreatedBy:
+	case sameActor(actor, f.CreatedBy):
 		return refuse(f, f.Stage, ErrSelfApproval, "creator cannot approve")
 	}
 	if err := e.authorize(ctx, f, ActionApprove, f.Stage, actor); err != nil {

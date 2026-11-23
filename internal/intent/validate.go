@@ -19,6 +19,7 @@ const (
 	maxEffects     = 32
 	maxEffectLen   = 500
 	maxRules       = 32
+	maxScopes      = 16
 	maxActions     = 32
 	maxConditions  = 16
 	maxRoles       = 16
@@ -119,6 +120,9 @@ func (i *Intent) Validate() error {
 		if err := text("effects", e, maxEffectLen, true); err != nil {
 			return err
 		}
+	}
+	if err := validateGoverns(i.Governs); err != nil {
+		return err
 	}
 	if i.CreatedAt.IsZero() {
 		return invalid("created_at", "is required")
@@ -285,6 +289,24 @@ func checkAttrWords(field, attr string) error {
 	for _, seg := range strings.Split(attr, ".")[1:] {
 		if reserved[seg] {
 			return invalid(field, "%q uses a reserved word", attr)
+		}
+	}
+	return nil
+}
+
+func validateGoverns(governs []Scope) error {
+	if len(governs) > maxScopes {
+		return invalid("governs", "has more than %d entries", maxScopes)
+	}
+	for n, sc := range governs {
+		p := fmt.Sprintf("governs[%d]", n)
+		if err := uniqueStrings(p+".actions", sc.Actions, maxActions, true); err != nil {
+			return err
+		}
+		if sc.ResourceType != "" {
+			if err := typeName(p+".resource_type", sc.ResourceType); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

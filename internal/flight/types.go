@@ -217,6 +217,10 @@ type Flight struct {
 	Rollback         *RollbackState `json:"rollback,omitempty"`
 	RollbackVerified bool           `json:"rollback_verified,omitempty"`
 
+	// Lease: the runner call that currently drives this flight. See Runner.
+	LeaseToken   string    `json:"lease_token,omitempty"`
+	LeaseExpires time.Time `json:"lease_expires,omitzero"`
+
 	// Rev is the optimistic-concurrency revision owned by the Store.
 	Rev int64 `json:"rev"`
 }
@@ -371,8 +375,8 @@ func (f *Flight) validateIdentity() error {
 	if err := checkText("title", f.Title, maxTitle, true); err != nil {
 		return err
 	}
-	if err := checkText("created_by", f.CreatedBy, 128, true); err != nil {
-		return err
+	if !ValidActor(f.CreatedBy) {
+		return fmt.Errorf("%w: created_by must be an ASCII actor ID without whitespace", ErrInvalid)
 	}
 	if f.CorrelationID != "" && !idPattern.MatchString(f.CorrelationID) {
 		return fmt.Errorf("%w: correlation id %q", ErrInvalid, f.CorrelationID)

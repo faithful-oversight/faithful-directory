@@ -52,6 +52,10 @@ var (
 	ErrVerifyFailed = errors.New("flight: read-back did not match the intended state")
 	// ErrRolledBack wraps the cause when the runner rolled a flight back by itself.
 	ErrRolledBack = errors.New("flight: rolled back automatically")
+	// ErrLeased means another run currently drives the flight.
+	ErrLeased = errors.New("flight: another run holds the flight's lease")
+	// ErrLeaseLost means this run's lease expired or was taken over.
+	ErrLeaseLost = errors.New("flight: lease lost")
 	// ErrSink means the event sink failed to record an event.
 	ErrSink = errors.New("flight: event sink failure")
 )

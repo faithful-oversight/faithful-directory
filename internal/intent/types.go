@@ -30,12 +30,17 @@ const (
 
 // Intent is a numbered, versioned policy statement.
 type Intent struct {
-	ID        string    `json:"id"`
-	Version   int       `json:"version"`
-	Sentence  string    `json:"sentence"`
-	Owner     string    `json:"owner"`
-	Effects   []string  `json:"effects"`
-	Rules     []Rule    `json:"rules"`
+	ID       string   `json:"id"`
+	Version  int      `json:"version"`
+	Sentence string   `json:"sentence"`
+	Owner    string   `json:"owner"`
+	Effects  []string `json:"effects"`
+	Rules    []Rule   `json:"rules"`
+	// Governs declares the actions and resource classes this intent claims
+	// exclusive control of. Drift checking reports any observed grant of a
+	// governed action on a governed resource that no permit rule allows (or
+	// that a forbid rule covers), whoever holds it.
+	Governs   []Scope   `json:"governs,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 
 	// Lifecycle metadata. Never read from JSON.
@@ -43,6 +48,12 @@ type Intent struct {
 	Author     string    `json:"-"`
 	ApprovedBy string    `json:"-"`
 	ApprovedAt time.Time `json:"-"`
+}
+
+// Scope names actions on a resource class (empty ResourceType: any class).
+type Scope struct {
+	Actions      []string `json:"actions"`
+	ResourceType string   `json:"resource_type,omitempty"`
 }
 
 // Rule is the structured truth behind the sentence.
@@ -172,6 +183,7 @@ func (v Value) valid() bool { return v.kind >= kindString && v.kind <= kindBool 
 func (i *Intent) clone() *Intent {
 	c := *i
 	c.Effects = append([]string(nil), i.Effects...)
+	c.Governs = cloneScopes(i.Governs)
 	c.Rules = make([]Rule, len(i.Rules))
 	for n, r := range i.Rules {
 		c.Rules[n] = r.clone()
@@ -202,6 +214,18 @@ func cloneConds(in []Condition) []Condition {
 			c.Value = &v
 		}
 		out[i] = c
+	}
+	return out
+}
+
+func cloneScopes(in []Scope) []Scope {
+	if in == nil {
+		return nil
+	}
+	out := make([]Scope, len(in))
+	for i, sc := range in {
+		sc.Actions = append([]string(nil), sc.Actions...)
+		out[i] = sc
 	}
 	return out
 }

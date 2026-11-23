@@ -58,15 +58,24 @@ type Drift struct {
 // CheckDrift compares observed grants with the intent and returns every
 // disagreement, ordered by principal, scope and action.
 //
-// A grant is in the intent's scope when some permit rule names one of the
-// grant's roles and the grant's action. Each object reachable through such a
-// grant must be allowed by a permit rule that a standing grant can satisfy:
-// the rule's resource type and resource.tier conditions must match the
-// object, and the rule must not demand per-request approvals or a time limit
-// (a standing grant would bypass them). Conditions on any other resource
-// attribute cannot be checked against a grant, and unknown is never a pass, so
-// they count as not matched. Principal and context conditions are enforced
-// at request time and are ignored here.
+// An object reachable through a grant is governed by the intent when some
+// permit rule names the grant's role and action, or when the grant's action
+// (and the object's type) falls inside a declared Governs scope; the latter
+// catches principals the intent never names. An object is drift when either
+//
+//   - a forbid rule covers it (governed or not): the rule's role (if any), action and resource
+//     type match and its resource.tier conditions hold. Anything that cannot
+//     be checked against a standing grant (other resource attributes, named
+//     resources, principal types, exceptions in unless) is treated as
+//     holding, because unknown is never a pass; or
+//   - it is governed and no permit rule allows it: a permit rule whose role is absent or among
+//     the grant's roles, which lists the action, whose resource type and
+//     resource.tier conditions match the object, and which does not demand
+//     per-request approvals or a time limit (a standing grant would bypass
+//     them). Unverifiable resource conditions count as not matched.
+//
+// Principal and context conditions are enforced at request time and are
+// ignored here.
 func CheckDrift(ctx context.Context, in *Intent, st DirectoryState) ([]Drift, error) {
 	if err := in.Validate(); err != nil {
 		return nil, err
@@ -77,53 +86,94 @@ func CheckDrift(ctx context.Context, in *Intent, st DirectoryState) ([]Drift, er
 	}
 	var out []Drift
 	for _, g := range grants {
-		rules := inScopeRules(in, g)
-		if len(rules) == 0 {
-			continue
-		}
 		var bad []Object
+		forbidden := 0
 		for _, o := range g.Objects {
-			if !allowedByAny(rules, o) {
+			switch {
+			case forbidCovers(in, g, o):
+				bad = append(bad, o)
+				forbidden++
+			case governed(in, g, o) && !permitted(in, g, o):
 				bad = append(bad, o)
 			}
 		}
-		if len(bad) == 0 {
-			continue
+		if len(bad) > 0 {
+			out = append(out, newDrift(in, g, bad, forbidden))
 		}
-		out = append(out, newDrift(in, g, bad))
 	}
-	sort.SliceStable(out, func(a, b int) bool {
-		return out[a].ProposedFix.Plan[0].Params["principal"]+"\x00"+out[a].ProposedFix.Plan[0].Params["scope"]+"\x00"+out[a].ProposedFix.Plan[0].Params["action"] <
-			out[b].ProposedFix.Plan[0].Params["principal"]+"\x00"+out[b].ProposedFix.Plan[0].Params["scope"]+"\x00"+out[b].ProposedFix.Plan[0].Params["action"]
-	})
+	key := func(d Drift) string {
+		p := d.ProposedFix.Plan[0].Params
+		return p["principal"] + "\x00" + p["scope"] + "\x00" + p["action"]
+	}
+	sort.SliceStable(out, func(a, b int) bool { return key(out[a]) < key(out[b]) })
 	for i := range out {
 		out[i].ProposedFix.Plan[0].ID = fmt.Sprintf("revoke-%d", i+1)
 	}
 	return out, nil
 }
 
-func inScopeRules(in *Intent, g Grant) []Rule {
-	var out []Rule
+func governed(in *Intent, g Grant, o Object) bool {
 	for _, r := range in.Rules {
-		if r.Effect == EffectForbid || r.PrincipalRole == "" || !has(g.Roles, r.PrincipalRole) || !has(r.Actions, g.Action) {
+		if r.Effect != EffectForbid && r.PrincipalRole != "" && has(g.Roles, r.PrincipalRole) && has(r.Actions, g.Action) {
+			return true
+		}
+	}
+	for _, sc := range in.Governs {
+		if has(sc.Actions, g.Action) && (sc.ResourceType == "" || o.Type == "" || o.Type == sc.ResourceType) {
+			return true
+		}
+	}
+	return false
+}
+
+func forbidCovers(in *Intent, g Grant, o Object) bool {
+	for _, r := range in.Rules {
+		if r.Effect != EffectForbid || !has(r.Actions, g.Action) {
 			continue
 		}
-		out = append(out, r)
+		if r.PrincipalRole != "" && !has(g.Roles, r.PrincipalRole) {
+			continue
+		}
+		if r.ResourceType != "" && o.Type != "" && o.Type != r.ResourceType {
+			continue
+		}
+		if forbidConditionsMayHold(r, o) {
+			return true
+		}
 	}
-	return out
+	return false
 }
 
-func has(list []string, s string) bool {
-	return slices.Contains(list, s)
+// forbidConditionsMayHold is true unless a resource.tier condition is known
+// not to hold for the object.
+func forbidConditionsMayHold(r Rule, o Object) bool {
+	for _, c := range r.Conditions {
+		if c.Attribute == "resource.tier" && c.Value != nil {
+			if _, ok := c.Value.IsLong(); ok && !tierHolds(c, o) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
-func allowedByAny(rules []Rule, o Object) bool {
-	for _, r := range rules {
+func permitted(in *Intent, g Grant, o Object) bool {
+	for _, r := range in.Rules {
+		if r.Effect == EffectForbid || !has(r.Actions, g.Action) {
+			continue
+		}
+		if r.PrincipalRole != "" && !has(g.Roles, r.PrincipalRole) {
+			continue
+		}
 		if standingAllows(r, o) {
 			return true
 		}
 	}
 	return false
+}
+
+func has(list []string, s string) bool {
+	return slices.Contains(list, s)
 }
 
 func standingAllows(r Rule, o Object) bool {
@@ -180,7 +230,7 @@ func tierHolds(c Condition, o Object) bool {
 	return false
 }
 
-func newDrift(in *Intent, g Grant, bad []Object) Drift {
+func newDrift(in *Intent, g Grant, bad []Object, forbidden int) Drift {
 	tiers := map[int]int{}
 	for _, o := range bad {
 		tiers[o.Tier]++
@@ -201,10 +251,14 @@ func newDrift(in *Intent, g Grant, bad []Object) Drift {
 	title := fmt.Sprintf("Remove '%s' for %s on %s", right, g.Principal, g.Scope)
 	params := map[string]string{"principal": g.Principal, "action": g.Action, "right": right, "scope": g.Scope}
 	inverse := map[string]string{"principal": g.Principal, "action": g.Action, "right": right, "scope": g.Scope}
+	note := ""
+	if forbidden > 0 {
+		note = fmt.Sprintf(" %d of them are covered by a forbid rule.", forbidden)
+	}
 	return Drift{
 		IntentID: in.ID, IntentVersion: in.Version,
 		Description: fmt.Sprintf("The directory lets %s %s on %s, which includes %d object(s) that %s version %d does not allow it to reach (%s). That grant is not in this intent.",
-			g.Principal, right, g.Scope, len(bad), in.ID, in.Version, strings.Join(parts, ", ")),
+			g.Principal, right, g.Scope, len(bad), in.ID, in.Version, strings.Join(parts, ", ")) + note,
 		Objects: []string{g.Scope, g.Principal},
 		ProposedFix: ProposedFix{
 			Title: title,

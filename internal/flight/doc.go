@@ -38,6 +38,16 @@
 //   - Context cancellation never leaves a half-rolled-back flight: rollback
 //     runs on a context detached from cancellation.
 //
+// # Actors and leases
+//
+// Actors are immutable internal IDs (ValidActor: ASCII, no whitespace), never
+// display names. They are compared exactly for identity, but separation of
+// duties and the reserved runner name compare case-insensitively, so "MChen"
+// cannot approve what "mchen" created. Start, Promote, Resume, Watch and
+// Rollback claim a lease through the Store's revision check before any side
+// effect, so concurrent calls cannot apply a step twice (ErrLeased); every
+// path that finishes a promotion asks the Policy about the acting human.
+//
 // # Threat-relevant behavior
 //
 // Titles, reasons and step parameters are untrusted text. They are length

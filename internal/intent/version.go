@@ -15,6 +15,7 @@ type Changes struct {
 	Owner    *string
 	Effects  *[]string
 	Rules    *[]Rule
+	Governs  *[]Scope
 }
 
 func checkActor(field, who string) error {
@@ -65,6 +66,9 @@ func NewVersion(prev *Intent, ch Changes, author string, now time.Time) (*Intent
 			next.Rules[i] = r.clone()
 		}
 	}
+	if ch.Governs != nil {
+		next.Governs = cloneScopes(*ch.Governs)
+	}
 	next.Version = prev.Version + 1
 	next.CreatedAt = now
 	next.Status, next.Author, next.ApprovedBy, next.ApprovedAt = StatusDraft, author, "", time.Time{}
@@ -78,7 +82,7 @@ func NewVersion(prev *Intent, ch Changes, author string, now time.Time) (*Intent
 }
 
 func sameContent(a, b *Intent) bool {
-	return a.Sentence == b.Sentence && a.Owner == b.Owner &&
+	return a.Sentence == b.Sentence && a.Owner == b.Owner && reflect.DeepEqual(normScopes(a.Governs), normScopes(b.Governs)) &&
 		reflect.DeepEqual(nilToEmpty(a.Effects), nilToEmpty(b.Effects)) &&
 		reflect.DeepEqual(normRules(a.Rules), normRules(b.Rules))
 }
@@ -196,4 +200,11 @@ func (h *History) Active() (*Intent, bool) {
 		}
 	}
 	return nil, false
+}
+
+func normScopes(in []Scope) []Scope {
+	if len(in) == 0 {
+		return []Scope{}
+	}
+	return in
 }

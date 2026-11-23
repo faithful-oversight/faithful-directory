@@ -146,7 +146,10 @@ func TestDriftRuleSemantics(t *testing.T) {
 		{"exception on a resource attribute is unknown", Rule{Unless: []Condition{{Attribute: "resource.protected"}}}, obj, true},
 		{"principal and context conditions are request-time", Rule{Conditions: []Condition{{Attribute: "principal.active"}, {Attribute: "context.ok"}}, Unless: []Condition{{Attribute: "principal.x"}},
 			RequireStepUp: true, RequireTicket: true, RequireVerification: true}, obj, false},
-		{"forbid rules do not grant", Rule{Effect: EffectForbid}, obj, false /* out of scope: no permit rule names the role */},
+		{"a forbid rule covering the grant is drift", Rule{Effect: EffectForbid}, obj, true},
+		{"forbid on another resource type does not apply", Rule{Effect: EffectForbid, ResourceType: "Computer"}, obj, false},
+		{"forbid with tier that does not match", Rule{Effect: EffectForbid, Conditions: tier(OpEq, 0)}, obj, false},
+		{"forbid with unverifiable condition counts as holding", Rule{Effect: EffectForbid, Conditions: []Condition{{Attribute: "resource.owner", Op: OpEq, Value: ptr(StringValue("a"))}}}, obj, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -201,5 +204,86 @@ func TestDriftErrors(t *testing.T) {
 	in.ID = "x"
 	if _, err := CheckDrift(context.Background(), in, fakeState{}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// Finding 8: forbid rules and out-of-intent principals.
+func TestDriftForbidAndGoverned(t *testing.T) {
+	t.Parallel()
+	in := &Intent{ID: "INT-014", Version: 13, Sentence: "s", Owner: "o", CreatedAt: now,
+		Governs: []Scope{{Actions: []string{"reset", "unlock"}, ResourceType: "Person"}},
+		Rules: []Rule{
+			{PrincipalRole: "helpdesk", Actions: []string{"reset", "unlock"}, ResourceType: "Person"},
+			{Effect: EffectForbid, PrincipalRole: "helpdesk", Actions: []string{"reset"}, ResourceType: "Person", Conditions: tier(OpEq, 0)},
+		}}
+	staff := []Object{person("CN=jdoe", 2)}
+	cases := []struct {
+		name  string
+		grant Grant
+		drift bool
+	}{
+		{"helpdesk reset on tier 0 is forbidden", Grant{Principal: "HD-Operators", Roles: []string{"helpdesk"}, Action: "reset", Scope: "OU=Admins", Objects: admins()}, true},
+		{"unnamed Domain Users reset on admins", Grant{Principal: "Domain Users", Roles: []string{"everyone"}, Action: "reset", Scope: "OU=Admins", Objects: admins()}, true},
+		{"unnamed principal without roles", Grant{Principal: "Mystery", Action: "unlock", Scope: "OU=Staff", Objects: staff}, true},
+		{"legitimate helpdesk grant", Grant{Principal: "HD-Operators", Roles: []string{"helpdesk"}, Action: "reset", Scope: "OU=Staff", Objects: staff}, false},
+		{"helpdesk tier 1 is not forbidden", Grant{Principal: "HD-Operators", Roles: []string{"helpdesk"}, Action: "unlock", Scope: "OU=Ops", Objects: []Object{person("x", 1)}}, false},
+		{"governed action on another class is not governed", Grant{Principal: "Everyone", Roles: []string{"everyone"}, Action: "reset", Scope: "OU=PCs", Objects: []Object{{DN: "pc1", Type: "Computer"}}}, false},
+		{"governed action on an untyped object is unknown, so drift", Grant{Principal: "Everyone", Roles: []string{"everyone"}, Action: "reset", Scope: "S", Objects: []Object{{DN: "o"}}}, true},
+		{"ungoverned action is ignored", Grant{Principal: "Everyone", Roles: []string{"everyone"}, Action: "readLogs", Scope: "OU=Admins", Objects: admins()}, false},
+	}
+	for _, tc := range cases {
+		got, err := CheckDrift(context.Background(), in, fakeState{grants: []Grant{tc.grant}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(got) == 1) != tc.drift {
+			t.Fatalf("%s: drift=%v want %v: %+v", tc.name, len(got) == 1, tc.drift, got)
+		}
+	}
+	got, _ := CheckDrift(context.Background(), in, fakeState{grants: []Grant{cases[0].grant}})
+	if d := got[0].Description; !strings.Contains(d, "3 of them are covered by a forbid rule.") {
+		t.Fatal(d)
+	}
+	// A permit rule without a role allows any principal; validation of Governs.
+	open := &Intent{ID: "INT-015", Version: 1, Sentence: "s", Owner: "o", CreatedAt: now,
+		Governs: []Scope{{Actions: []string{"request"}}}, Rules: []Rule{{Actions: []string{"request"}}}}
+	if d, err := CheckDrift(context.Background(), open, fakeState{grants: []Grant{{Principal: "Anyone", Action: "request", Scope: "S", Objects: staff}}}); err != nil || len(d) != 0 {
+		t.Fatalf("%v %v", d, err)
+	}
+}
+
+func TestGovernsValidationAndVersioning(t *testing.T) {
+	t.Parallel()
+	mk := func(g []Scope) error {
+		in := &Intent{ID: "INT-015", Version: 1, Sentence: "s", Owner: "o", CreatedAt: now, Governs: g, Rules: []Rule{{Actions: []string{"a"}}}}
+		return in.Validate()
+	}
+	for name, g := range map[string][]Scope{
+		"no actions": {{}}, "dup actions": {{Actions: []string{"a", "a"}}}, "bad type": {{Actions: []string{"a"}, ResourceType: "T) when"}},
+		"too many": make([]Scope, 17),
+	} {
+		if err := mk(g); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if err := mk([]Scope{{Actions: []string{"a"}, ResourceType: "Person"}}); err != nil {
+		t.Fatal(err)
+	}
+	prev := load(t, "INT-014")
+	g := []Scope{{Actions: []string{"reset"}, ResourceType: "Person"}}
+	next, err := NewVersion(prev, Changes{Governs: &g}, "ravi", now)
+	if err != nil || len(next.Governs) != 1 {
+		t.Fatalf("%v", err)
+	}
+	g[0].Actions[0] = "mutated"
+	if next.Governs[0].Actions[0] == "mutated" {
+		t.Fatal("aliasing")
+	}
+	if _, err := ParseBytes([]byte(`{"id":"INT-001","version":1,"sentence":"s","owner":"o","governs":[{"actions":["a"],"extra":1}],"rules":[{"actions":["a"]}],"created_at":"2026-01-01T00:00:00Z"}`)); err == nil {
+		t.Fatal("unknown field in governs accepted")
+	}
+	out, _ := next.Marshal()
+	if back, err := ParseBytes(out); err != nil || len(back.Governs) != 1 {
+		t.Fatalf("round trip: %v", err)
 	}
 }

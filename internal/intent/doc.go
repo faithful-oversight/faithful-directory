@@ -22,6 +22,9 @@
 //     Draft that only someone other than its author can approve; approving
 //     activates it and marks its predecessor superseded. Nothing rewrites the
 //     content of an existing version.
+//   - An intent may declare Governs scopes (actions on resource classes it
+//     claims exclusive control of); drift also covers forbid rules and
+//     grants held by principals the intent never names.
 //   - Drift treats unknown as drift: a grant whose objects cannot be matched
 //     to a rule is reported rather than assumed fine.
 //

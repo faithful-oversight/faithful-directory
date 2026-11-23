@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -58,14 +59,92 @@ type RunnerConfig struct {
 	// Interval is the gate evaluation period (default DefaultInterval).
 	Interval time.Duration
 	Eval     EvalOptions
+	// Owner names this runner process in leases. Set it to something unique
+	// per process in production; the default is "runner".
+	Owner string
+	// LeaseTTL is how long a claim stays valid without renewal (default 5
+	// minutes). Every step and every gate evaluation renews it.
+	LeaseTTL time.Duration
 }
+
+// DefaultLeaseTTL is the lease length when none is configured.
+const DefaultLeaseTTL = 5 * time.Minute
 
 // Runner drives flights. Every state change is persisted before the runner
 // moves on, so stopping at any point leaves a resumable flight. A flight
 // should have one driving goroutine; operator actions (Hold, Rollback) may run
 // concurrently and are reconciled through the store's revision check.
+//
+// Concurrency: Start, Promote, Resume, Watch and Rollback each claim a lease
+// on the flight (a compare-and-set of an owner token and expiry through the
+// Store's revision check) before any side effect, and renew it as they work.
+// A second concurrent call fails with ErrLeased instead of applying a step a
+// second time. If a lease expires (crashed run), the next claimant takes over
+// and may repeat the one step that was in flight, which is why Executor
+// operations must be idempotent. An operator who needs to stop a running
+// flight places a Hold; the run stops at the next step boundary.
 type Runner struct {
 	cfg RunnerConfig
+	seq atomic.Uint64
+}
+
+type leaseKey struct{}
+
+func tokenFrom(ctx context.Context) string {
+	t, _ := ctx.Value(leaseKey{}).(string)
+	return t
+}
+
+// touchLease verifies and renews the caller's lease inside a mutate. Calls
+// that hold no lease (operator Hold and Release) pass through.
+func (r *Runner) touchLease(ctx context.Context, f *Flight) error {
+	tok := tokenFrom(ctx)
+	if tok == "" {
+		return nil
+	}
+	now := r.cfg.Engine.clock.Now()
+	if f.LeaseToken != tok || !now.Before(f.LeaseExpires) {
+		return ErrLeaseLost
+	}
+	f.LeaseExpires = now.Add(r.cfg.LeaseTTL)
+	return nil
+}
+
+// claim acquires the lease and returns a context carrying the token plus a
+// function that releases it.
+func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() error, error) {
+	tok := fmt.Sprintf("%s#%d", r.cfg.Owner, r.seq.Add(1))
+	_, err := r.mutate(ctx, id, func(f *Flight) error {
+		now := r.cfg.Engine.clock.Now()
+		if f.LeaseToken != "" && now.Before(f.LeaseExpires) {
+			return fmt.Errorf("%w: held by %s until %s", ErrLeased, f.LeaseToken, f.LeaseExpires.Format(time.RFC3339))
+		}
+		f.LeaseToken, f.LeaseExpires = tok, now.Add(r.cfg.LeaseTTL)
+		return nil
+	})
+	if err != nil {
+		return ctx, nil, err
+	}
+	release := func() error {
+		_, err := r.mutate(context.WithoutCancel(ctx), id, func(f *Flight) error {
+			if f.LeaseToken == tok {
+				f.LeaseToken, f.LeaseExpires = "", time.Time{}
+			}
+			return nil
+		})
+		return err
+	}
+	return context.WithValue(ctx, leaseKey{}, tok), release, nil
+}
+
+// withLease runs fn under a lease, releasing it afterwards.
+func (r *Runner) withLease(ctx context.Context, id string, fn func(context.Context) error) (err error) {
+	lctx, release, err := r.claim(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	return fn(lctx)
 }
 
 // NewRunner validates the configuration.
@@ -78,6 +157,12 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	}
 	if cfg.Interval == 0 {
 		cfg.Interval = DefaultInterval
+	}
+	if cfg.LeaseTTL <= 0 {
+		cfg.LeaseTTL = DefaultLeaseTTL
+	}
+	if cfg.Owner == "" {
+		cfg.Owner = "runner"
 	}
 	return &Runner{cfg: cfg}, nil
 }
@@ -172,6 +257,10 @@ func (r *Runner) Start(ctx context.Context, id, actor, reason string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return r.withLease(ctx, id, func(ctx context.Context) error { return r.start(ctx, id, actor, reason) })
+}
+
+func (r *Runner) start(ctx context.Context, id, actor, reason string) error {
 	f, err := r.load(ctx, id)
 	if err != nil {
 		return err
@@ -200,6 +289,9 @@ func (r *Runner) Start(ctx context.Context, id, actor, reason string) error {
 // and after the side effect.
 func (r *Runner) runStep(ctx context.Context, id string, s Step) error {
 	f, err := r.mutate(ctx, id, func(f *Flight) error {
+		if err := r.touchLease(ctx, f); err != nil {
+			return err
+		}
 		if !contains(f.Applied, s.ID) {
 			f.Applied = append(f.Applied, s.ID)
 		}
@@ -225,6 +317,9 @@ func (r *Runner) runStep(ctx context.Context, id string, s Step) error {
 		return r.stepFailure(ctx, f, s, "verify", ErrVerifyFailed)
 	}
 	if _, err := r.mutate(ctx, id, func(f *Flight) error {
+		if err := r.touchLease(ctx, f); err != nil {
+			return err
+		}
 		if !contains(f.Verified, s.ID) {
 			f.Verified = append(f.Verified, s.ID)
 		}
@@ -379,6 +474,9 @@ func (r *Runner) finishRollback(ctx context.Context, id string) error {
 			sinkErrs = append(sinkErrs, r.emit(ctx, f, EventStepRolledBack, func(e *Event) { e.StepID = sid }))
 		}
 		if _, err := r.mutate(ctx, id, func(f *Flight) error {
+			if err := r.touchLease(ctx, f); err != nil {
+				return err
+			}
 			f.Rollback.Done = append(f.Rollback.Done, sid)
 			return nil
 		}); err != nil {
@@ -444,6 +542,10 @@ func (r *Runner) verifyRollback(ctx context.Context, id string) (sinkErr, err er
 // Rollback rolls a Canary or Observe flight back on an operator's request. It
 // is allowed while the flight is held.
 func (r *Runner) Rollback(ctx context.Context, id, actor, reason string) error {
+	return r.withLease(ctx, id, func(ctx context.Context) error { return r.rollback(ctx, id, actor, reason) })
+}
+
+func (r *Runner) rollback(ctx context.Context, id, actor, reason string) error {
 	f, err := r.load(ctx, id)
 	if err != nil {
 		return err
@@ -479,7 +581,16 @@ func metricsOf(gates []Gate) []string {
 // completes, a gate breaches (automatic rollback), or ctx is canceled. On
 // cancellation the flight is persisted in Observe and Watch (or Resume) can
 // continue it; the window is measured from the persisted WatchStart.
-func (r *Runner) Watch(ctx context.Context, id string) (Outcome, error) {
+func (r *Runner) Watch(ctx context.Context, id string) (out Outcome, err error) {
+	err = r.withLease(ctx, id, func(ctx context.Context) error {
+		var werr error
+		out, werr = r.watch(ctx, id)
+		return werr
+	})
+	return out, err
+}
+
+func (r *Runner) watch(ctx context.Context, id string) (Outcome, error) {
 	tk := r.cfg.Engine.clock.NewTicker(r.cfg.Interval)
 	defer tk.Stop()
 	for {
@@ -559,6 +670,9 @@ func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, now ti
 	}
 	ev := Evaluate(f.Gates, samples, now, r.cfg.Eval)
 	f, err := r.mutate(ctx, id, func(f *Flight) error {
+		if err := r.touchLease(ctx, f); err != nil {
+			return err
+		}
 		f.Gates = ev.Gates
 		f.UpdatedAt = now
 		return nil
@@ -612,6 +726,10 @@ func (r *Runner) Promote(ctx context.Context, id, actor, reason string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return r.withLease(ctx, id, func(ctx context.Context) error { return r.promote(ctx, id, actor, reason) })
+}
+
+func (r *Runner) promote(ctx context.Context, id, actor, reason string) error {
 	f, err := r.load(ctx, id)
 	if err != nil {
 		return err
@@ -639,7 +757,24 @@ func (r *Runner) Promote(ctx context.Context, id, actor, reason string) error {
 	return r.runPromotion(ctx, id, actor, reason)
 }
 
+func (r *Runner) authorizePromotion(ctx context.Context, id, actor, reason string) error {
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if rollbackPending(f) {
+		return nil // finishing a rollback needs no promotion rights
+	}
+	return r.cfg.Engine.Authorize(ctx, f, StagePromoted, actor, reason)
+}
+
+// runPromotion applies the remaining steps and promotes. It always asks the
+// Policy about the acting human first (also when continuing a promotion that
+// someone else started) and rejects the reserved runner actor.
 func (r *Runner) runPromotion(ctx context.Context, id, actor, reason string) error {
+	if err := r.authorizePromotion(ctx, id, actor, reason); err != nil {
+		return err
+	}
 	for {
 		f, err := r.load(ctx, id)
 		if err != nil {
@@ -679,16 +814,30 @@ func (r *Runner) runPromotion(ctx context.Context, id, actor, reason string) err
 // one-step flight is completed. Terminal flights return ErrTerminal.
 // actor and reason are used for the human-gated final step of a promotion or
 // one-step flight, and are authorized again.
-func (r *Runner) Resume(ctx context.Context, id, actor, reason string) (Outcome, error) {
+func (r *Runner) Resume(ctx context.Context, id, actor, reason string) (out Outcome, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	err = r.withLease(ctx, id, func(ctx context.Context) error {
+		var rerr error
+		out, rerr = r.resume(ctx, id, actor, reason)
+		return rerr
+	})
+	return out, err
+}
+
+func (r *Runner) resume(ctx context.Context, id, actor, reason string) (Outcome, error) {
 	f, err := r.load(ctx, id)
 	if err != nil {
 		return "", err
 	}
 	if f.Stage.Terminal() {
 		return "", refuse(f, f.Stage, ErrTerminal, "nothing to resume")
+	}
+	// The resuming actor must be a real, non-reserved actor even for steps
+	// that do not need a human decision.
+	if err := checkActorReason(f, f.Stage, actor, reason, false); err != nil {
+		return "", err
 	}
 	if err := r.emit(ctx, f, EventFlightResumed, func(e *Event) { e.Actor, e.Reason = actor, reason }); err != nil {
 		return "", err
@@ -709,7 +858,7 @@ func (r *Runner) Resume(ctx context.Context, id, actor, reason string) (Outcome,
 		if err := r.runCanary(ctx, id); err != nil {
 			return "", err
 		}
-		return r.Watch(ctx, id)
+		return r.watch(ctx, id)
 	default: // StageObserve
 		if f.Promoting {
 			if err := r.runPromotion(ctx, id, actor, reason); err != nil {
@@ -717,6 +866,6 @@ func (r *Runner) Resume(ctx context.Context, id, actor, reason string) (Outcome,
 			}
 			return OutcomePromoted, nil
 		}
-		return r.Watch(ctx, id)
+		return r.watch(ctx, id)
 	}
 }
