@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+
+	"github.com/faithful-oversight/faithful-directory/internal/config"
+	"github.com/faithful-oversight/faithful-directory/internal/logging"
+	"github.com/faithful-oversight/faithful-directory/internal/server"
+	"github.com/faithful-oversight/faithful-directory/internal/version"
+)
+
+// Process exit codes. Documented in main.go.
+const (
+	exitOK               = 0
+	exitRuntime          = 1
+	exitConfigUnreadable = 2
+	exitConfigInvalid    = 3
+	exitUsage            = 64
+	service              = "faithful-directory"
+	configEnvVar         = "FD_CONFIG"
+)
+
+var signalContext = server.SignalContext
+
+// say and sayln write operator-facing text. A failed write to stdout or
+// stderr has no recovery path, so the error is deliberately dropped here, in
+// one place.
+func say(w io.Writer, format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+func sayln(w io.Writer, s string)              { _, _ = fmt.Fprintln(w, s) }
+
+// envLookup returns the value of name from "KEY=value" entries.
+func envLookup(environ []string, name string) string {
+	for _, kv := range environ {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == name {
+			return v
+		}
+	}
+	return ""
+}
+
+// run is the testable body of main. It never calls os.Exit.
+func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(service, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var (
+		configPath = fs.String("config", envLookup(environ, configEnvVar), "path to the JSON configuration file (or set "+configEnvVar+")")
+		showVer    = fs.Bool("version", false, "print version and exit")
+		check      = fs.Bool("check-config", false, "validate the configuration, print it redacted, and exit")
+	)
+	fs.Usage = func() {
+		say(stderr, "Usage: %s --config FILE [--check-config]\n       %s --version\n\nExit codes: 0 ok, 1 runtime failure, 2 config unreadable or malformed, 3 config invalid, 64 usage error.\n\n", service, service)
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsage
+	}
+	if fs.NArg() > 0 {
+		say(stderr, "unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		fs.Usage()
+		return exitUsage
+	}
+	if *showVer {
+		say(stdout, "%s %s\n", service, version.String())
+		return exitOK
+	}
+	if *configPath == "" {
+		sayln(stderr, "a configuration file is required: use --config or "+configEnvVar)
+		fs.Usage()
+		return exitUsage
+	}
+
+	cfg, err := config.Load(*configPath, environ)
+	if err != nil {
+		say(stderr, "configuration error: %v\n", err)
+		return configExitCode(err)
+	}
+
+	if *check {
+		return checkConfig(cfg, stdout, stderr)
+	}
+	return serve(ctx, cfg, stderr)
+}
+
+func configExitCode(err error) int {
+	if errors.Is(err, config.ErrInvalid) {
+		return exitConfigInvalid
+	}
+	return exitConfigUnreadable
+}
+
+// checkConfig verifies that the TLS pair actually loads, then prints the
+// redacted configuration. Warnings go to stderr so stdout stays valid JSON.
+func checkConfig(cfg *config.Config, stdout, stderr io.Writer) int {
+	if cfg.TLSEnabled() {
+		if _, err := server.NewCertReloader(cfg.TLS.CertFile, cfg.TLS.KeyFile, cfg.TLS.ReloadInterval.D(), server.ReloaderOptions{}); err != nil {
+			say(stderr, "configuration error: tls: %v\n", err)
+			return exitConfigInvalid
+		}
+	}
+	for _, w := range cfg.Meta.Warnings {
+		say(stderr, "WARNING: %s\n", w)
+	}
+	red := cfg.Redacted()
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(red); err != nil {
+		say(stderr, "cannot print configuration: %v\n", err)
+		return exitRuntime
+	}
+	say(stderr, "configuration OK (sha256 %s)\n", cfg.Meta.Digest)
+	return exitOK
+}
+
+func serve(ctx context.Context, cfg *config.Config, stderr io.Writer) int {
+	level, err := logging.ParseLevel(cfg.Logging.Level) // validated already; fail safe anyway
+	if err != nil {
+		level = slog.LevelInfo
+	}
+	logger := logging.New(logging.Options{
+		Writer: stderr, Level: level, Service: service, Version: version.Version, Node: cfg.NodeID,
+	})
+	logger.Info("starting", slog.String("build", version.String()),
+		slog.String("config_source", cfg.Meta.Source), slog.String("config_sha256", cfg.Meta.Digest))
+
+	// Interim sink: audit events are written to the log until the ledger is
+	// connected during integration.
+	srv, err := server.New(server.Options{Config: cfg, Logger: logger, Audit: server.LogAuditSink{Logger: logger}})
+	if err != nil {
+		logger.Error("cannot create server", slog.String("error", err.Error()))
+		return exitRuntime
+	}
+	if err := srv.Run(ctx); err != nil {
+		logger.Error("server failed", slog.String("error", err.Error()))
+		return exitRuntime
+	}
+	return exitOK
+}

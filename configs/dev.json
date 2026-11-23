@@ -1,0 +1,10 @@
+{
+  "node_id": "fd-dev",
+  "server": {
+    "listen": "127.0.0.1:8080",
+    "dev_mode": true
+  },
+  "logging": {
+    "level": "debug"
+  }
+}

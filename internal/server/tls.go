@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"log/slog"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/faithful-oversight/faithful-directory/internal/config"
+)
+
+// expiryWarning is how far ahead of expiry a loaded certificate is flagged.
+const expiryWarning = 7 * 24 * time.Hour
+
+// cipherSuites is the TLS 1.2 allow-list: ECDHE key exchange with AEAD
+// ciphers only. No RSA key exchange, no CBC, no 3DES or RC4. TLS 1.3 suites
+// are fixed by Go and all acceptable.
+var cipherSuites = []uint16{
+	tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+	tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+}
+
+// NewTLSConfig builds the server TLS configuration: the configured minimum
+// version (TLS 1.3 is always negotiated when the client supports it),
+// modern cipher suites and curves, h2 and http/1.1, and certificates served
+// through rl so renewed files take effect without a restart.
+func NewTLSConfig(cfg config.TLSConfig, rl *CertReloader) *tls.Config {
+	minVersion := uint16(tls.VersionTLS12)
+	if cfg.MinVersion == "1.3" {
+		minVersion = tls.VersionTLS13
+	}
+	return &tls.Config{ //nolint:gosec // MinVersion is TLS 1.2 or 1.3, chosen above
+		MinVersion:       minVersion,
+		CipherSuites:     append([]uint16(nil), cipherSuites...),
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384},
+		NextProtos:       []string{"h2", "http/1.1"},
+		GetCertificate:   rl.GetCertificate,
+	}
+}
+
+// ReloaderOptions are the optional dependencies of a CertReloader.
+type ReloaderOptions struct {
+	Clock  func() time.Time
+	Logger *slog.Logger
+	Audit  AuditSink
+}
+
+type fileStamp struct {
+	info os.FileInfo
+}
+
+func (s fileStamp) same(cur os.FileInfo) bool {
+	return s.info != nil && os.SameFile(s.info, cur) && s.info.ModTime().Equal(cur.ModTime()) && s.info.Size() == cur.Size()
+}
+
+// CertReloader serves a certificate from files and picks up changes without
+// a restart, supporting automatic certificate renewal. Files are checked at
+// most once per interval, at handshake time. A failed reload (for example a
+// half-written file or a key that does not match) keeps the previous
+// certificate serving and is retried at the next check; it is logged and
+// audited.
+type CertReloader struct {
+	certFile, keyFile string
+	interval          time.Duration
+	clock             func() time.Time
+	log               *slog.Logger
+	audit             AuditSink
+
+	mu        sync.Mutex
+	cert      *tls.Certificate
+	certStamp fileStamp
+	keyStamp  fileStamp
+	lastCheck time.Time
+}
+
+// NewCertReloader loads the initial certificate; it fails if the pair cannot
+// be loaded or the key file permissions are unsafe.
+func NewCertReloader(certFile, keyFile string, interval time.Duration, o ReloaderOptions) (*CertReloader, error) {
+	if o.Clock == nil {
+		o.Clock = time.Now
+	}
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.Audit == nil {
+		o.Audit = NopAuditSink{}
+	}
+	r := &CertReloader{
+		certFile: certFile, keyFile: keyFile, interval: interval,
+		clock: o.Clock, log: o.Logger, audit: o.Audit,
+	}
+	if _, err := r.load(); err != nil {
+		return nil, err
+	}
+	r.lastCheck = r.clock()
+	return r, nil
+}
+
+// load reads and installs the pair. On success it returns the audit event
+// to emit once the lock is released.
+func (r *CertReloader) load() (AuditEvent, error) {
+	if err := config.CheckSecretFilePerms(r.keyFile); err != nil {
+		return AuditEvent{}, fmt.Errorf("tls key file: %w", err)
+	}
+	certInfo, err := os.Stat(r.certFile)
+	if err != nil {
+		return AuditEvent{}, fmt.Errorf("stat certificate: %w", err)
+	}
+	keyInfo, err := os.Stat(r.keyFile)
+	if err != nil {
+		return AuditEvent{}, fmt.Errorf("stat key: %w", err)
+	}
+	pair, err := tls.LoadX509KeyPair(r.certFile, r.keyFile)
+	if err != nil {
+		return AuditEvent{}, fmt.Errorf("load certificate pair: %w", err)
+	}
+	r.cert = &pair
+	r.certStamp, r.keyStamp = fileStamp{certInfo}, fileStamp{keyInfo}
+
+	attrs := map[string]string{}
+	if leaf := pair.Leaf; leaf != nil {
+		attrs["serial"] = leaf.SerialNumber.Text(16)
+		attrs["not_after"] = leaf.NotAfter.UTC().Format(time.RFC3339)
+		attrs["subject"] = leaf.Subject.String()
+		if remaining := leaf.NotAfter.Sub(r.clock()); remaining < expiryWarning {
+			r.log.Warn("tls certificate expires soon or has expired",
+				slog.String("not_after", attrs["not_after"]), slog.Duration("remaining", remaining.Round(time.Minute)))
+		}
+	}
+	return AuditEvent{Action: ActionTLSReload, Status: StatusSuccess, Detail: "certificate loaded", Attrs: attrs}, nil
+}
+
+// GetCertificate implements tls.Config.GetCertificate.
+func (r *CertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	cert, ev := r.refresh()
+	if ev != nil {
+		ev.Time = r.clock()
+		if err := r.audit.Record(context.Background(), *ev); err != nil {
+			r.log.Error("audit sink failed", slog.String("action", ev.Action), slog.String("error", err.Error()))
+		}
+	}
+	return cert, nil
+}
+
+// refresh checks the files when the interval has elapsed. Auditing happens
+// in the caller, outside the lock, so a slow sink cannot stall handshakes.
+func (r *CertReloader) refresh() (*tls.Certificate, *AuditEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock()
+	if now.Sub(r.lastCheck) < r.interval {
+		return r.cert, nil
+	}
+	r.lastCheck = now
+
+	certInfo, cerr := os.Stat(r.certFile)
+	keyInfo, kerr := os.Stat(r.keyFile)
+	if cerr == nil && kerr == nil && r.certStamp.same(certInfo) && r.keyStamp.same(keyInfo) {
+		return r.cert, nil
+	}
+	ev, err := r.load()
+	if err != nil {
+		r.log.Error("tls certificate reload failed; continuing with previous certificate", slog.String("error", err.Error()))
+		return r.cert, &AuditEvent{
+			Action: ActionTLSReload, Status: StatusFailure, StatusCode: "reload_failed",
+			Detail: "certificate reload failed; previous certificate retained",
+		}
+	}
+	r.log.Info("tls certificate reloaded",
+		slog.String("serial", ev.Attrs["serial"]), slog.String("not_after", ev.Attrs["not_after"]))
+	return r.cert, &ev
+}
