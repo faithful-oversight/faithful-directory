@@ -1,0 +1,29 @@
+{
+  "id": "INT-014",
+  "version": 12,
+  "sentence": "Help desk may unlock and reset anyone who is not privileged. Resetting a privileged account takes the person's manager and someone in Security.",
+  "owner": "Sam Whitaker",
+  "effects": [
+    "Unlock and reset apply to Tier 2 people only.",
+    "A privileged reset opens a 24-hour approval: manager, then Security.",
+    "Every reset records this intent's ID and the caller-verification proof."
+  ],
+  "rules": [
+    {
+      "principal_role": "helpdesk",
+      "actions": ["unlock", "reset"],
+      "resource_type": "Person",
+      "conditions": [{"attribute": "resource.tier", "op": "==", "value": 2}],
+      "require_verification": true
+    },
+    {
+      "principal_role": "helpdesk",
+      "actions": ["reset"],
+      "resource_type": "Person",
+      "conditions": [{"attribute": "resource.tier", "op": "<", "value": 2}],
+      "approvals": {"count": 2, "roles": ["manager", "security"]},
+      "require_verification": true
+    }
+  ],
+  "created_at": "2026-10-30T09:00:00Z"
+}

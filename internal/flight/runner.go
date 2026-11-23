@@ -1,0 +1,696 @@
+// SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+// SPDX-License-Identifier: Apache-2.0
+
+package flight
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Executor performs the plan's operations against the directory (or
+// certificate store, or update supervisor). All three methods must be
+// idempotent: a resumed run may repeat the operation that was in flight.
+type Executor interface {
+	// Apply performs the step.
+	Apply(ctx context.Context, step Step) error
+	// Rollback undoes the step using its inverse.
+	Rollback(ctx context.Context, step Step) error
+	// Verify reads back and reports whether the step's intended (applied)
+	// state is present. After a rollback the expected answer is false.
+	Verify(ctx context.Context, step Step) (bool, error)
+}
+
+// MetricsSource supplies gate samples.
+type MetricsSource interface {
+	Samples(ctx context.Context, metrics []string) ([]Sample, error)
+}
+
+// Outcome says where a watch or resume ended.
+type Outcome string
+
+// Outcomes.
+const (
+	// OutcomeEligible means the watch window completed with all gates ok. The
+	// flight is still in Observe; Promote is an explicit step.
+	OutcomeEligible Outcome = "eligible"
+	// OutcomeHeld means the window ended (or the run stopped) with the flight held.
+	OutcomeHeld Outcome = "held"
+	// OutcomeRolledBack means the flight was rolled back.
+	OutcomeRolledBack Outcome = "rolled_back"
+	// OutcomePromoted means the flight was promoted.
+	OutcomePromoted Outcome = "promoted"
+)
+
+// DefaultInterval is the gate evaluation period when none is configured.
+const DefaultInterval = 30 * time.Second
+
+// RunnerConfig configures a Runner.
+type RunnerConfig struct {
+	Engine   *Engine
+	Store    Store
+	Executor Executor
+	Metrics  MetricsSource
+	// Interval is the gate evaluation period (default DefaultInterval).
+	Interval time.Duration
+	Eval     EvalOptions
+}
+
+// Runner drives flights. Every state change is persisted before the runner
+// moves on, so stopping at any point leaves a resumable flight. A flight
+// should have one driving goroutine; operator actions (Hold, Rollback) may run
+// concurrently and are reconciled through the store's revision check.
+type Runner struct {
+	cfg RunnerConfig
+}
+
+// NewRunner validates the configuration.
+func NewRunner(cfg RunnerConfig) (*Runner, error) {
+	if cfg.Engine == nil || cfg.Store == nil || cfg.Executor == nil || cfg.Metrics == nil {
+		return nil, errors.New("flight: runner needs an engine, a store, an executor and a metrics source")
+	}
+	if cfg.Interval < 0 {
+		return nil, errors.New("flight: runner interval is negative")
+	}
+	if cfg.Interval == 0 {
+		cfg.Interval = DefaultInterval
+	}
+	return &Runner{cfg: cfg}, nil
+}
+
+// rollbackPending reports whether a rollback has begun on a flight that has
+// not yet reached a terminal stage.
+func rollbackPending(f *Flight) bool { return f.Rollback != nil && !f.Stage.Terminal() }
+
+const maxMutateAttempts = 5
+
+// mutate loads the flight, applies fn and saves, retrying on revision
+// conflicts. Persistence ignores cancellation so a cancelled run still saves.
+func (r *Runner) mutate(ctx context.Context, id string, fn func(*Flight) error) (*Flight, error) {
+	sctx := context.WithoutCancel(ctx)
+	var lastErr error
+	for range maxMutateAttempts {
+		f, err := r.cfg.Store.Load(sctx, id)
+		if err != nil {
+			return nil, err
+		}
+		before := len(f.History)
+		ferr := fn(f)
+		// A failed sink on a safety move still changed the flight: save it.
+		if ferr != nil && (!errors.Is(ferr, ErrSink) || len(f.History) == before) {
+			return f, ferr
+		}
+		if err := r.cfg.Store.Save(sctx, f); err != nil {
+			if errors.Is(err, ErrConflict) {
+				lastErr = err
+				continue
+			}
+			return f, errors.Join(ferr, err)
+		}
+		return f, ferr
+	}
+	return nil, lastErr
+}
+
+func (r *Runner) load(ctx context.Context, id string) (*Flight, error) {
+	return r.cfg.Store.Load(context.WithoutCancel(ctx), id)
+}
+
+func (r *Runner) emit(ctx context.Context, f *Flight, t EventType, mod func(*Event)) error {
+	ev := eventFor(t, f, r.cfg.Engine.clock.Now())
+	if mod != nil {
+		mod(&ev)
+	}
+	return r.cfg.Engine.emit(ctx, ev)
+}
+
+// Create validates and stores a new Draft flight and records its creation.
+func (r *Runner) Create(ctx context.Context, f *Flight) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if f.Stage != StageDraft || len(f.History) != 0 {
+		return fmt.Errorf("%w: a new flight must be an untouched draft", ErrInvalid)
+	}
+	if err := f.Validate(); err != nil {
+		return err
+	}
+	if err := r.cfg.Store.Create(ctx, f); err != nil {
+		return err
+	}
+	return r.emit(ctx, f, EventFlightCreated, func(e *Event) { e.Actor, e.Reason = f.CreatedBy, f.Title })
+}
+
+// Approve records an approval (never by the creator).
+func (r *Runner) Approve(ctx context.Context, id, actor, reason string) error {
+	_, err := r.mutate(ctx, id, func(f *Flight) error { return r.cfg.Engine.Approve(ctx, f, actor, reason) })
+	return err
+}
+
+// Hold blocks forward movement of the flight.
+func (r *Runner) Hold(ctx context.Context, id, actor, reason string) error {
+	_, err := r.mutate(ctx, id, func(f *Flight) error { return r.cfg.Engine.Hold(ctx, f, actor, reason) })
+	return err
+}
+
+// Release lifts a hold.
+func (r *Runner) Release(ctx context.Context, id, actor, reason string) error {
+	_, err := r.mutate(ctx, id, func(f *Flight) error { return r.cfg.Engine.Release(ctx, f, actor, reason) })
+	return err
+}
+
+// Start moves a Draft flight forward: Draft to Canary for a staged flight
+// (applying and verifying the canary steps, then moving to Observe), or Draft
+// to Promoted for a one-step flight after its read-back. An invalid plan moves
+// the flight to Failed. A step or read-back failure rolls the flight back
+// automatically and returns an error wrapping ErrRolledBack.
+func (r *Runner) Start(ctx context.Context, id, actor, reason string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if f.Stage != StageDraft {
+		return refuse(f, StageCanary, ErrWrongStage, "start applies to drafts")
+	}
+	if verr := f.Validate(); verr != nil {
+		_, ferr := r.mutate(ctx, id, func(f *Flight) error {
+			return r.cfg.Engine.transitionPreauthorized(ctx, f, StageFailed, RunnerActor, "invalid plan: "+verr.Error())
+		})
+		return errors.Join(verr, ferr)
+	}
+	if f.OneStep {
+		return r.runOneStep(ctx, id, actor, reason)
+	}
+	if _, err := r.mutate(ctx, id, func(f *Flight) error {
+		return r.cfg.Engine.Transition(ctx, f, StageCanary, actor, reason)
+	}); err != nil {
+		return err
+	}
+	return r.runCanary(ctx, id)
+}
+
+// runStep applies and verifies one step, recording progress durably before
+// and after the side effect.
+func (r *Runner) runStep(ctx context.Context, id string, s Step) error {
+	f, err := r.mutate(ctx, id, func(f *Flight) error {
+		if !contains(f.Applied, s.ID) {
+			f.Applied = append(f.Applied, s.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := r.emit(ctx, f, EventStepApplying, func(e *Event) { e.StepID = s.ID }); err != nil {
+		return err
+	}
+	if err := r.cfg.Executor.Apply(ctx, s); err != nil {
+		return r.stepFailure(ctx, f, s, "apply", err)
+	}
+	if err := r.emit(ctx, f, EventStepApplied, func(e *Event) { e.StepID = s.ID }); err != nil {
+		return err
+	}
+	ok, err := r.cfg.Executor.Verify(ctx, s)
+	if err != nil {
+		return r.stepFailure(ctx, f, s, "verify", err)
+	}
+	if !ok {
+		return r.stepFailure(ctx, f, s, "verify", ErrVerifyFailed)
+	}
+	if _, err := r.mutate(ctx, id, func(f *Flight) error {
+		if !contains(f.Verified, s.ID) {
+			f.Verified = append(f.Verified, s.ID)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return r.emit(ctx, f, EventStepVerified, func(e *Event) { e.StepID = s.ID })
+}
+
+// stepError marks failures of the plan itself (as opposed to cancellation or
+// audit failures), which trigger automatic rollback.
+type stepError struct {
+	step string
+	err  error
+}
+
+func (e *stepError) Error() string { return fmt.Sprintf("step %q: %v", e.step, e.err) }
+func (e *stepError) Unwrap() error { return e.err }
+
+func (r *Runner) stepFailure(ctx context.Context, f *Flight, s Step, phase string, err error) error {
+	if ctx.Err() != nil {
+		// Cancelled mid-step: not a plan failure. Leave the flight resumable.
+		return fmt.Errorf("%s of step %q interrupted: %w", phase, s.ID, ctx.Err())
+	}
+	sinkErr := r.emit(ctx, f, EventStepFailed, func(e *Event) { e.StepID = s.ID; e.Err = phase + ": " + err.Error() })
+	return errors.Join(&stepError{step: s.ID, err: fmt.Errorf("%s: %w", phase, err)}, sinkErr)
+}
+
+// failStep turns a step failure into an automatic rollback.
+func (r *Runner) failStep(ctx context.Context, id string, err error) error {
+	var se *stepError
+	if !errors.As(err, &se) {
+		return err
+	}
+	rbErr := r.beginRollback(ctx, id, RunnerActor, "automatic rollback: "+se.Error())
+	return errors.Join(fmt.Errorf("%w: %w", ErrRolledBack, err), rbErr)
+}
+
+func (r *Runner) runCanary(ctx context.Context, id string) error {
+	for {
+		f, err := r.load(ctx, id)
+		if err != nil {
+			return err
+		}
+		if rollbackPending(f) {
+			return r.finishRollback(ctx, id)
+		}
+		if f.Stage != StageCanary {
+			return refuse(f, StageObserve, ErrWrongStage, "not in canary")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if f.Held {
+			return refuse(f, StageObserve, ErrHeld, "held by "+f.HeldBy)
+		}
+		next, found := Step{}, false
+		for _, s := range f.CanaryPlan() {
+			if !contains(f.Verified, s.ID) {
+				next, found = s, true
+				break
+			}
+		}
+		if !found {
+			_, err := r.mutate(ctx, id, func(f *Flight) error {
+				return r.cfg.Engine.transitionPreauthorized(ctx, f, StageObserve, RunnerActor, "canary steps applied and verified")
+			})
+			return err
+		}
+		if err := r.runStep(ctx, id, next); err != nil {
+			return r.failStep(ctx, id, err)
+		}
+	}
+}
+
+func (r *Runner) runOneStep(ctx context.Context, id, actor, reason string) error {
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	// Dry-run the final transition's rules before any side effect.
+	probe := f.Clone()
+	probe.ReadBackOK = true
+	probe.Applied, probe.Verified = []string{f.Plan[0].ID}, []string{f.Plan[0].ID}
+	if err := CheckTransition(probe, StagePromoted, r.cfg.Engine.clock.Now()); err != nil {
+		return err
+	}
+	if err := r.cfg.Engine.Authorize(ctx, f, StagePromoted, actor, reason); err != nil {
+		return err
+	}
+	if !contains(f.Verified, f.Plan[0].ID) {
+		if err := r.runStep(ctx, id, f.Plan[0]); err != nil {
+			return r.failStep(ctx, id, err)
+		}
+	}
+	_, err = r.mutate(ctx, id, func(f *Flight) error {
+		f.ReadBackOK = true
+		return r.cfg.Engine.transitionPreauthorized(ctx, f, StagePromoted, actor, reason)
+	})
+	return err
+}
+
+// beginRollback records that a rollback has started, then completes it.
+func (r *Runner) beginRollback(ctx context.Context, id, actor, reason string) error {
+	// Rollback must finish even if the caller's context is cancelled.
+	dctx := context.WithoutCancel(ctx)
+	f, err := r.mutate(dctx, id, func(f *Flight) error {
+		if f.Rollback == nil {
+			f.Rollback = &RollbackState{Actor: actor, Reason: reason, Started: r.cfg.Engine.clock.Now()}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := r.emit(dctx, f, EventRollbackStarted, func(e *Event) { e.Actor, e.Reason = actor, reason }); err != nil {
+		// Audit failure must not stop a rollback; carry on and report it.
+		return errors.Join(err, r.finishRollback(dctx, id))
+	}
+	return r.finishRollback(dctx, id)
+}
+
+// finishRollback undoes applied steps in reverse order, reads each back, and
+// only then moves the flight to RolledBack. Any failure leaves the rollback
+// pending so that Resume can retry it.
+func (r *Runner) finishRollback(ctx context.Context, id string) error {
+	ctx = context.WithoutCancel(ctx)
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if f.Rollback == nil {
+		return refuse(f, StageRolledBack, ErrWrongStage, "no rollback in progress")
+	}
+	var sinkErrs []error
+	for i := len(f.Applied) - 1; i >= 0; i-- {
+		sid := f.Applied[i]
+		if contains(f.Rollback.Done, sid) {
+			continue
+		}
+		s, ok := f.step(sid)
+		if !ok {
+			return fmt.Errorf("%w: applied step %q is not in the plan", ErrInvalid, sid)
+		}
+		if s.Irreversible {
+			sinkErrs = append(sinkErrs, r.emit(ctx, f, EventStepIrreversible, func(e *Event) { e.StepID = sid }))
+		} else {
+			if err := r.cfg.Executor.Rollback(ctx, s); err != nil {
+				fe := r.emit(ctx, f, EventStepFailed, func(e *Event) { e.StepID = sid; e.Err = "rollback: " + err.Error() })
+				return errors.Join(fmt.Errorf("%w: step %q: %w", ErrRollbackPending, sid, err), fe)
+			}
+			sinkErrs = append(sinkErrs, r.emit(ctx, f, EventStepRolledBack, func(e *Event) { e.StepID = sid }))
+		}
+		if _, err := r.mutate(ctx, id, func(f *Flight) error {
+			f.Rollback.Done = append(f.Rollback.Done, sid)
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	sinkErr, err := r.verifyRollback(ctx, id)
+	sinkErrs = append(sinkErrs, sinkErr)
+	if err != nil {
+		return errors.Join(append(sinkErrs, err)...)
+	}
+	_, err = r.mutate(ctx, id, func(f *Flight) error {
+		f.RollbackVerified = true
+		return r.cfg.Engine.transitionPreauthorized(ctx, f, StageRolledBack, f.Rollback.Actor, f.Rollback.Reason)
+	})
+	return errors.Join(append(sinkErrs, err)...)
+}
+
+// verifyRollback reads every reversible applied step back. A step that still
+// reads as applied is removed from Done so the next resume undoes it again.
+func (r *Runner) verifyRollback(ctx context.Context, id string) (sinkErr, err error) {
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var failures []string
+	for i := len(f.Applied) - 1; i >= 0; i-- {
+		s, ok := f.step(f.Applied[i])
+		if !ok || s.Irreversible {
+			continue
+		}
+		still, err := r.cfg.Executor.Verify(ctx, s)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", s.ID, err))
+			continue
+		}
+		if still {
+			failures = append(failures, s.ID+": still applied")
+			sid := s.ID
+			if _, err := r.mutate(ctx, id, func(f *Flight) error {
+				kept := f.Rollback.Done[:0:0]
+				for _, d := range f.Rollback.Done {
+					if d != sid {
+						kept = append(kept, d)
+					}
+				}
+				f.Rollback.Done = kept
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(failures) > 0 {
+		msg := strings.Join(failures, "; ")
+		fe := r.emit(ctx, f, EventRollbackUnverified, func(e *Event) { e.Err = msg })
+		return fe, fmt.Errorf("%w: %s", ErrRollbackUnverified, msg)
+	}
+	return r.emit(ctx, f, EventRollbackVerified, nil), nil
+}
+
+// Rollback rolls a Canary or Observe flight back on an operator's request. It
+// is allowed while the flight is held.
+func (r *Runner) Rollback(ctx context.Context, id, actor, reason string) error {
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if f.Stage.Terminal() {
+		return refuse(f, StageRolledBack, ErrTerminal, "flight already ended")
+	}
+	if f.Rollback != nil {
+		return r.finishRollback(ctx, id)
+	}
+	if f.Stage == StageDraft && (!f.OneStep || len(f.Applied) == 0) {
+		return refuse(f, StageRolledBack, ErrIllegalTransition, "nothing to roll back from draft")
+	}
+	if err := r.cfg.Engine.Authorize(ctx, f, StageRolledBack, actor, reason); err != nil {
+		return err
+	}
+	return r.beginRollback(ctx, id, actor, reason)
+}
+
+func metricsOf(gates []Gate) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, g := range gates {
+		if !seen[g.Metric] {
+			seen[g.Metric] = true
+			out = append(out, g.Metric)
+		}
+	}
+	return out
+}
+
+// Watch evaluates the gates on the configured interval until the watch window
+// completes, a gate breaches (automatic rollback), or ctx is cancelled. On
+// cancellation the flight is persisted in Observe and Watch (or Resume) can
+// continue it; the window is measured from the persisted WatchStart.
+func (r *Runner) Watch(ctx context.Context, id string) (Outcome, error) {
+	tk := r.cfg.Engine.clock.NewTicker(r.cfg.Interval)
+	defer tk.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		out, done, err := r.watchOnce(ctx, id)
+		if done || err != nil {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-tk.C():
+		}
+	}
+}
+
+func (r *Runner) watchOnce(ctx context.Context, id string) (Outcome, bool, error) {
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return "", true, err
+	}
+	if rollbackPending(f) {
+		return OutcomeRolledBack, true, r.finishRollback(ctx, id)
+	}
+	switch f.Stage {
+	case StageObserve:
+	case StageRolledBack:
+		return OutcomeRolledBack, true, nil
+	case StagePromoted:
+		return OutcomePromoted, true, nil
+	default:
+		return "", true, refuse(f, StageObserve, ErrWrongStage, "watch applies to flights in observe")
+	}
+	now := r.cfg.Engine.clock.Now()
+	samples, serr := r.cfg.Metrics.Samples(ctx, metricsOf(f.Gates))
+	if serr != nil {
+		if ctx.Err() != nil {
+			return "", true, ctx.Err()
+		}
+		// No samples: every gate becomes unknown, which holds the flight.
+		if err := r.emit(ctx, f, EventMetricsFailed, func(e *Event) { e.Err = serr.Error() }); err != nil {
+			return "", true, err
+		}
+		samples = nil
+	}
+	ev := Evaluate(f.Gates, samples, now, r.cfg.Eval)
+	f, err = r.mutate(ctx, id, func(f *Flight) error {
+		f.Gates = ev.Gates
+		f.UpdatedAt = now
+		return nil
+	})
+	if err != nil {
+		return "", true, err
+	}
+	if err := r.emit(ctx, f, EventGatesEvaluated, func(e *Event) {
+		e.Decision, e.Gates, e.Reason = ev.Decision, ev.Gates, strings.Join(ev.Reasons, "; ")
+	}); err != nil {
+		return "", true, err
+	}
+	switch ev.Decision {
+	case DecisionRollback:
+		reason := "automatic rollback: " + strings.Join(ev.Reasons, "; ")
+		return OutcomeRolledBack, true, r.beginRollback(ctx, id, RunnerActor, reason)
+	case DecisionHold:
+		if err := r.autoHold(ctx, id, "gate data unknown: "+strings.Join(ev.Reasons, "; ")); err != nil {
+			return "", true, err
+		}
+	}
+	f, err = r.load(ctx, id)
+	if err != nil {
+		return "", true, err
+	}
+	if !f.WatchComplete(now) {
+		return "", false, nil
+	}
+	if !f.Held && !f.AllGatesOK() {
+		if err := r.autoHold(ctx, id, "watch window ended with a gate in warning: "+strings.Join(ev.Reasons, "; ")); err != nil {
+			return "", true, err
+		}
+		return OutcomeHeld, true, nil
+	}
+	if f.Held {
+		return OutcomeHeld, true, nil
+	}
+	return OutcomeEligible, true, nil
+}
+
+func (r *Runner) autoHold(ctx context.Context, id, reason string) error {
+	_, err := r.mutate(ctx, id, func(f *Flight) error {
+		if f.Held {
+			return nil
+		}
+		return r.cfg.Engine.holdAuto(ctx, f, reason)
+	})
+	return err
+}
+
+// Promote advances an eligible Observe flight: it applies and verifies the
+// remaining steps, then moves to Promoted. A failing step rolls the whole
+// flight back automatically. A cancelled or held promotion stays in Observe
+// with Promoting set, and Resume continues it.
+func (r *Runner) Promote(ctx context.Context, id, actor, reason string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if f.Stage != StageObserve {
+		return refuse(f, StagePromoted, ErrWrongStage, "promote applies to flights in observe")
+	}
+	if rollbackPending(f) {
+		return refuse(f, StagePromoted, ErrRollbackPending, "a rollback is in progress")
+	}
+	if !f.Promoting {
+		if f.Held {
+			return refuse(f, StagePromoted, ErrHeld, "held by "+f.HeldBy)
+		}
+		if !f.Eligible(r.cfg.Engine.clock.Now()) {
+			return refuse(f, StagePromoted, ErrNotEligible, "watch window open or gates not ok")
+		}
+		if err := r.cfg.Engine.Authorize(ctx, f, StagePromoted, actor, reason); err != nil {
+			return err
+		}
+		if _, err := r.mutate(ctx, id, func(f *Flight) error { f.Promoting = true; return nil }); err != nil {
+			return err
+		}
+	}
+	return r.runPromotion(ctx, id, actor, reason)
+}
+
+func (r *Runner) runPromotion(ctx context.Context, id, actor, reason string) error {
+	for {
+		f, err := r.load(ctx, id)
+		if err != nil {
+			return err
+		}
+		if rollbackPending(f) {
+			return r.finishRollback(ctx, id)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if f.Held {
+			return refuse(f, StagePromoted, ErrHeld, "held by "+f.HeldBy)
+		}
+		next, found := Step{}, false
+		for _, s := range f.PromotePlan() {
+			if !contains(f.Verified, s.ID) {
+				next, found = s, true
+				break
+			}
+		}
+		if !found {
+			_, err := r.mutate(ctx, id, func(f *Flight) error {
+				return r.cfg.Engine.transitionPreauthorized(ctx, f, StagePromoted, actor, reason)
+			})
+			return err
+		}
+		if err := r.runStep(ctx, id, next); err != nil {
+			return r.failStep(ctx, id, err)
+		}
+	}
+}
+
+// Resume continues a stored flight from wherever the previous run stopped:
+// a pending rollback is finished; a canary is completed; an observe flight
+// keeps watching (or finishes a started promotion); a partially applied
+// one-step flight is completed. Terminal flights return ErrTerminal.
+// actor and reason are used for the human-gated final step of a promotion or
+// one-step flight, and are authorized again.
+func (r *Runner) Resume(ctx context.Context, id, actor, reason string) (Outcome, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if f.Stage.Terminal() {
+		return "", refuse(f, f.Stage, ErrTerminal, "nothing to resume")
+	}
+	if err := r.emit(ctx, f, EventFlightResumed, func(e *Event) { e.Actor, e.Reason = actor, reason }); err != nil {
+		return "", err
+	}
+	if rollbackPending(f) {
+		return OutcomeRolledBack, r.finishRollback(ctx, id)
+	}
+	switch f.Stage {
+	case StageDraft:
+		if !f.OneStep || len(f.Applied) == 0 {
+			return "", refuse(f, StageCanary, ErrWrongStage, "flight was never started; use Start")
+		}
+		if err := r.runOneStep(ctx, id, actor, reason); err != nil {
+			return "", err
+		}
+		return OutcomePromoted, nil
+	case StageCanary:
+		if err := r.runCanary(ctx, id); err != nil {
+			return "", err
+		}
+		return r.Watch(ctx, id)
+	default: // StageObserve
+		if f.Promoting {
+			if err := r.runPromotion(ctx, id, actor, reason); err != nil {
+				return "", err
+			}
+			return OutcomePromoted, nil
+		}
+		return r.Watch(ctx, id)
+	}
+}

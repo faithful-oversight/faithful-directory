@@ -1,0 +1,22 @@
+{
+  "id": "INT-011",
+  "version": 2,
+  "sentence": "Help desk may retrieve a LAPS password or BitLocker key with a ticket and step-up sign-in. The secret rotates after use.",
+  "owner": "Sam Whitaker",
+  "effects": [
+    "Requires a ticket number and phishing-resistant step-up.",
+    "Secret shown for 10 minutes, then rotated by a flight.",
+    "Every retrieval alerts Security."
+  ],
+  "rules": [
+    {
+      "principal_role": "helpdesk",
+      "actions": ["retrieveSecret"],
+      "resource_type": "Computer",
+      "conditions": [{"attribute": "resource.tier", "op": "==", "value": 2}],
+      "require_ticket": true,
+      "require_step_up": true
+    }
+  ],
+  "created_at": "2026-11-10T09:00:00Z"
+}

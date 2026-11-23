@@ -1,0 +1,22 @@
+{
+  "id": "INT-002",
+  "version": 9,
+  "sentence": "Nobody holds Domain Admin all the time. Admins borrow it for up to four hours with two approvals.",
+  "owner": "Sam Whitaker",
+  "effects": [
+    "Domain Admins has no permanent human members.",
+    "Elevation lasts at most 4 hours and needs two approvers from Security.",
+    "Sessions are logged and alert the SOC in real time."
+  ],
+  "rules": [
+    {
+      "principal_role": "tier0-admin",
+      "actions": ["elevate"],
+      "resource_type": "Group",
+      "resource_id": "Domain Admins",
+      "approvals": {"count": 2, "roles": ["security"]},
+      "max_duration": "4h"
+    }
+  ],
+  "created_at": "2026-10-12T09:00:00Z"
+}
