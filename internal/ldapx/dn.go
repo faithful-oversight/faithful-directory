@@ -1,0 +1,379 @@
+// SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+// SPDX-License-Identifier: Apache-2.0
+
+package ldapx
+
+import (
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Limits for DN parsing.
+const (
+	// MaxDNLength is the maximum accepted DN length in bytes.
+	MaxDNLength = 16 * 1024
+)
+
+// AVA is one attribute type and value assertion, for example CN=Jane.
+// The zero value is not valid; use NewAVA or ParseDN.
+type AVA struct {
+	typ string
+	val string // decoded bytes; for a #hex value the raw BER bytes
+	hex bool   // value was written as #hexstring
+}
+
+// NewAVA creates an AVA with a string value. The type must be an RFC 4512
+// descr or numeric OID and the value must be valid UTF-8 (NUL is allowed and
+// will be escaped on output).
+func NewAVA(typ, value string) (AVA, error) {
+	if err := validateDNType(typ); err != nil {
+		return AVA{}, err
+	}
+	if !utf8.ValidString(value) {
+		return AVA{}, fmt.Errorf("%w: value is not valid UTF-8", ErrInvalidDN)
+	}
+	return AVA{typ: typ, val: value}, nil
+}
+
+// Type returns the attribute type as written.
+func (a AVA) Type() string { return a.typ }
+
+// Value returns the decoded value. For #hexstring values it is the raw bytes.
+func (a AVA) Value() string { return a.val }
+
+// IsHex reports whether the value was written as a #hexstring.
+func (a AVA) IsHex() bool { return a.hex }
+
+// String renders the AVA with RFC 4514 escaping.
+func (a AVA) String() string {
+	if a.hex {
+		return a.typ + "=#" + hex.EncodeToString([]byte(a.val))
+	}
+	return a.typ + "=" + EscapeDNValue(a.val)
+}
+
+func (a AVA) canonical() string {
+	if a.hex {
+		return strings.ToLower(a.typ) + "=#" + hex.EncodeToString([]byte(a.val))
+	}
+	return strings.ToLower(a.typ) + "=" + EscapeDNValue(foldString(a.val))
+}
+
+// RDN is a relative distinguished name: one or more AVAs joined by '+'.
+type RDN struct{ avas []AVA }
+
+// NewRDN creates an RDN from at least one AVA.
+func NewRDN(avas ...AVA) (RDN, error) {
+	if len(avas) == 0 {
+		return RDN{}, fmt.Errorf("%w: empty RDN", ErrInvalidDN)
+	}
+	for _, a := range avas {
+		if a.typ == "" {
+			return RDN{}, fmt.Errorf("%w: zero-value AVA", ErrInvalidDN)
+		}
+	}
+	return RDN{avas: append([]AVA(nil), avas...)}, nil
+}
+
+// AVAs returns a copy of the RDN's AVAs in written order.
+func (r RDN) AVAs() []AVA { return append([]AVA(nil), r.avas...) }
+
+// String renders the RDN.
+func (r RDN) String() string {
+	parts := make([]string, len(r.avas))
+	for i, a := range r.avas {
+		parts[i] = a.String()
+	}
+	return strings.Join(parts, "+")
+}
+
+// canonical sorts AVAs so that multi-valued RDNs compare as sets.
+func (r RDN) canonical() string {
+	parts := make([]string, len(r.avas))
+	for i, a := range r.avas {
+		parts[i] = a.canonical()
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "+")
+}
+
+// DN is an immutable distinguished name. RDNs are ordered leaf first, as
+// written. The zero value is the root DN (empty string).
+type DN struct{ rdns []RDN }
+
+// NewDN builds a DN from RDNs, leaf first.
+func NewDN(rdns ...RDN) (DN, error) {
+	for _, r := range rdns {
+		if len(r.avas) == 0 {
+			return DN{}, fmt.Errorf("%w: empty RDN", ErrInvalidDN)
+		}
+	}
+	return DN{rdns: append([]RDN(nil), rdns...)}, nil
+}
+
+// RDNs returns a copy of the RDNs, leaf first.
+func (d DN) RDNs() []RDN { return append([]RDN(nil), d.rdns...) }
+
+// Len returns the number of RDNs.
+func (d DN) Len() int { return len(d.rdns) }
+
+// IsRoot reports whether d is the empty (root) DN.
+func (d DN) IsRoot() bool { return len(d.rdns) == 0 }
+
+// Parent returns the DN with the leaf RDN removed; the parent of the root is
+// the root.
+func (d DN) Parent() DN {
+	if len(d.rdns) <= 1 {
+		return DN{}
+	}
+	return DN{rdns: append([]RDN(nil), d.rdns[1:]...)}
+}
+
+// Child returns a new DN with rdn as the leaf beneath d.
+func (d DN) Child(rdn RDN) (DN, error) {
+	return NewDN(append([]RDN{rdn}, d.rdns...)...)
+}
+
+// String renders the DN with RFC 4514 escaping, preserving attribute type case.
+func (d DN) String() string {
+	parts := make([]string, len(d.rdns))
+	for i, r := range d.rdns {
+		parts[i] = r.String()
+	}
+	return strings.Join(parts, ",")
+}
+
+// Canonical returns a normalized string usable as a map key: attribute types
+// lower-cased, string values case-folded, multi-valued RDNs sorted.
+//
+// AD semantics (assumption, verify against a real domain): AD compares DN
+// string values case-insensitively. This package uses Unicode simple case
+// folding, does not normalize Unicode forms and does not collapse
+// insignificant spaces. Values written as #hexstring compare byte for byte
+// and never equal a string value.
+func (d DN) Canonical() string {
+	parts := make([]string, len(d.rdns))
+	for i, r := range d.rdns {
+		parts[i] = r.canonical()
+	}
+	return strings.Join(parts, ",")
+}
+
+// Equal reports whether two DNs are equal under the Canonical semantics.
+func (d DN) Equal(other DN) bool {
+	if len(d.rdns) != len(other.rdns) {
+		return false
+	}
+	for i := range d.rdns {
+		if d.rdns[i].canonical() != other.rdns[i].canonical() {
+			return false
+		}
+	}
+	return true
+}
+
+// IsDescendantOf reports whether child is strictly below parent in the tree.
+// Every non-root DN is a descendant of the root DN.
+func IsDescendantOf(child, parent DN) bool {
+	return len(child.rdns) > len(parent.rdns) && hasSuffix(child, parent)
+}
+
+// IsSelfOrDescendantOf reports whether child equals parent or is below it.
+func IsSelfOrDescendantOf(child, parent DN) bool {
+	return len(child.rdns) >= len(parent.rdns) && hasSuffix(child, parent)
+}
+
+func hasSuffix(child, parent DN) bool {
+	off := len(child.rdns) - len(parent.rdns)
+	tail := DN{rdns: child.rdns[off:]}
+	return tail.Equal(parent)
+}
+
+// foldString maps each rune to the smallest member of its simple case-fold
+// orbit, which is consistent with strings.EqualFold.
+func foldString(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		m := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < m {
+				m = f
+			}
+		}
+		b.WriteRune(m)
+	}
+	return b.String()
+}
+
+// EscapeDNValue escapes a value for use in a DN per RFC 4514: the characters
+// " + , ; < > \ = are backslash-escaped, as are a leading space or '#' and a
+// trailing space. Control characters, non-printable runes and bytes outside
+// valid UTF-8 are written as \XX.
+func EscapeDNValue(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size <= 1:
+			writeHex(&b, s[i])
+		case (i == 0 && (r == ' ' || r == '#')) || (i == len(s)-1 && r == ' '):
+			b.WriteByte('\\')
+			b.WriteByte(s[i])
+		case r < utf8.RuneSelf:
+			switch {
+			case r < 0x20 || r == 0x7f:
+				writeHex(&b, s[i])
+			case strings.IndexByte(`"+,;<>\=`, s[i]) >= 0:
+				b.WriteByte('\\')
+				b.WriteByte(s[i])
+			default:
+				b.WriteByte(s[i])
+			}
+		case !unicode.IsPrint(r):
+			for j := 0; j < size; j++ {
+				writeHex(&b, s[i+j])
+			}
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
+}
+
+// ParseDN parses an RFC 4514 distinguished name strictly. The empty string is
+// the root DN. Optional spaces, ';' separators and "OID." prefixes (RFC 2253)
+// are rejected, string values must be valid UTF-8 after unescaping, and the
+// input is limited to MaxDNLength bytes. #hexstring values are decoded but
+// their BER content is not validated.
+func ParseDN(s string) (DN, error) {
+	if len(s) > MaxDNLength {
+		return DN{}, fmt.Errorf("%w: longer than %d bytes", ErrTooLong, MaxDNLength)
+	}
+	if s == "" {
+		return DN{}, nil
+	}
+	p := &dnParser{s: s}
+	var rdns []RDN
+	for {
+		var avas []AVA
+		for {
+			a, err := p.ava()
+			if err != nil {
+				return DN{}, err
+			}
+			avas = append(avas, a)
+			if p.pos < len(s) && s[p.pos] == '+' {
+				p.pos++
+				continue
+			}
+			break
+		}
+		rdns = append(rdns, RDN{avas: avas})
+		if p.pos >= len(s) {
+			return DN{rdns: rdns}, nil
+		}
+		p.pos++ // consume ','
+	}
+}
+
+type dnParser struct {
+	s   string
+	pos int
+}
+
+func (p *dnParser) errf(format string, args ...any) error {
+	return fmt.Errorf("%w: offset %d: %s", ErrInvalidDN, p.pos, fmt.Sprintf(format, args...))
+}
+
+func (p *dnParser) ava() (AVA, error) {
+	eq := strings.IndexByte(p.s[p.pos:], '=')
+	if eq < 0 {
+		return AVA{}, p.errf("missing '='")
+	}
+	typ := p.s[p.pos : p.pos+eq]
+	if err := validateDNType(typ); err != nil {
+		return AVA{}, err
+	}
+	p.pos += eq + 1
+	if p.pos < len(p.s) && p.s[p.pos] == '#' {
+		return p.hexValue(typ)
+	}
+	return p.stringValue(typ)
+}
+
+func (p *dnParser) hexValue(typ string) (AVA, error) {
+	start := p.pos + 1
+	end := start
+	for end < len(p.s) && p.s[end] != ',' && p.s[end] != '+' {
+		end++
+	}
+	raw, err := hex.DecodeString(p.s[start:end])
+	if err != nil || len(raw) == 0 {
+		return AVA{}, p.errf("invalid #hexstring")
+	}
+	p.pos = end
+	return AVA{typ: typ, val: string(raw), hex: true}, nil
+}
+
+func (p *dnParser) stringValue(typ string) (AVA, error) {
+	var val []byte
+	start := p.pos
+	trailingSpace := false
+	for p.pos < len(p.s) {
+		c := p.s[p.pos]
+		if c == ',' || c == '+' {
+			break
+		}
+		trailingSpace = false
+		switch {
+		case c == '\\':
+			b, n, err := p.escape()
+			if err != nil {
+				return AVA{}, err
+			}
+			val = append(val, b)
+			p.pos += n
+			continue
+		case c == ' ' && p.pos == start:
+			return AVA{}, p.errf("unescaped leading space")
+		case c == ' ':
+			trailingSpace = true
+		case c == '"' || c == '<' || c == '>' || c == ';' || c == 0:
+			return AVA{}, p.errf("unescaped special character %q", c)
+		}
+		val = append(val, c)
+		p.pos++
+	}
+	if trailingSpace {
+		return AVA{}, p.errf("unescaped trailing space")
+	}
+	if !utf8.Valid(val) {
+		return AVA{}, p.errf("value is not valid UTF-8")
+	}
+	return AVA{typ: typ, val: string(val)}, nil
+}
+
+// escape decodes the escape at p.pos and returns the byte and its length.
+func (p *dnParser) escape() (byte, int, error) {
+	if p.pos+1 >= len(p.s) {
+		return 0, 0, p.errf("truncated escape")
+	}
+	c := p.s[p.pos+1]
+	if strings.IndexByte(` #="+,;<>\`, c) >= 0 {
+		return c, 2, nil
+	}
+	if p.pos+2 < len(p.s) {
+		hi, ok1 := unhex(c)
+		lo, ok2 := unhex(p.s[p.pos+2])
+		if ok1 && ok2 {
+			return hi<<4 | lo, 3, nil
+		}
+	}
+	return 0, 0, p.errf("invalid escape")
+}
