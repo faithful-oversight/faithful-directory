@@ -1,6 +1,6 @@
 # Audit events (schema `fd.audit.v1`)
 
-- Status: **[DRAFTED]** 2026-11-22. Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
+- Status: **[DRAFTED]** 2026-11-22, revision 2 (applies all 14 gaps from the requirements matrix, section 9). Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
 - Filip's direction (2026-11-22): verbose audit logs where it counts most, and logging that meets at least the baseline requirements of the ten most common compliance frameworks (PCI DSS, SOX, SOC 2, California privacy law and others).
 
 Faithful Directory supports these requirements. It does not make an organization compliant. Control references appear by identifier only.
@@ -34,11 +34,15 @@ The canonical form is JSON with OCSF-aligned names ([ADR 0009](../adr/0009-ocsf-
 | `message` | string | yes | One plain sentence, for example "Daniel Ortiz approved Priya Shah's request for Finance Budget (read)" |
 | `actor` | object | yes | Section 3.1 |
 | `src_endpoint` | object | yes for human or API actions | `ip`, `port`, `hostname`, `user_agent`, `device_id`, `device_compliant` |
+| `dst_endpoint` | object | yes when the action reaches a remote system | `hostname`, `ip`, `service` (for example `ldaps`, `graph`, `okta`), `tenant` |
+| `duration_ms` | int | yes for actions that call a directory or connector | Wall time of the operation |
+| `bytes_in`, `bytes_out` | int | for bulk reads and exports | Volume moved |
+| `failure` | object | yes for logging and connector failures | `{ started_at, restored_at, cause }` |
 | `targets` | array | yes for actions on objects | Section 3.2; may be empty only for system events |
 | `changes` | array | yes for modifications | Section 3.3 |
 | `authorization` | object | yes | Section 3.4 |
-| `correlation` | object | yes | `correlation_uid` (`FD-…`), `traceparent` (W3C), `parent_event_id`, `request_id`, `change_set_id`, `flight_id`, `flight_stage` |
-| `observer` | object | yes | `product`, `version`, `node_id`, `deployment_id`, `tenant_id` (reserved) |
+| `correlation` | object | yes | `correlation_uid` (`FD-…`), `traceparent` (W3C), `parent_event_id`, `request_id`, `change_set_id`, `flight_id`, `flight_stage`, `incident_id` (optional link to the customer's incident record) |
+| `observer` | object | yes | `product`, `version`, `node_id`, `deployment_id`, `location` (site or region label), `tenant_id` (reserved) |
 | `integrity` | object | yes | `seq`, `prev_hash`, `hash` (SHA-256, hex), `checkpoint_id`, `key_id` |
 | `privacy` | object | yes | Section 3.5 |
 | `compliance` | array of strings | yes | Control IDs this event supports, from the mapping table, for example `PCI-DSS-4.0.1:10.2.1.2` |
@@ -59,11 +63,15 @@ One entry per attribute: `attribute`, `operation` (`add`, `remove`, `replace`), 
 
 ### 3.4 Authorization
 
-`decision` (`allow` \| `deny`), `intent_id`, `intent_version`, `policy_ids[]`, `reasons[]`, `approvals[]` (`{ actor_uid, name, at, decision }`), `sod_checked` (bool), `self_approval` (bool, must be false for allowed approvals), `ticket`, `verification` (`{ method, result, at }` for help desk caller verification), `break_glass` (bool).
+`decision` (`allow` \| `deny`), `intent_id`, `intent_version`, `policy_ids[]`, `reasons[]`, `justification` (free text from the person, length-limited, scanned for secrets), `approvals[]` (`{ actor_uid, name, at, decision }`), `sod_checked` (bool), `self_approval` (bool, must be false for allowed approvals), `ticket`, `verification` (`{ method, result, at }` for help desk caller verification), `break_glass` (bool).
 
 ### 3.5 Privacy
 
-`personal_data[]` (dotted paths of fields in this event that hold personal data), `data_subjects[]` (target person UIDs, used to answer access and deletion requests), `purpose` (`security`, `access_management`, `legal_obligation`), `retention_class` (section 5), `pseudonymized` (bool, set on copies sent to destinations configured for pseudonymization).
+`personal_data[]` (dotted paths of fields in this event that hold personal data), `data_subjects[]` (target person UIDs, used to answer access and deletion requests), `purpose` (`security`, `access_management`, `legal_obligation`), `retention_class` (section 5), `pseudonymized` (bool, set on copies sent to destinations configured for pseudonymization), `legal_hold` (bool) and `hold_id` (events under hold are never purged).
+
+### 3.6 Privacy request (on `privacy.request.*` only)
+
+`privacy_request`: `{ type (access|delete|correct|opt_out|limit), received_at, channel, responded_at, response_type (complied|partially|denied), denial_basis }`. Retained at least 24 months.
 
 ## 4. What must be logged
 
@@ -80,13 +88,21 @@ Every action in this catalog emits an event on success, failure and denial. The 
 | Audit system | `audit.log.read`, `audit.export`, `audit.verify`, `audit.checkpoint`, `audit.start`, `audit.stop`, `audit.delivery.backlog`, `audit.retention.purge` |
 | Platform | `config.change`, `connector.change`, `role.assign`, `role.revoke`, `cert.renew`, `update.start`, `update.rollback`, `backup.run`, `restore.run`, `node.start`, `node.stop`, `time.sync.lost` |
 | Privacy requests | `privacy.request.access`, `privacy.request.delete`, `privacy.request.result` |
+| Other directory objects | `object.create`, `object.update`, `object.delete`, `object.move` (computers, OUs, GPOs, service accounts, gMSAs, certificate templates, settings), `group.update` |
+| Credentials and factors | `user.password.change` (self-service), `user.mfa.enroll`, `user.mfa.remove`, `apikey.create`, `apikey.revoke`, `apikey.rotate`, `service_account.secret.rotate` |
+| Reads of sensitive data | `object.read` (privileged or regulated objects only), `directory.export` |
+| Audit system (more) | `audit.pause`, `audit.destination.change`, `audit.profile.change`, `audit.review.record`, `audit.alert.raise`, `audit.ledger.write_failure`, `audit.capacity.warning`, `audit.tamper.detected`, `audit.verify.result`, `audit.key.rotate`, `audit.legal_hold.set`, `audit.legal_hold.release` |
+| Time and connectors | `time.config.change`, `time.sync.restored`, `connector.health.failed` |
+| Reviews and incidents | `review.campaign.start`, `review.campaign.complete`, `incident.link` |
 
 ## 5. Retention and protection
 
-- Retention is set per `retention_class`; defaults satisfy the longest common requirement in the matrix and are configurable by the customer's own legal or compliance owner. Default profile: 90 days searchable online, 13 months online or nearline, 7 years in a write-once archive. Purges are themselves logged (`audit.retention.purge`).
+- Retention is set per `retention_class`; defaults satisfy the longest common requirement in the matrix and are configurable by the customer's own legal or compliance owner. Default profile `max`: 93 days searchable online (PCI's "three months immediately available"), 13 months online or nearline, 7 years in a write-once archive held on a separate system. Named profiles `pci`, `hipaa`, `nydfs`, `cjis`, `gdpr-minimal` and `max` let a customer subject to only some frameworks choose shorter periods. Privacy request events are kept at least 24 months under every profile. Purges are themselves logged (`audit.retention.purge`); events under legal hold are never purged.
 - Personal data in archived events can be pseudonymized after a configurable period while keeping the chain verifiable: the ledger hashes a canonical form in which personal fields are replaced by keyed hashes, so pseudonymization never breaks verification.
 - Access to audit data is read-only, role-limited and logged (`audit.log.read`). Nobody, including administrators, can edit or delete events inside the retention period.
-- Time: every node reports clock sync status; loss of sync raises `time.sync.lost`.
+- Time: every node reports clock sync status; loss of sync raises `time.sync.lost`, recovery raises `time.sync.restored`.
+- Failures of the logging system itself (`audit.ledger.write_failure`, delivery backlog, capacity) alert within 1 hour by default.
+- Roles: `audit-reader` (read and export, logged) and `audit-admin` (retention, destinations, legal holds) are separate from system administration. Checkpoint signing keys are held apart from the ledger writer (HSM, KMS or a separate key service), and key rotation is logged (`audit.key.rotate`).
 
 ## 6. Destination profiles
 
