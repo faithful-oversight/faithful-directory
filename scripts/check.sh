@@ -680,9 +680,14 @@ failed=0
 for s in "${STAGES[@]}"; do
   echo "::group::${s}"
   rc=0
+  skips_before=$(wc -l < "$FD_SKIP_FILE")
   bash "${BASH_SOURCE[0]}" __stage "$s" || rc=$?
   echo "::endgroup::"
-  if [[ $rc -eq 0 ]]; then
+  skips_after=$(wc -l < "$FD_SKIP_FILE")
+  if [[ $rc -eq 0 && $skips_after -gt $skips_before ]]; then
+    # A stage that skipped its main tool or host did not check anything: never report it as PASS.
+    results+=("SKIP  $s ($(tail -n "$((skips_after - skips_before))" "$FD_SKIP_FILE" | sort -u | tr '\n' ' ' | sed 's/ $//'))")
+  elif [[ $rc -eq 0 ]]; then
     results+=("PASS  $s")
   else
     results+=("FAIL  $s")

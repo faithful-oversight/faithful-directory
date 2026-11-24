@@ -103,7 +103,7 @@ Cost: pseudonymization is irreversible without the original, and the privacy gua
 
 ## 5. Checkpoints
 
-A checkpoint is a signed statement "the ledger's hash at sequence `seq` was `hash`".
+A checkpoint is a signed statement that the ledger's hash at sequence `seq` was `hash`.
 
 ```json
 {"schema":"fd.audit.checkpoint.v1","checkpoint_id":"<UUIDv7>","prev_checkpoint_id":"<UUIDv7, omitted on the first>","seq":2,"hash":"<event hash at seq>","time":"2026-11-22T12:00:02Z","key_id":"k1","alg":"Ed25519","signature":"<base64url, no padding>"}

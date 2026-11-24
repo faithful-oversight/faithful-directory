@@ -53,6 +53,8 @@ class MissingTools(TempDirCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("SKIPPED (tool unavailable): actionlint", result.stdout)
         self.assertIn("Skipped (tool or network unavailable): actionlint", result.stdout)
+        self.assertIn("SKIP  actionlint (actionlint)", result.stdout)
+        self.assertNotIn("PASS  actionlint", result.stdout)
 
     def test_in_ci_a_missing_tool_is_a_failure(self) -> None:
         repo = self.project()
@@ -85,6 +87,8 @@ class MissingTools(TempDirCase):
         result = self.check(repo, "semgrep", **self.fake_tool("semgrep"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("SKIPPED (network unavailable): semgrep.dev", result.stdout)
+        self.assertIn("SKIP  semgrep (semgrep.dev)", result.stdout)
+        self.assertNotIn("PASS  semgrep", result.stdout)
 
     def test_in_ci_an_unreachable_host_fails_the_stage(self) -> None:
         repo = self.project()

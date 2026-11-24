@@ -128,3 +128,8 @@ unkeyed
 fdlint
 nils
 OIDs
+canonicalization
+traceparent
+traceparents
+bidi
+helpdesk

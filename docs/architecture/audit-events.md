@@ -107,7 +107,7 @@ Every action in this catalog emits an event on success, failure, and denial. The
 
 ## 6. Destination profiles
 
-Each SIEM or archive destination has a profile: encoding (OCSF JSON, CEF, LEEF), field set (`full` or `minimal`), and pseudonymization (on or off). The default for SIEM destinations is `full`, pseudonymization off; for third-party analytics destinations, `minimal` with pseudonymization on.
+Each SIEM or archive destination has a profile: encoding (OCSF JSON, CEF, LEEF), field set (`full` or `minimal`), and pseudonymization (on or off). The default for SIEM destinations is `full`, pseudonymization off; for third-party analytics destinations, `minimal` with pseudonymization on. The `minimal` field set drops every value at a declared personal-data path unless it is already a pseudonym token, so it never carries raw personal data such as source IP addresses or user names. Retention profiles are implemented as data in `internal/audit/retention.go`; their periods are working defaults pending the customer's own legal confirmation.
 
 ## 7. Verification in code
 
