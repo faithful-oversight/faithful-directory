@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -69,6 +70,10 @@ type RunnerConfig struct {
 	// LeaseTTL is how long a claim stays valid without renewal (default 5
 	// minutes). Every step and every gate evaluation renews it.
 	LeaseTTL time.Duration
+	// MetricsTimeout bounds each metrics read (default Interval/2, and always
+	// below Interval). A read that takes longer counts as no samples for that
+	// tick, so a hung source cannot stall the watch or hold the lease.
+	MetricsTimeout time.Duration
 }
 
 // DefaultLeaseTTL is the lease length when none is configured.
@@ -90,9 +95,23 @@ const DefaultLeaseTTL = 5 * time.Minute
 type Runner struct {
 	cfg RunnerConfig
 	seq atomic.Uint64
+
+	metricsMu      sync.Mutex
+	metricsPending map[string]chan metricsResult
 }
 
 type leaseKey struct{}
+type epochKey struct{}
+
+// FencingToken returns the lease epoch of the run that is calling the
+// Executor. It increases on every claim of the flight, so an Executor that
+// remembers the highest epoch it has accepted per target can reject a stale
+// writer (a run whose lease expired) with a lower one. ok is false outside a
+// runner call.
+func FencingToken(ctx context.Context) (epoch int64, ok bool) {
+	e, ok := ctx.Value(epochKey{}).(int64)
+	return e, ok
+}
 
 func tokenFrom(ctx context.Context) string {
 	t, _ := ctx.Value(leaseKey{}).(string)
@@ -118,11 +137,14 @@ func (r *Runner) touchLease(ctx context.Context, f *Flight) error {
 // function that releases it.
 func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() error, error) {
 	tok := fmt.Sprintf("%s#%d", r.cfg.Owner, r.seq.Add(1))
+	var epoch int64
 	_, err := r.mutate(ctx, id, func(f *Flight) error {
 		now := r.cfg.Engine.clock.Now()
 		if f.LeaseToken != "" && now.Before(f.LeaseExpires) {
 			return fmt.Errorf("%w: held by %s until %s", ErrLeased, f.LeaseToken, f.LeaseExpires.Format(time.RFC3339))
 		}
+		f.LeaseEpoch++
+		epoch = f.LeaseEpoch
 		f.LeaseToken, f.LeaseExpires = tok, now.Add(r.cfg.LeaseTTL)
 		f.PreemptBy, f.PreemptReason = "", ""
 		return nil
@@ -139,7 +161,7 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 		})
 		return err
 	}
-	return context.WithValue(ctx, leaseKey{}, tok), release, nil
+	return context.WithValue(context.WithValue(ctx, leaseKey{}, tok), epochKey{}, epoch), release, nil
 }
 
 // withLease runs fn under a lease, releasing it afterwards.
@@ -168,6 +190,12 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	}
 	if cfg.Owner == "" {
 		cfg.Owner = "runner"
+	}
+	if cfg.MetricsTimeout < 0 || cfg.MetricsTimeout >= cfg.Interval && cfg.MetricsTimeout != 0 {
+		return nil, errors.New("flight: metrics timeout must be positive and below the interval")
+	}
+	if cfg.MetricsTimeout == 0 {
+		cfg.MetricsTimeout = cfg.Interval / 2
 	}
 	// The lease is renewed once per tick, so a tick must fit well inside it.
 	if cfg.Interval > cfg.LeaseTTL/3 {
@@ -631,6 +659,21 @@ func (r *Runner) preempt(ctx context.Context, id, actor, reason string) (context
 	}); err != nil {
 		return ctx, nil, err
 	}
+	lctx, release, err := r.waitForLease(ctx, id)
+	if err != nil {
+		// A request that timed out must not linger and stop a later watch.
+		_, cerr := r.mutate(context.WithoutCancel(ctx), id, func(f *Flight) error {
+			if f.PreemptBy == actor {
+				f.PreemptBy, f.PreemptReason = "", ""
+			}
+			return nil
+		})
+		return ctx, nil, errors.Join(err, cerr)
+	}
+	return lctx, release, nil
+}
+
+func (r *Runner) waitForLease(ctx context.Context, id string) (context.Context, func() error, error) {
 	deadline := r.cfg.Engine.clock.Now().Add(2 * r.cfg.Interval)
 	tk := r.cfg.Engine.clock.NewTicker(max(r.cfg.Interval/10, time.Millisecond))
 	defer tk.Stop()
@@ -728,14 +771,11 @@ func (r *Runner) watchOnce(ctx context.Context, id string) (Outcome, bool, error
 	if out, final, err := watchStage(f); final {
 		return out, true, err
 	}
-	// A hold or an operator's rollback request ends the watch at once so the
-	// lease is released; breach handling resumes when the flight is released
-	// and watched again.
+	// An operator's rollback request ends the watch at once so the lease is
+	// released. A hold does not: a held flight keeps being evaluated, so a
+	// breach still rolls it back automatically; it just never advances.
 	if f.PreemptBy != "" {
 		return OutcomePreempted, true, nil
-	}
-	if f.Held {
-		return OutcomeHeld, true, nil
 	}
 	now := r.cfg.Engine.clock.Now()
 	ev, err := r.evaluateGates(ctx, id, f, now)
@@ -775,7 +815,7 @@ func watchStage(f *Flight) (out Outcome, final bool, err error) {
 // result on the flight. A failing metrics source yields no samples, so every
 // gate becomes unknown, which holds the flight.
 func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, now time.Time) (Evaluation, error) {
-	samples, serr := r.cfg.Metrics.Samples(ctx, metricsOf(f.Gates))
+	samples, serr := r.readMetrics(ctx, id, metricsOf(f.Gates))
 	if serr != nil {
 		if ctx.Err() != nil {
 			return Evaluation{}, ctx.Err()
@@ -801,6 +841,59 @@ func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, now ti
 		e.Decision, e.Gates, e.Reason = ev.Decision, ev.Gates, strings.Join(ev.Reasons, "; ")
 	})
 	return ev, err
+}
+
+type metricsResult struct {
+	samples []Sample
+	err     error
+}
+
+// readMetrics reads the metrics with a deadline. The read runs in its own
+// goroutine so that a source that ignores its context still cannot stall the
+// watch; while an earlier read is still outstanding no new one is started and
+// the tick counts as unknown.
+func (r *Runner) readMetrics(ctx context.Context, id string, metrics []string) ([]Sample, error) {
+	r.metricsMu.Lock()
+	pending := r.metricsPending[id]
+	r.metricsMu.Unlock()
+	if pending != nil {
+		select {
+		case <-pending: // the late answer is stale; discard it and read afresh
+			r.setPending(id, nil)
+		default:
+			return nil, errors.New("flight: a previous metrics read is still outstanding")
+		}
+	}
+	mctx, cancel := context.WithTimeout(ctx, r.cfg.MetricsTimeout)
+	defer cancel()
+	ch := make(chan metricsResult, 1)
+	go func() {
+		s, err := r.cfg.Metrics.Samples(mctx, metrics)
+		ch <- metricsResult{s, err}
+	}()
+	select {
+	case res := <-ch:
+		return res.samples, res.err
+	case <-mctx.Done():
+		if ctx.Err() != nil {
+			return nil, ctx.Err() // the caller gave up; nothing to track
+		}
+		r.setPending(id, ch)
+		return nil, fmt.Errorf("flight: metrics read exceeded %s: %w", r.cfg.MetricsTimeout, mctx.Err())
+	}
+}
+
+func (r *Runner) setPending(id string, ch chan metricsResult) {
+	r.metricsMu.Lock()
+	defer r.metricsMu.Unlock()
+	if ch == nil {
+		delete(r.metricsPending, id)
+		return
+	}
+	if r.metricsPending == nil {
+		r.metricsPending = map[string]chan metricsResult{}
+	}
+	r.metricsPending[id] = ch
 }
 
 // watchVerdict decides the outcome once the gates were evaluated and any

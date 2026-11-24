@@ -230,6 +230,16 @@ var actorPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@:+-]{0,127}$`)
 // ValidActor reports whether s is an acceptable actor ID.
 func ValidActor(s string) bool { return actorPattern.MatchString(s) }
 
+// IsReservedActor reports whether actor is in the namespace the engine keeps
+// for itself: any ID starting with "system:" (case-insensitive), which includes
+// RunnerActor. Humans can never be creators, approvers or callers under such a
+// name.
+func IsReservedActor(actor string) bool {
+	return len(actor) >= len(reservedPrefix) && strings.EqualFold(actor[:len(reservedPrefix)], reservedPrefix)
+}
+
+const reservedPrefix = "system:"
+
 // sameActor compares actor IDs for separation-of-duties and reserved-name
 // checks. IDs that differ only by case are the same person for these
 // purposes, so "MChen" cannot approve what "mchen" created.
@@ -242,7 +252,7 @@ func checkActorReason(f *Flight, to Stage, actor, reason string, allowRunner boo
 	if !ValidActor(actor) {
 		return refuse(f, to, ErrActorRequired, "actor must be an ASCII ID without whitespace")
 	}
-	if !allowRunner && sameActor(actor, RunnerActor) {
+	if !allowRunner && IsReservedActor(actor) {
 		return refuse(f, to, ErrReservedActor, actor)
 	}
 	if reason == "" {

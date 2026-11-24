@@ -331,3 +331,75 @@ type fixedClock struct{ t time.Time }
 
 func (c fixedClock) Now() time.Time                        { return c.t }
 func (c fixedClock) NewTicker(time.Duration) flight.Ticker { return nil }
+
+// R3-12: system and human actors have distinct UID namespaces.
+func TestSystemAndHumanActorsNeverShareAUID(t *testing.T) {
+	t.Parallel()
+	s, _ := newSink(t, nil)
+	rn := sample(flight.EventGatesEvaluated)
+	rn.Actor = flight.RunnerActor
+	sys, err := s.Map(rn)
+	if err != nil || sys.Actor.Type != audit.ActorSystem || sys.Actor.UID != "system:flight-runner" {
+		t.Fatalf("%v %+v", err, sys.Actor)
+	}
+	rn.Actor = ""
+	if e, err := s.Map(rn); err != nil || e.Actor.UID != sys.Actor.UID {
+		t.Fatalf("%v %+v", err, e.Actor)
+	}
+	hu := sample(flight.EventFlightApproved)
+	hu.Actor = "flight-runner"
+	human, err := s.Map(hu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if human.Actor.UID == sys.Actor.UID || human.Actor.Type == audit.ActorSystem || human.Actor.UID != "flight-runner" {
+		t.Fatalf("human %+v collides with system %+v", human.Actor, sys.Actor)
+	}
+	// Other reserved names are not mapped at all.
+	hu.Actor = "system:other"
+	if _, err := s.Map(hu); err == nil {
+		t.Fatal("reserved non-runner actor mapped")
+	}
+	// A resolver cannot smuggle a human into the system namespace.
+	for _, bad := range []audit.Actor{
+		{Type: audit.ActorUser, UID: "system:flight-runner", Name: "x"},
+		{Type: audit.ActorSystem, UID: "flight-runner", Name: "x"},
+	} {
+		s2, _ := newSink(t, func(c *Config) {
+			c.Actors = func(string) (audit.Actor, *audit.Endpoint) { return bad, nil }
+		})
+		hu.Actor = "mchen"
+		if _, err := s2.Map(hu); err == nil {
+			t.Fatalf("resolver result %+v accepted", bad)
+		}
+	}
+}
+
+// R3-13: a malformed intent ID is omitted and noted, never fatal.
+func TestMalformedIntentIDIsOmittedNotFatal(t *testing.T) {
+	t.Parallel()
+	s, _ := newSink(t, nil)
+	for _, id := range []string{"bogus", "INT-1", "INT-014\nforged", "INT-0000000"} {
+		ev := sample(flight.EventFlightApproved)
+		ev.IntentID = id
+		ae, err := s.Map(ev)
+		if err != nil {
+			t.Fatalf("%q: %v", id, err)
+		}
+		if ae.Authorization.IntentID != "" || ae.Authorization.IntentVersion != "" {
+			t.Fatalf("%q: intent fields kept: %+v", id, ae.Authorization)
+		}
+		if !strings.Contains(ae.Message, "malformed intent ID") || strings.Contains(ae.Message, "forged") {
+			t.Fatalf("%q: message %q", id, ae.Message)
+		}
+	}
+	ev := sample(flight.EventFlightApproved)
+	ev.IntentID = ""
+	if ae, err := s.Map(ev); err != nil || strings.Contains(ae.Message, "malformed") || ae.Authorization.IntentID != "" {
+		t.Fatalf("%v %q", err, ae.Message)
+	}
+	ae, _ := s.Map(sample(flight.EventFlightApproved))
+	if ae.Authorization.IntentID != "INT-014" || ae.Authorization.IntentVersion != "12" {
+		t.Fatalf("%+v", ae.Authorization)
+	}
+}

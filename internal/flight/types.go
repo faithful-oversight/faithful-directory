@@ -218,7 +218,10 @@ type Flight struct {
 	RollbackVerified bool           `json:"rollback_verified,omitempty"`
 
 	// Lease: the runner call that currently drives this flight. See Runner.
-	LeaseToken   string    `json:"lease_token,omitempty"`
+	LeaseToken string `json:"lease_token,omitempty"`
+	// LeaseEpoch is the fencing token: it increases by one on every claim and
+	// is passed to the Executor (see FencingToken).
+	LeaseEpoch   int64     `json:"lease_epoch,omitempty"`
 	LeaseExpires time.Time `json:"lease_expires,omitzero"`
 
 	// PreemptBy and PreemptReason record an authorized operator's request that
@@ -238,6 +241,13 @@ const (
 	maxGates  = 64
 	maxParams = 64
 )
+
+var intentIDPattern = regexp.MustCompile(`^INT-\d{3,6}$`)
+
+// ValidIntentID reports whether id has the form INT-014. It repeats the rule of
+// internal/intent (which imports this package, so it cannot be shared by
+// import); a test in internal/intent keeps the two in step.
+func ValidIntentID(id string) bool { return intentIDPattern.MatchString(id) }
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
 
@@ -380,11 +390,14 @@ func (f *Flight) validateIdentity() error {
 	if err := checkText("title", f.Title, maxTitle, true); err != nil {
 		return err
 	}
-	if !ValidActor(f.CreatedBy) {
+	if !ValidActor(f.CreatedBy) || IsReservedActor(f.CreatedBy) {
 		return fmt.Errorf("%w: created_by must be an ASCII actor ID without whitespace", ErrInvalid)
 	}
 	if f.CorrelationID != "" && !idPattern.MatchString(f.CorrelationID) {
 		return fmt.Errorf("%w: correlation id %q", ErrInvalid, f.CorrelationID)
+	}
+	if f.IntentID != "" && !ValidIntentID(f.IntentID) {
+		return fmt.Errorf("%w: intent id %q is not INT-nnn", ErrInvalid, f.IntentID)
 	}
 	if f.IntentVersion < 0 || (f.IntentID == "" && f.IntentVersion != 0) {
 		return fmt.Errorf("%w: intent version without intent", ErrInvalid)

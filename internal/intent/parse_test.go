@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	"github.com/faithful-oversight/faithful-directory/internal/flight"
 )
 
 const minimalJSON = `{"id":"INT-001","version":1,"sentence":"s","owner":"o","effects":[],"rules":[{"actions":["a"]}],"created_at":"2026-01-01T00:00:00Z"}`
@@ -320,4 +322,15 @@ func manyActions(n int) string {
 		out = append(out, `"a`+strings.Repeat("b", i)+`"`)
 	}
 	return strings.Join(out, ",")
+}
+
+// The flight package duplicates the intent ID rule (it cannot import this
+// package); this test keeps the two in step.
+func TestIntentIDRuleMatchesFlight(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"INT-014", "INT-1", "INT-12", "INT-123456", "INT-1234567", "int-014", "INT-01a", "INT-014\n", "", " INT-014", "INT-０１４"} {
+		if ValidIntentID(id) != flight.ValidIntentID(id) {
+			t.Errorf("rules diverge on %q", id)
+		}
+	}
 }

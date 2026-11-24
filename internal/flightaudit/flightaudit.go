@@ -135,10 +135,7 @@ func shapeFor(ev flight.Event) (shape, bool) {
 	return sh, ok
 }
 
-const (
-	maxText   = 300
-	runnerUID = "flight-runner"
-)
+const maxText = 300
 
 // clean makes operator text safe for an audit field: printable characters
 // only, one line, bounded length.
@@ -175,19 +172,31 @@ func gateSummary(gates []flight.Gate) string {
 	return strings.Join(parts, ", ")
 }
 
-func (s *Sink) actor(id string) (audit.Actor, *audit.Endpoint) {
+// actor maps a flight actor to an audit actor. System and human actors live
+// in distinct UID namespaces: the runner is always flight.RunnerActor
+// ("system:flight-runner"), and no human or resolver result may use the
+// reserved "system:" prefix, so a human named "flight-runner" is a different
+// principal in the log.
+func (s *Sink) actor(id string) (audit.Actor, *audit.Endpoint, error) {
 	if id == "" || strings.EqualFold(id, flight.RunnerActor) {
-		return audit.Actor{Type: audit.ActorSystem, UID: runnerUID, Name: "flight runner"}, nil
+		return audit.Actor{Type: audit.ActorSystem, UID: flight.RunnerActor, Name: "flight runner"}, nil, nil
 	}
-	if s.cfg.Actors != nil {
-		return s.cfg.Actors(id)
+	if flight.IsReservedActor(id) {
+		return audit.Actor{}, nil, fmt.Errorf("flightaudit: reserved actor %q on a flight event", clean(id))
 	}
-	return audit.Actor{Type: audit.ActorService, UID: id, Name: id},
-		&audit.Endpoint{Hostname: s.cfg.Defaults.Observer.NodeID}
+	if s.cfg.Actors == nil {
+		return audit.Actor{Type: audit.ActorService, UID: id, Name: id},
+			&audit.Endpoint{Hostname: s.cfg.Defaults.Observer.NodeID}, nil
+	}
+	a, src := s.cfg.Actors(id)
+	if a.Type == audit.ActorSystem || flight.IsReservedActor(a.UID) {
+		return audit.Actor{}, nil, fmt.Errorf("flightaudit: resolver mapped human %q into the system namespace", clean(id))
+	}
+	return a, src, nil
 }
 
-func message(sh shape, ev flight.Event) string {
-	msg := fmt.Sprintf("%s: flight %s", sh.label, ev.FlightID)
+func message(sh shape, ev flight.Event, note string) string {
+	msg := fmt.Sprintf("%s: flight %s%s", sh.label, ev.FlightID, note)
 	if ev.StepID != "" {
 		msg += ", step " + ev.StepID
 	}
@@ -229,13 +238,25 @@ func (s *Sink) Map(ev flight.Event) (audit.Event, error) {
 	if stage == "" {
 		stage = string(ev.From)
 	}
-	actor, src := s.actor(ev.Actor)
-	authz := audit.Authorization{Decision: audit.DecisionAllow, IntentID: ev.IntentID, Reasons: []string{"flight engine"}}
-	if ev.IntentID != "" && ev.IntentVersion > 0 {
-		authz.IntentVersion = strconv.Itoa(ev.IntentVersion)
+	actor, src, err := s.actor(ev.Actor)
+	if err != nil {
+		return audit.Event{}, err
+	}
+	authz := audit.Authorization{Decision: audit.DecisionAllow, Reasons: []string{"flight engine"}}
+	note := ""
+	switch {
+	case ev.IntentID == "":
+	case flight.ValidIntentID(ev.IntentID):
+		authz.IntentID = ev.IntentID
+		if ev.IntentVersion > 0 {
+			authz.IntentVersion = strconv.Itoa(ev.IntentVersion)
+		}
+	default:
+		// Never fail the event over a malformed ID; say so instead.
+		note = " [intent reference omitted: malformed intent ID]"
 	}
 	b := audit.NewWith(s.cfg.Defaults, sh.action).
-		Message(message(sh, ev)).
+		Message(message(sh, ev, note)).
 		Actor(actor).
 		Target(audit.Target{Type: audit.TargetFlight, UID: ev.FlightID, Name: ev.FlightID, Directory: "internal"}).
 		Authz(authz).
