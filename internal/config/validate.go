@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -57,6 +58,11 @@ func (c *Config) Validate() error {
 	if _, ok := levels[strings.ToLower(c.Logging.Level)]; !ok {
 		p.addf("logging.level must be one of debug, info, warn, error (got %q)", c.Logging.Level)
 	}
+	for i, d := range c.Secrets.TrustedDirs {
+		if !filepath.IsAbs(d) || filepath.Dir(d) == d {
+			p.addf("secrets.trusted_dirs[%d]: must be an absolute directory other than the filesystem root", i)
+		}
+	}
 	for name, path := range map[string]string{
 		"secrets.session_key_file":       c.Secrets.SessionKeyFile,
 		"secrets.database_password_file": c.Secrets.DatabasePasswordFile,
@@ -64,7 +70,7 @@ func (c *Config) Validate() error {
 		if path == "" {
 			continue
 		}
-		if err := CheckSecretFilePerms(path); err != nil {
+		if err := CheckSecretFilePermsTrusted(path, c.Secrets.TrustedDirs); err != nil {
 			p.addf("%s: %v", name, err)
 		}
 	}
@@ -168,7 +174,7 @@ func (c *Config) validateTLS(p *problems) {
 		}
 	}
 	if hasKey {
-		if err := CheckSecretFilePerms(c.TLS.KeyFile); err != nil {
+		if err := CheckSecretFilePermsTrusted(c.TLS.KeyFile, c.Secrets.TrustedDirs); err != nil {
 			p.addf("tls.key_file: %v", err)
 		}
 	}

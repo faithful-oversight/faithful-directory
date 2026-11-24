@@ -15,6 +15,13 @@
 //     minimum. Plain HTTP requires server.dev_mode=true, only on a loopback
 //     address, and produces a loud warning.
 //   - Secrets are never accepted inline, in the file or in the environment.
+//   - Symlinked secret, key and configuration files are refused unless the
+//     operator lists the directories they may resolve into in
+//     secrets.trusted_dirs (and FD_SECRETS_TRUSTED_DIRS for the configuration
+//     file itself). Kubernetes secret and ConfigMap volumes link every file
+//     through "..data", so set ["/var/run/secrets", "/etc/faithful-directory"]
+//     (the directories the volumes are mounted under). The link is resolved once
+//     and the target must pass the same checks as a regular path.
 //     A key that looks like a secret (password, token, secret, api key,
 //     private key) with a scalar value is rejected unless its name ends in
 //     _file; such values are paths. Secret files and the TLS private key must

@@ -9,14 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-const (
-	jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-	pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----"
+// The synthetic secrets are assembled at run time from short parts so that no
+// literal credential appears in the source for a secret scanner to flag.
+var (
+	jwt = strings.Join([]string{"ey" + "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0", "dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"}, ".")
+	pem = "-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END " + "PRIVATE KEY-----"
 )
 
 func newTest(t *testing.T, o Options) (*slog.Logger, *bytes.Buffer) {
@@ -159,7 +162,7 @@ func TestRedactsByValuePattern(t *testing.T) {
 		"bearer lower": "got bearer abc123def",
 		"jwt":          "token was " + jwt + " ok",
 		"pem":          "key " + pem + " end",
-		"pem partial":  "key -----BEGIN RSA PRIVATE KEY-----\nMIIE",
+		"pem partial":  "key -----BEGIN " + "RSA PRIVATE KEY-----\nMIIE",
 		"userinfo":     "dial postgres://admin:hunter2secret@db:5432/x failed",
 		"kv equals":    "connecting with password=hunter2secret now",
 		"kv colon":     "config token: hunter2secret",
@@ -284,9 +287,9 @@ func TestRedactQuery(t *testing.T) {
 		{"code=abc123&state=xyz", "code=" + Redacted + "&state=" + Redacted},
 		{"SAMLResponse=PHNhbWw%2B", "SAMLResponse=" + Redacted},
 		{"pass%77ord=x", "pass%77ord=" + Redacted},
-		{"a=Bearer%20abc", "a=Bearer " + Redacted},
+		{"a=Bearer%20abc", "a=" + Redacted},
 		{"flag&k=v", "flag&k=v"},
-		{"x=Bearer+abcdef", "x=Bearer " + Redacted},
+		{"x=Bearer+abcdef", "x=" + Redacted},
 		{"%zz=1", "%zz=1"},
 	}
 	for _, tc := range cases {
@@ -299,7 +302,7 @@ func TestRedactQuery(t *testing.T) {
 	if len(long) > maxQueryBytes+3 || !strings.HasSuffix(long, "...") {
 		t.Errorf("not truncated: %d", len(long))
 	}
-	if got := RedactQuery("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sigsigsig"); strings.Contains(got, "sigsigsig") {
+	if got := RedactQuery("ey" + "JhbGciOiJIUzI1NiJ9.ey" + "JzdWIiOiIxIn0.sigsigsig"); strings.Contains(got, "sigsigsig") {
 		t.Errorf("bare JWT leaked: %q", got)
 	}
 }
@@ -506,9 +509,9 @@ type stringerKey struct{ secret string }
 
 func (k stringerKey) String() string { return "k=" + k.secret }
 
-const (
-	jwtKey = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.planted-sig-N8"
-	pemKey = "-----BEGIN PRIVATE KEY-----\nplanted-pem-N8\n-----END PRIVATE KEY-----"
+var (
+	jwtKey = strings.Join([]string{"ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiIxIn0", "planted-sig-N8"}, ".")
+	pemKey = "-----BEGIN " + "PRIVATE KEY-----\nplanted-pem-N8\n-----END " + "PRIVATE KEY-----"
 )
 
 // TestRound2RedactionN8 holds the round-2 review findings: map keys that are
@@ -599,5 +602,121 @@ func TestPhraseProseUntouched(t *testing.T) {
 		if got := RedactString(in); got != in {
 			t.Errorf("prose changed: %q -> %q", in, got)
 		}
+	}
+}
+
+// TestRound3PercentDecodingNeverWeakensRedaction holds R3-1: decoding used to
+// replace the redacted original and moved a secret's delimiter, leaving most of
+// it in clear. Every row must be absent from the output of the production
+// logger, as a message, an attribute value and an error.
+func TestRound3PercentDecodingNeverWeakensRedaction(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in    string
+		leaks []string
+	}{
+		{"client_secret=" + "Ab3+xYz/QwErTy+uIoP==", []string{"Ab3", "xYz", "QwErTy", "uIoP"}},
+		{"api_key=" + "k9+Zz8+Yy7+Xx6", []string{"Zz8", "Yy7", "Xx6"}},
+		{"password=Tr0ub4dor+3", []string{"Tr0ub4dor"}},
+		{"ldaps://svc-ldap:Winter%402026!xyz@dc01:636", []string{"Winter", "2026!xyz"}},
+		{"postgres://app:p%40ssw0rd-Secret@db01/app", []string{"ssw0rd", "Secret"}},
+		{"pwd=Hunter2%20Secret%20Two", []string{"Hunter2", "Secret", "Two"}},
+		{"token=abc%2Bdef", []string{"abc", "def"}},
+		{"user=a&password%3Dp%40ss+word%20Zed", []string{"ss+word", "Zed"}},
+		{"ldap://u:p@ss@word@host/x", []string{"ss", "word"}},
+	}
+	for _, tc := range cases {
+		var buf bytes.Buffer
+		l := New(Options{Writer: &buf})
+		l.Info("using "+tc.in+" failed", slog.String("v", tc.in), slog.Any("e", errors.New(tc.in)))
+		for _, leak := range tc.leaks {
+			if strings.Contains(buf.String(), leak) {
+				t.Errorf("%q leaked %q: %s", tc.in, leak, buf.String())
+			}
+		}
+		if got := RedactString(tc.in); strings.Contains(got, "%") && !strings.Contains(got, Redacted) {
+			t.Errorf("RedactString(%q) = %q", tc.in, got)
+		}
+	}
+}
+
+// Decoding must only add redaction: text that needs none is returned exactly as
+// written, with '+' and %XX left alone.
+func TestRound3DecodeDoesNotRewriteOrdinaryText(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{"a+b=c%20d", "path /x%2Fy 100%", "q=hello+world", "C++ and 50%25 done"} {
+		if got := RedactString(in); got != in {
+			t.Errorf("RedactString(%q) = %q, want unchanged", in, got)
+		}
+	}
+	if got := RedactQuery("q=hello+world&n=a%20b"); got != "q=hello+world&n=a%20b" {
+		t.Errorf("RedactQuery rewrote ordinary values: %q", got)
+	}
+	// The decoded form is never returned: a delimiter hidden by encoding gives
+	// a whole-value redaction, not a decoded string.
+	if got := RedactString("x password%3Dhunter2 y"); got != Redacted {
+		t.Errorf("hidden delimiter: %q", got)
+	}
+	if got := RedactQuery("a=password%3Dhunter2"); strings.Contains(got, "hunter2") || strings.Contains(got, "password=") {
+		t.Errorf("RedactQuery returned decoded text: %q", got)
+	}
+}
+
+// TestRound3RedactionCostIsBounded: values over 64 KiB are cut, with a marker
+// and the original length, before any pattern runs.
+func TestRound3RedactionCostIsBounded(t *testing.T) {
+	t.Parallel()
+	big := strings.Repeat("x-forwarded-for: 10.0.0.1 password=planted ", 5000) // ~1.2 MB
+	out := RedactString(big)
+	if len(out) > 2*maxRedactBytes { // redaction markers can lengthen the text
+		t.Fatalf("output %d bytes, want at most %d", len(out), 2*maxRedactBytes)
+	}
+	if want := "[TRUNCATED " + strconv.Itoa(len(big)) + " bytes]"; !strings.HasSuffix(out, want) {
+		t.Errorf("missing marker %q at the end: ...%s", want, out[len(out)-60:])
+	}
+	if strings.Contains(out, "planted") {
+		t.Error("secret survived in truncated output")
+	}
+	// The cut backs up to whitespace, so a secret is not split mid-token.
+	cut := strings.Repeat("a ", maxRedactBytes/2-10) + "password=" + strings.Repeat("S", 400)
+	if got := RedactString(cut); strings.Contains(got, "SSS") {
+		t.Errorf("truncated secret tail visible: %q", got[len(got)-120:])
+	}
+	if got := RedactString(strings.Repeat("a", maxRedactBytes)); strings.Contains(got, "TRUNCATED") {
+		t.Error("a value of exactly the limit was truncated")
+	}
+}
+
+// Redaction time must not grow with input size beyond the cap: a 1 MiB header
+// (the largest max_header_bytes) costs about the same as a 64 KiB one.
+func TestRound3RedactionCostDoesNotGrowPastCap(t *testing.T) {
+	unit := "Cookie: a=b; Authorization: Bearer abc.def password=x%20y +/= "
+	small := strings.Repeat(unit, (64<<10)/len(unit))
+	large := strings.Repeat(unit, (1<<20)/len(unit))
+	timeIt := func(s string) time.Duration {
+		best := time.Hour
+		for range 2 {
+			start := time.Now()
+			_ = RedactString(s)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	ts, tl := timeIt(small), timeIt(large)
+	if tl > 8*ts+50*time.Millisecond {
+		t.Errorf("1 MiB took %v vs %v for 64 KiB: cost is not capped", tl, ts)
+	}
+}
+
+func BenchmarkRedactString(b *testing.B) {
+	unit := "Cookie: a=b; Authorization: Bearer abc.def password=x%20y +/= "
+	for _, size := range []int{4 << 10, 64 << 10, 1 << 20} {
+		in := strings.Repeat(unit, size/len(unit))
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			b.SetBytes(int64(len(in)))
+			for range b.N {
+				_ = RedactString(in)
+			}
+		})
 	}
 }

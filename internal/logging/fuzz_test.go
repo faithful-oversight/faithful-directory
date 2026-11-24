@@ -20,7 +20,7 @@ var sensitiveKeys = []string{
 
 // plant wraps secret in one of several recognizable forms.
 func plant(form uint8, secret string) (value string, keyed bool) {
-	switch form % 15 {
+	switch form % 16 {
 	case 0:
 		return secret, true // plain value, protected by a sensitive key
 	case 1:
@@ -49,9 +49,25 @@ func plant(form uint8, secret string) (value string, keyed bool) {
 		return "pw " + secret, false
 	case 13:
 		return "password for svc-ldap: " + secret, false
-	default:
+	case 14:
 		return "user=a&password%3D" + secret, false
+	default:
+		return "ldaps://svc-ldap:" + secret + "@dc01:636", false
 	}
+}
+
+// tailSeparators join the two halves of a secret that contains characters
+// which decoding or delimiters could split on.
+var tailSeparators = []string{"", "%40", "%20", "+", "@", "%2B", "%3D", "/", "%2540", "!", "%"}
+
+// splitSafe lists the plant forms whose value is one whole token, so the
+// whole of it (both halves) must be redacted.
+func splitSafe(form uint8) bool {
+	switch form % 16 {
+	case 0, 4, 10, 14, 15:
+		return true
+	}
+	return false
 }
 
 // FuzzRedactionNeverLeaks plants a unique secret into randomly shaped
@@ -62,7 +78,12 @@ func FuzzRedactionNeverLeaks(f *testing.F) {
 	f.Add([]byte{255, 0}, uint8(4), uint8(5), uint8(200), "")
 	f.Fuzz(func(t *testing.T, seed []byte, form, shape, keyIdx uint8, randomKey string) {
 		secret := "pl4nted" + hex.EncodeToString(seed) + "x"
-		val, keyed := plant(form, secret)
+		tail := "t4il" + hex.EncodeToString(seed) + "y"
+		planted := secret
+		if splitSafe(form) {
+			planted = secret + tailSeparators[int(keyIdx)%len(tailSeparators)] + tail
+		}
+		val, keyed := plant(form, planted)
 		key := randomKey
 		if keyed || shape%2 == 0 {
 			key = sensitiveKeys[int(keyIdx)%len(sensitiveKeys)]
@@ -116,8 +137,8 @@ func FuzzRedactionNeverLeaks(f *testing.F) {
 		default:
 			l.WithGroup("w").Info("msg", slog.Any("a", map[string]any{"deep": map[string]any{key: val}}))
 		}
-		if strings.Contains(buf.String(), secret) {
-			t.Fatalf("secret leaked (form=%d shape=%d key=%q): %s", form%15, shape%9, key, buf.String())
+		if out := buf.String(); strings.Contains(out, secret) || (splitSafe(form) && strings.Contains(out, tail)) {
+			t.Fatalf("secret leaked (form=%d shape=%d key=%q): %s", form%16, shape%9, key, out)
 		}
 	})
 }

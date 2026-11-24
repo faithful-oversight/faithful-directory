@@ -132,3 +132,187 @@ func TestRound2WorldWritableParentRejected(t *testing.T) {
 		t.Errorf("config in a world-writable directory rejected: %v", err)
 	}
 }
+
+// k8sVolume builds the layout of a Kubernetes secret volume:
+// vol/key -> ..data/key, vol/..data -> ..2026_11_24, and the target file in the
+// timestamped directory.
+func k8sVolume(t *testing.T, mode os.FileMode) (root, vol, link string) {
+	t.Helper()
+	root = t.TempDir()
+	vol = filepath.Join(root, "vol")
+	ts := filepath.Join(vol, "..2026_11_24")
+	if err := os.MkdirAll(ts, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ts, "key", "volume-secret\n", mode)
+	if err := os.Symlink("..2026_11_24", filepath.Join(vol, "..data")); err != nil {
+		t.Fatal(err)
+	}
+	link = filepath.Join(vol, "key")
+	if err := os.Symlink(filepath.Join("..data", "key"), link); err != nil {
+		t.Fatal(err)
+	}
+	return root, vol, link
+}
+
+func TestRound3SymlinkedSecretTrustedDirs(t *testing.T) {
+	root, vol, link := k8sVolume(t, 0o600)
+
+	// Default (no trusted directories): refused, as before.
+	for name, f := range map[string]func() error{
+		"read":  func() error { _, err := ReadSecretFile(link); return err },
+		"check": func() error { return CheckSecretFilePerms(link) },
+	} {
+		if err := f(); err == nil || !strings.Contains(err.Error(), "symbolic link") || !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: untrusted symlink accepted or wrong error: %v", name, err)
+		}
+	}
+	// Trusted: the volume directory, or a parent of it.
+	for _, trusted := range [][]string{{vol}, {root}, {"/nonexistent-dir", vol}} {
+		b, err := ReadSecretFileTrusted(link, trusted)
+		if err != nil || string(b) != "volume-secret" {
+			t.Errorf("trusted %v: %q, %v", trusted, b, err)
+		}
+		if err := CheckSecretFilePermsTrusted(link, trusted); err != nil {
+			t.Errorf("trusted %v: check: %v", trusted, err)
+		}
+	}
+	// A trusted directory that is itself reached through a link still matches.
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(vol, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSecretFileTrusted(link, []string{alias}); err != nil {
+		t.Errorf("symlinked trusted dir: %v", err)
+	}
+	// Refused: the target is outside every trusted directory.
+	other := t.TempDir()
+	for _, trusted := range [][]string{{other}, {"/nonexistent-dir"}, {filepath.Join(vol, "sub")}} {
+		if _, err := ReadSecretFileTrusted(link, trusted); err == nil || !strings.Contains(err.Error(), "outside secrets.trusted_dirs") {
+			t.Errorf("trusted %v: %v", trusted, err)
+		}
+	}
+	// A sibling directory sharing the prefix of a trusted one is not inside it.
+	sibling := vol + "-evil"
+	if err := os.MkdirAll(sibling, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, sibling, "key", "x", 0o600)
+	evil := filepath.Join(vol, "evil")
+	if err := os.Symlink(filepath.Join(sibling, "key"), evil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSecretFileTrusted(evil, []string{vol}); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Errorf("prefix-sibling target accepted: %v", err)
+	}
+	// An escape through ".." inside the volume resolves outside and is refused.
+	esc := filepath.Join(vol, "esc")
+	if err := os.Symlink(filepath.Join("..", "..", filepath.Base(other), "k"), esc); err == nil {
+		if _, err := ReadSecretFileTrusted(esc, []string{vol}); err == nil {
+			t.Error("escaping link accepted")
+		}
+	}
+	// Dangling link.
+	dangling := filepath.Join(vol, "dangling")
+	if err := os.Symlink("nowhere", dangling); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSecretFileTrusted(dangling, []string{vol}); err == nil {
+		t.Error("dangling link accepted")
+	}
+}
+
+// Trusting a directory relaxes only where a link may point. The target still
+// has to pass every handle check.
+func TestRound3TrustedSymlinkTargetStillChecked(t *testing.T) {
+	_, vol, link := k8sVolume(t, 0o644)
+	if _, err := ReadSecretFileTrusted(link, []string{vol}); err == nil || !strings.Contains(err.Error(), "mode 0644") {
+		t.Errorf("group-readable target accepted: %v", err)
+	}
+	_, vol, link = k8sVolume(t, 0o600)
+	target := filepath.Join(vol, "..2026_11_24", "key")
+	if err := os.Link(target, filepath.Join(vol, "second-name")); err != nil {
+		t.Skipf("hard links unsupported: %v", err)
+	}
+	if _, err := ReadSecretFileTrusted(link, []string{vol}); err == nil || !strings.Contains(err.Error(), "hard links") {
+		t.Errorf("hard-linked target accepted: %v", err)
+	}
+	// A FIFO behind a trusted link must not block.
+	_, vol, _ = k8sVolume(t, 0o600)
+	fifo := filepath.Join(vol, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo unsupported: %v", err)
+	}
+	fl := filepath.Join(vol, "fifolink")
+	if err := os.Symlink("fifo", fl); err != nil {
+		t.Fatal(err)
+	}
+	withDeadline(t, func() {
+		if _, err := ReadSecretFileTrusted(fl, []string{vol}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("FIFO behind a link: %v", err)
+		}
+	})
+	// A world-writable directory holding the target file is refused.
+	_, vol, link = k8sVolume(t, 0o600)
+	if err := os.Chmod(filepath.Join(vol, "..2026_11_24"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSecretFileTrusted(link, []string{vol}); err == nil || !strings.Contains(err.Error(), "world-writable") {
+		t.Errorf("world-writable target directory accepted: %v", err)
+	}
+}
+
+func TestRound3TrustedDirsConfig(t *testing.T) {
+	root, vol, link := k8sVolume(t, 0o600)
+	_ = root
+	cfgJSON := func(trusted string) string {
+		return `{"server":{"dev_mode":true},"secrets":{"session_key_file":` + quote(link) + trusted + `}}`
+	}
+	if _, err := decode(t, cfgJSON("")); err == nil || !errors.Is(err, ErrInvalid) {
+		t.Errorf("symlinked secret without trusted_dirs: %v", err)
+	}
+	cfg, err := decode(t, cfgJSON(`,"trusted_dirs":[`+quote(vol)+`]`))
+	if err != nil {
+		t.Fatalf("symlinked secret under trusted_dirs: %v", err)
+	}
+	if len(cfg.Secrets.TrustedDirs) != 1 {
+		t.Errorf("TrustedDirs = %v", cfg.Secrets.TrustedDirs)
+	}
+	for _, bad := range []string{`""`, `"relative/dir"`, `"/"`} {
+		if _, err := decode(t, cfgJSON(`,"trusted_dirs":[`+bad+`]`)); err == nil || !strings.Contains(err.Error(), "trusted_dirs[0]") {
+			t.Errorf("trusted_dirs %s: %v", bad, err)
+		}
+	}
+	// The environment can set the list too.
+	cfg, err = Decode(strings.NewReader(`{"server":{"dev_mode":true},"secrets":{"session_key_file":`+quote(link)+`}}`),
+		[]string{"FD_SECRETS_TRUSTED_DIRS=" + vol + string(os.PathListSeparator) + "/etc/faithful-directory"})
+	if err != nil || len(cfg.Secrets.TrustedDirs) != 2 {
+		t.Errorf("env trusted dirs: %v %v", cfg, err)
+	}
+}
+
+// A symlinked configuration file (a ConfigMap volume) loads only when the
+// operator lists its directory in FD_SECRETS_TRUSTED_DIRS; the file cannot
+// authorize its own location.
+func TestRound3SymlinkedConfigFile(t *testing.T) {
+	_, vol, _ := k8sVolume(t, 0o600)
+	writeFile(t, filepath.Join(vol, "..2026_11_24"), "config.json",
+		`{"server":{"dev_mode":true},"secrets":{"trusted_dirs":[`+quote(vol)+`]}}`, 0o600)
+	link := filepath.Join(vol, "config.json")
+	if err := os.Symlink(filepath.Join("..data", "config.json"), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(link, nil); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("symlinked config without operator trust: %v", err)
+	}
+	if _, err := Load(link, []string{"FD_SECRETS_TRUSTED_DIRS=" + t.TempDir()}); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "outside") {
+		t.Errorf("symlinked config outside trusted dirs: %v", err)
+	}
+	cfg, err := Load(link, []string{"FD_SECRETS_TRUSTED_DIRS=" + vol})
+	if err != nil {
+		t.Fatalf("symlinked config under trusted dir: %v", err)
+	}
+	if cfg.Meta.Source != link {
+		t.Errorf("Source = %q", cfg.Meta.Source)
+	}
+}

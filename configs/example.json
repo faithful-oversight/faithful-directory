@@ -28,5 +28,8 @@
   },
   "logging": {
     "level": "info"
+  },
+  "secrets": {
+    "trusted_dirs": ["/var/run/secrets", "/etc/faithful-directory"]
   }
 }

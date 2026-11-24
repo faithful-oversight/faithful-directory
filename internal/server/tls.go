@@ -54,6 +54,9 @@ type ReloaderOptions struct {
 	Clock  func() time.Time
 	Logger *slog.Logger
 	Audit  AuditSink
+	// TrustedDirs (config secrets.trusted_dirs) are the directories a
+	// symlinked key may resolve into; empty refuses a symlinked key.
+	TrustedDirs []string
 }
 
 type fileStamp struct {
@@ -76,6 +79,7 @@ type CertReloader struct {
 	clock             func() time.Time
 	log               *slog.Logger
 	audit             AuditSink
+	trustedDirs       []string
 
 	mu        sync.Mutex
 	cert      *tls.Certificate
@@ -98,7 +102,7 @@ func NewCertReloader(certFile, keyFile string, interval time.Duration, o Reloade
 	}
 	r := &CertReloader{
 		certFile: certFile, keyFile: keyFile, interval: interval,
-		clock: o.Clock, log: o.Logger, audit: o.Audit,
+		clock: o.Clock, log: o.Logger, audit: o.Audit, trustedDirs: o.TrustedDirs,
 	}
 	if _, err := r.load(); err != nil {
 		return nil, err
@@ -118,10 +122,10 @@ func (r *CertReloader) load() (AuditEvent, error) {
 	if err != nil {
 		return AuditEvent{}, fmt.Errorf("stat key: %w", err)
 	}
-	// The key is read through the checked handle (no symlink, mode and owner
+	// The key is read through the checked handle (no unexpected symlink, mode and owner
 	// verified on the descriptor that is read), then parsed from memory, so a
 	// file swap cannot slip an unchecked key past the permission check.
-	keyPEM, err := config.ReadSecretFile(r.keyFile)
+	keyPEM, err := config.ReadSecretFileTrusted(r.keyFile, r.trustedDirs)
 	if err != nil {
 		return AuditEvent{}, fmt.Errorf("tls key file: %w", err)
 	}

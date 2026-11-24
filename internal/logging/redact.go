@@ -126,7 +126,7 @@ var (
 	jwtRe    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	bearerRe = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*`)
 	basicRe  = regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/]{8,}={0,2})`)
-	userRe   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^/\s@]+@`)
+	userRe   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)\S+@`)
 	// kvRe finds name=value, name: value and "name":"value" where the name
 	// contains a secret word. No leading \b: dbpassword=x and PGPASSWORD=x
 	// must match. The value may be quoted (JSON or shell) or bare.
@@ -153,13 +153,40 @@ func isBasicCredential(tok string) bool {
 	return strings.ContainsAny(tok, "0123456789+/=ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 }
 
+// maxRedactBytes bounds the work RedactString does on one value. Longer
+// values are cut (see truncateForRedaction) before any pattern runs, so the
+// cost of logging a value is constant however large the input is.
+const maxRedactBytes = 64 << 10
+
+// truncateForRedaction cuts s to maxRedactBytes and appends a marker with the
+// original length. The cut backs up to the last whitespace (within 256 bytes)
+// so a secret is not split into a prefix that no pattern recognizes.
+func truncateForRedaction(s string) string {
+	if len(s) <= maxRedactBytes {
+		return s
+	}
+	cut := maxRedactBytes
+	if i := strings.LastIndexAny(s[cut-256:cut], " \t\r\n"); i >= 0 {
+		cut = cut - 256 + i
+	}
+	return s[:cut] + " ...[TRUNCATED " + strconv.Itoa(len(s)) + " bytes]"
+}
+
 // RedactString removes secrets recognizable by value pattern from s. A
-// string that is itself a JSON document is parsed and redacted by key, and a
-// percent-encoded string is also checked in its decoded form.
+// string that is itself a JSON document is parsed and redacted by key. Values
+// longer than 64 KiB are truncated first.
+//
+// Percent-encoding can hide the delimiter a pattern looks for
+// ("password%3Dhunter2"), so the already-redacted text is also decoded and
+// scanned. The decoded text is only ever used to detect: if it reveals a
+// secret the first pass missed, the whole value is replaced by Redacted. The
+// decoded form is never returned, so decoding can only add redaction, and a
+// '+' is a literal plus here (only a URL query treats it as a space).
 func RedactString(s string) string {
 	if s == "" {
 		return s
 	}
+	s = truncateForRedaction(s)
 	if t := strings.TrimSpace(s); t != "" && (t[0] == '{' || t[0] == '[') && json.Valid([]byte(t)) {
 		var doc any
 		if err := json.Unmarshal([]byte(t), &doc); err == nil {
@@ -169,20 +196,26 @@ func RedactString(s string) string {
 		}
 	}
 	out := redactPatterns(s)
-	// "password%3Dhunter2" hides the delimiter the patterns look for; peel up
-	// to three layers of percent-encoding (password%253D...) and check each.
-	dec := s
-	for range 3 {
-		next := lenientUnescape(dec)
-		if next == dec {
-			break
-		}
-		if red := redactPatterns(next); red != next {
-			return red
-		}
-		dec = next
+	if revealsSecret(out, percentUnescape) {
+		return Redacted
 	}
 	return out
+}
+
+// revealsSecret reports whether decoding s (up to three layers, to catch
+// password%253D...) exposes text that the value patterns would redact.
+func revealsSecret(s string, decode func(string) string) bool {
+	for range 3 {
+		next := decode(s)
+		if next == s {
+			return false
+		}
+		if redactPatterns(next) != next {
+			return true
+		}
+		s = next
+	}
+	return false
 }
 
 // redactPatterns applies every value-pattern rule to s as written.
@@ -236,23 +269,30 @@ func RedactQuery(raw string) string {
 }
 
 // redactEscaped applies value-pattern redaction to a percent-encoded query
-// component, matching against its decoded form so "Bearer%20abc" is caught.
+// component. The value is redacted as written; if its decoded form ('+' as a
+// space, as in a query) reveals a secret that the written form did not, the
+// whole value is replaced. The decoded text is never returned.
 func redactEscaped(raw string) string {
-	dec := lenientUnescape(raw)
-	if red := RedactString(dec); red != dec {
-		return red
+	out := RedactString(raw)
+	if out == Redacted || revealsSecret(out, lenientUnescape) {
+		return Redacted
 	}
-	return raw
+	return out
 }
 
-// lenientUnescape decodes %XX and '+' like url.QueryUnescape but leaves
+// percentUnescape decodes %XX only; '+' stays a plus.
+func percentUnescape(s string) string { return unescape(s, false) }
+
+// lenientUnescape decodes %XX and '+' (as a space) like url.QueryUnescape but leaves
 // malformed escapes as they are instead of failing, so one bad escape cannot
 // hide a credential elsewhere in the value from redaction.
-func lenientUnescape(s string) string {
+func lenientUnescape(s string) string { return unescape(s, true) }
+
+func unescape(s string, plusIsSpace bool) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
-		case c == '+':
+		case c == '+' && plusIsSpace:
 			b.WriteByte(' ')
 		case c == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]):
 			v, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)

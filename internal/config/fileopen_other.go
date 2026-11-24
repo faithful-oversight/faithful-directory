@@ -24,7 +24,7 @@ func preOpenCheck(path string) error {
 		return err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return unsafef("%s is a symbolic link", path)
+		return errSymlink
 	}
 	return nil
 }

@@ -21,7 +21,7 @@ const maxConfigBytes = 1 << 20
 // environ (normally os.Environ()), and validates the result. The file must
 // not be writable by group or others (Unix).
 func Load(path string, environ []string) (*Config, error) {
-	f, err := openChecked(path, false)
+	f, err := openChecked(path, false, trustedDirsFromEnv(environ))
 	if err != nil {
 		if errors.Is(err, ErrInvalid) {
 			return nil, fmt.Errorf("%w: %w", ErrInvalid, err)

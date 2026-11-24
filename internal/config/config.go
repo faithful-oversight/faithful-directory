@@ -142,6 +142,16 @@ type LoggingConfig struct {
 type SecretsConfig struct {
 	SessionKeyFile       string `json:"session_key_file"`
 	DatabasePasswordFile string `json:"database_password_file"`
+	// TrustedDirs lists absolute directories into which a symlinked secret or
+	// TLS key may resolve. Empty (the default) refuses every symlink. Kubernetes
+	// secret volumes link each file through "..data", so a deployment sets
+	// ["/var/run/secrets", "/etc/faithful-directory"] (the directories the
+	// volumes are mounted under). The resolved target must still be a regular
+	// file with owner and mode checks passing; only root or the service user
+	// should be able to write in these directories. The same list, from
+	// FD_SECRETS_TRUSTED_DIRS, also lets a symlinked configuration file load;
+	// the configuration file cannot authorize its own location.
+	TrustedDirs []string `json:"trusted_dirs"`
 }
 
 // Defaults returns the secure default configuration.

@@ -240,7 +240,7 @@ func TestReviewCertReloaderRefusesSymlinkedKey(t *testing.T) {
 	skipWindows(t)
 	dir := t.TempDir()
 	cert, key, _ := writeCertPair(t, dir, 1, time.Now().Add(time.Hour))
-	realKey := filepath.Join(dir, "real.key")
+	realKey := filepath.Join(dir, "target.key")
 	if err := os.Rename(key, realKey); err != nil {
 		t.Fatal(err)
 	}
@@ -270,5 +270,33 @@ func TestReviewCertReloaderRefusesSymlinkedKey(t *testing.T) {
 	clk.Advance(time.Minute)
 	if got := serialOf(t, rl); got != "1" {
 		t.Errorf("symlinked key replaced the certificate: serial %s", got)
+	}
+}
+
+// A certbot-style layout (key.pem is a link into a "live" directory) loads only
+// when that directory is in secrets.trusted_dirs.
+func TestCertReloaderSymlinkedKeyNeedsTrustedDir(t *testing.T) {
+	skipWindows(t)
+	dir := t.TempDir()
+	cert, key, _ := writeCertPair(t, dir, 1, time.Now().Add(90*24*time.Hour))
+	archive := filepath.Join(dir, "archive")
+	if err := os.Mkdir(archive, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(archive, "privkey1.pem")
+	if err := os.Rename(key, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewCertReloader(cert, key, time.Second, ReloaderOptions{}); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("symlinked key accepted without trusted dirs: %v", err)
+	}
+	if _, err := NewCertReloader(cert, key, time.Second, ReloaderOptions{TrustedDirs: []string{t.TempDir()}}); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Errorf("symlinked key accepted outside trusted dirs: %v", err)
+	}
+	if _, err := NewCertReloader(cert, key, time.Second, ReloaderOptions{TrustedDirs: []string{archive}}); err != nil {
+		t.Errorf("symlinked key refused inside a trusted dir: %v", err)
 	}
 }

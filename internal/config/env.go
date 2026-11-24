@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -94,6 +95,10 @@ var envVars = []envVar{
 		}
 		return nil
 	}},
+	{"FD_SECRETS_TRUSTED_DIRS", func(c *Config, v string) error {
+		c.Secrets.TrustedDirs = splitPathList(v)
+		return nil
+	}},
 	boolVar("FD_SERVER_DEV_MODE", func(c *Config) *bool { return &c.Server.DevMode }),
 	durVar("FD_SERVER_READ_HEADER_TIMEOUT", func(c *Config) *Duration { return &c.Server.ReadHeaderTimeout }),
 	durVar("FD_SERVER_READ_TIMEOUT", func(c *Config) *Duration { return &c.Server.ReadTimeout }),
@@ -144,7 +149,7 @@ func applyEnv(c *Config, environ []string) (problems, warnings []string) {
 		if envIgnored[name] {
 			continue
 		}
-		if secretLike(name) && !strings.HasSuffix(name, "_FILE") {
+		if secretLike(name) && !strings.HasSuffix(name, "_FILE") && name != "FD_SECRETS_TRUSTED_DIRS" {
 			problems = append(problems, fmt.Sprintf(
 				"environment variable %s: inline secrets are not accepted; use a *_FILE variable that names a file", name))
 			continue
@@ -159,4 +164,28 @@ func applyEnv(c *Config, environ []string) (problems, warnings []string) {
 		}
 	}
 	return problems, warnings
+}
+
+// splitPathList splits an OS path list (":" on Unix, ";" on Windows),
+// dropping empty entries.
+func splitPathList(v string) []string {
+	var out []string
+	for d := range strings.SplitSeq(v, string(os.PathListSeparator)) {
+		if d = strings.TrimSpace(d); d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// trustedDirsFromEnv reads FD_SECRETS_TRUSTED_DIRS before the configuration
+// file is opened, because a symlinked file cannot name its own directory.
+func trustedDirsFromEnv(environ []string) []string {
+	var dirs []string
+	for _, kv := range environ {
+		if v, ok := strings.CutPrefix(kv, "FD_SECRETS_TRUSTED_DIRS="); ok {
+			dirs = splitPathList(v)
+		}
+	}
+	return dirs
 }

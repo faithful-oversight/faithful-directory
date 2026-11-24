@@ -102,7 +102,7 @@ func New(o Options) (*Server, error) {
 	}
 	if cfg.TLSEnabled() {
 		rl, err := NewCertReloader(cfg.TLS.CertFile, cfg.TLS.KeyFile, cfg.TLS.ReloadInterval.D(),
-			ReloaderOptions{Clock: s.clock, Logger: s.log, Audit: s.audit})
+			ReloaderOptions{Clock: s.clock, Logger: s.log, Audit: s.audit, TrustedDirs: cfg.Secrets.TrustedDirs})
 		if err != nil {
 			return nil, fmt.Errorf("server: tls: %w", err)
 		}
