@@ -19,6 +19,12 @@ succeed unless the workflow legitimately skips it for this event:
 * ``ADVISORY`` jobs report but never block: they may fail or be skipped, and
   the aggregate prints a warning.
 
+If ``CI_ENABLED`` (the ``FD_CI_ENABLED`` repository variable) is set and is not
+``true``, the aggregate fails at once with "CI disabled". The workflow starts the
+aggregate in that state only when ``FD_CI_REQUIRED_CHECK`` is ``true``, which the
+owner sets when branch protection requires this check; a skipped aggregate would
+pass a required check, a failing one cannot.
+
 Unknown values never excuse a skip. An empty or unrecognized ``EVENT``, or a
 ``REPO_PRIVATE`` other than ``true``, means the job was expected to run.
 """
@@ -110,6 +116,12 @@ def main() -> int:
         return 1
     if not isinstance(needs, dict):
         print("::error::NEEDS must be a JSON object")  # noqa: T201
+        return 1
+    if os.environ.get("CI_ENABLED", "true") != "true":
+        print(  # noqa: T201
+            "::error title=CI disabled::CI disabled: the repository variable FD_CI_ENABLED is not 'true', "
+            "so no check ran. This required check fails until CI is enabled."
+        )
         return 1
     event = os.environ.get("EVENT", "")
     private = os.environ.get("REPO_PRIVATE", "")

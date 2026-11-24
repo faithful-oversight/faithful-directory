@@ -33,7 +33,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      checks: read # confirm CI passed on the release commit
+      actions: read # read the CI workflow runs for the release commit
     outputs:
       version: ${{ steps.check.outputs.version }}
       # Whether this release is public, read from the repository itself.
@@ -65,34 +65,16 @@ jobs:
           set -euo pipefail
           scripts/check.sh release-preflight
           echo "version=${FD_VERSION#v}" >> "$GITHUB_OUTPUT"
-      - name: Require a passing CI run on this commit, waiting for one in progress
+      - name: Require the latest CI run on this commit to be green, waiting for one in progress
+        # The latest completed ci.yml run for exactly this commit on main must have
+        # succeeded, and no newer run may be failing or unfinished. An older success
+        # never counts. Pull request and merge queue runs are ignored. See
+        # scripts/check_ci_runs.py and its tests.
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
-        run: |
-          # 15368 is the GitHub Actions app, so a check from another app cannot satisfy this.
-          query="check_name=All%20checks%20passed&filter=latest&app_id=15368"
-          # CI on a fresh merge can still be running; wait up to 20 minutes for it.
-          deadline=$(( $(date +%s) + 1200 ))
-          while :; do
-            # shellcheck disable=SC2016 # $c is a jq variable, not a shell one
-            state="$(gh api "repos/${REPO}/commits/${SHA}/check-runs?${query}" --jq '
-              [.check_runs[] | .conclusion // "pending"] as $c
-              | if ($c | index("success")) then "success"
-                elif ($c | length) == 0 or ($c | index("pending")) then "pending"
-                else "failed" end')"
-            case "$state" in
-              success) echo "CI passed on ${SHA}"; exit 0 ;;
-              failed) echo "::error::CI failed on ${SHA}; fix main, then run the release again"; exit 1 ;;
-            esac
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::CI has not finished on ${SHA} after 20 minutes; check CI, then run the release again"
-              exit 1
-            fi
-            echo "CI is still running on ${SHA}; checking again in 30 seconds"
-            sleep 30
-          done
+        run: python3 -I -B scripts/check_ci_runs.py --repo "$REPO" --sha "$SHA" --wait 1200
 
   checks:
     name: Full check suite

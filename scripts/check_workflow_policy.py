@@ -16,6 +16,11 @@ the project's own policy, so a new workflow cannot quietly break it:
 * ``actions/checkout`` sets ``persist-credentials: false``.
 * No ``pull_request_target`` trigger and no ``secrets: inherit``.
 * No ``${{ }}`` expression inside a ``run:`` script: pass values through ``env:``.
+* No job can start while the variable is off. The check evaluates each ``if``
+  expression with the gate false, so ``gate || other`` is refused. The one exception
+  is the aggregate job, which may also start when ``vars.FD_CI_REQUIRED_CHECK`` is
+  ``'true'``: it then fails with "CI disabled" instead of letting a required check
+  pass by being skipped.
 * In ci.yml, the aggregate job is named "All checks passed", always runs, is
   gated, and waits for exactly the jobs that scripts/check_needs.py expects.
 
@@ -98,13 +103,166 @@ def check_step(where: str, step: dict[str, Any]) -> list[str]:
     return problems
 
 
+REQUIRED_CHECK_SWITCH = "vars.FD_CI_REQUIRED_CHECK == 'true'"
+"""The one other condition that may start the aggregate job while CI is disabled."""
+
+_OPERATORS = ("&&", "||")
+
+
+def _tokens(condition: str) -> list[str] | None:
+    """Split a workflow expression into atoms, '&&', '||', '!', '(' and ')'. None if malformed."""
+    out: list[str] = []
+    i, n = 0, len(condition)
+    atom = ""
+
+    def flush() -> None:
+        nonlocal atom
+        if atom.strip():
+            out.append(atom.strip())
+        atom = ""
+
+    while i < n:
+        c = condition[i]
+        if c == "'":
+            j = i + 1
+            while j < n:
+                if condition[j] == "'" and condition[j + 1 : j + 2] == "'":
+                    j += 2
+                    continue
+                if condition[j] == "'":
+                    break
+                j += 1
+            else:
+                return None
+            atom += condition[i : j + 1]
+            i = j + 1
+        elif condition[i : i + 2] in _OPERATORS:
+            flush()
+            out.append(condition[i : i + 2])
+            i += 2
+        elif c == "(":
+            if atom and (atom[-1].isalnum() or atom[-1] in "_."):  # a function call such as always()
+                depth, j = 0, i
+                while j < n:
+                    depth += condition[j] == "("
+                    depth -= condition[j] == ")"
+                    j += 1
+                    if depth == 0:
+                        break
+                if depth != 0:
+                    return None
+                atom += condition[i:j]
+                i = j
+            else:
+                flush()
+                out.append("(")
+                i += 1
+        elif c == ")":
+            flush()
+            out.append(")")
+            i += 1
+        elif c == "!" and condition[i + 1 : i + 2] != "=" and not atom.strip():
+            out.append("!")
+            i += 1
+        else:
+            atom += c
+            i += 1
+    flush()
+    return out
+
+
+def can_run_while_disabled(condition: str, extra_off: tuple[str, ...] = ()) -> bool | None:
+    """Return True if the 'if' expression can be true while FD_CI_ENABLED is not 'true'.
+
+    The gate atom (and any ``extra_off`` atoms) are set to false; every other atom is
+    tried both ways. None means the expression could not be parsed.
+    """
+    tokens = _tokens(" ".join(condition.split()))
+    if not tokens:
+        return None
+    atoms = sorted({t for t in tokens if t not in {"&&", "||", "!", "(", ")"}})
+    off = {GATE, *extra_off}
+    free = [a for a in atoms if a not in off]
+    if len(free) > 12:
+        return None
+
+    def evaluate(values: dict[str, bool]) -> bool | None:
+        pos = 0
+
+        def parse_or() -> bool | None:
+            nonlocal pos
+            left = parse_and()
+            while left is not None and pos < len(tokens) and tokens[pos] == "||":
+                pos += 1
+                right = parse_and()
+                left = None if right is None else (left or right)
+            return left
+
+        def parse_and() -> bool | None:
+            nonlocal pos
+            left = parse_not()
+            while left is not None and pos < len(tokens) and tokens[pos] == "&&":
+                pos += 1
+                right = parse_not()
+                left = None if right is None else (left and right)
+            return left
+
+        def parse_not() -> bool | None:
+            nonlocal pos
+            if pos < len(tokens) and tokens[pos] == "!":
+                pos += 1
+                inner = parse_not()
+                return None if inner is None else not inner
+            if pos < len(tokens) and tokens[pos] == "(":
+                pos += 1
+                inner = parse_or()
+                if inner is None or pos >= len(tokens) or tokens[pos] != ")":
+                    return None
+                pos += 1
+                return inner
+            if pos < len(tokens) and tokens[pos] not in {"&&", "||", ")"}:
+                pos += 1
+                return values[tokens[pos - 1]]
+            return None
+
+        result = parse_or()
+        return result if pos == len(tokens) else None
+
+    for mask in range(2 ** len(free)):
+        values = {a: False for a in off if a in atoms} | {a: bool(mask >> i & 1) for i, a in enumerate(free)}
+        result = evaluate(values)
+        if result is None:
+            return None
+        if result:
+            return True
+    return False
+
+
+def check_gate(where: str, condition: object, *, aggregate: bool = False) -> list[str]:
+    """A job must be impossible to start while FD_CI_ENABLED is not 'true'.
+
+    The aggregate job alone may also start when FD_CI_REQUIRED_CHECK is 'true'; it
+    then fails with "CI disabled" (see check_needs.py), so a required check can never
+    pass because CI was switched off.
+    """
+    if not isinstance(condition, str) or GATE not in condition:
+        return [f"{where}: needs 'if' containing {GATE}"]
+    extra = (REQUIRED_CHECK_SWITCH,) if aggregate else ()
+    verdict = can_run_while_disabled(condition, extra)
+    if verdict is None:
+        return [f"{where}: cannot parse the 'if' expression; keep it to &&, ||, ! and parentheses"]
+    if verdict:
+        return [f"{where}: its 'if' can be true while FD_CI_ENABLED is not 'true'; combine the gate with &&"]
+    if aggregate and can_run_while_disabled(condition) is not True:
+        return [f"{where}: the aggregate must start when {REQUIRED_CHECK_SWITCH}, so it can report 'CI disabled'"]
+    return []
+
+
 def check_job(path: str, name: str, job: dict[str, Any]) -> list[str]:
     """Check one job's gate, permissions, timeout and steps."""
     where = f"{path}: job '{name}'"
     problems: list[str] = []
-    condition = job.get("if")
-    if not isinstance(condition, str) or GATE not in condition:
-        problems.append(f"{where}: needs 'if' containing {GATE}")
+    problems.extend(check_gate(where, job.get("if"), aggregate=job.get("name") == AGGREGATE_NAME))
     if not isinstance(job.get("permissions"), dict):
         problems.append(f"{where}: needs its own permissions block (least privilege)")
     if "uses" not in job and "timeout-minutes" not in job:

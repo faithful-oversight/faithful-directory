@@ -31,7 +31,7 @@ for group in "$@"; do
   venv="$(dirname "$FD_TOOLS_BIN")/venv-$group"
   digest="$(fd_sha256 "$req")"
   marker="$FD_TOOLS_BIN/.installed/py-$group-$digest"
-  if [[ -f "$marker" && -x "$venv/bin/python" ]]; then
+  if ! fd_in_ci && [[ -f "$marker" && -x "$venv/bin/python" ]]; then
     echo "python tools '$group' already installed"
     continue
   fi

@@ -120,6 +120,21 @@ class CheckNeeds(unittest.TestCase):
         self.assertEqual(warned.returncode, 0)
         self.assertIn("::warning::advisory job did not succeed: nightly-mutation (failure)", warned.stdout)
 
+    def test_a_disabled_ci_never_passes(self) -> None:
+        # Even with every job "successful" or skipped, a disabled CI must not pass.
+        for value in ("", "false", "TRUE", "1"):
+            result = self.run_main({"NEEDS": json.dumps(needs()), "EVENT": "push", "CI_ENABLED": value})
+            self.assertEqual(result.returncode, 1, value)
+            self.assertIn("CI disabled", result.stdout)
+        all_skipped = {job: {"result": "skipped"} for job in check_needs.EXPECTED}
+        result = self.run_main({"NEEDS": json.dumps(all_skipped), "EVENT": "pull_request", "CI_ENABLED": ""})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("CI disabled", result.stdout)
+
+    def test_an_enabled_ci_still_works(self) -> None:
+        result = self.run_main({"NEEDS": json.dumps(needs()), "EVENT": "push", "CI_ENABLED": "true"})
+        self.assertEqual(result.returncode, 0, result.stdout)
+
     def test_main_rejects_bad_input(self) -> None:
         self.assertEqual(self.run_main({}).returncode, 1)
         self.assertEqual(self.run_main({"NEEDS": "not json"}).returncode, 1)

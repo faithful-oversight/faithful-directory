@@ -416,7 +416,12 @@ jobs:
 
   all-checks-passed:
     name: All checks passed
-    if: always() && vars.FD_CI_ENABLED == 'true'
+    # Normally this job runs only when FD_CI_ENABLED is "true". A skipped job counts as
+    # a pass for a required status check, so once branch protection requires this check,
+    # set FD_CI_REQUIRED_CHECK to "true" too: the job then also starts while CI is
+    # disabled, and fails with "CI disabled" instead of letting every pull request
+    # through. With both variables unset nothing runs. See docs/engineering/pipeline.md.
+    if: always() && (vars.FD_CI_ENABLED == 'true' || vars.FD_CI_REQUIRED_CHECK == 'true')
     needs:
       - hygiene
       - lint
@@ -447,6 +452,7 @@ jobs:
         # scripts/check_needs.py lists which jobs run on which events. A missing job
         # fails the check; a skip passes only where the workflow itself skips it.
         env:
+          CI_ENABLED: ${{ vars.FD_CI_ENABLED }}
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           REPO_PRIVATE: ${{ github.event.repository.private }}

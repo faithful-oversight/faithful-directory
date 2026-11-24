@@ -74,16 +74,36 @@ the repository is not public yet, so every job in every workflow is gated by a r
 3. Once "All checks passed" has run successfully, add it as a required status check in the branch
    protection rule (or ruleset) for `main`.
 
-Do these in that order. A job that is skipped because the variable is off counts as passing for a
-required check, so requiring "All checks passed" before `FD_CI_ENABLED` is on would let every pull
-request through unchecked. To turn everything off again, delete the variable or set it to anything
+Do these in that order. To turn everything off again, delete the variable or set it to anything
 other than `true`. Skipped jobs cost no minutes.
+
+### Why the order matters, and the safety net
+
+GitHub treats a job that is skipped (because its `if` is false) as a pass for a required status
+check. If branch protection required "All checks passed" while `FD_CI_ENABLED` was off, every
+pull request would show a green, skipped check and merge unchecked. A job cannot report a failure
+if it never starts, so the safest workable design has two layers:
+
+1. **Do not require the check until CI is enabled.** This is the default, and the rule above.
+2. **Opt in to a failing check.** If the check is required before CI is on (for example, because
+   the branch protection rule is set up first), also create the repository variable
+   `FD_CI_REQUIRED_CHECK` with the value `true`. The aggregate job then starts even when
+   `FD_CI_ENABLED` is off, runs for a few seconds, and fails with the message
+   `CI disabled`. Nothing can merge through a pipeline that is off. It costs one short job per pull
+   request, and only when you set this variable. With both variables unset, nothing runs at all.
+
+Only the aggregate job may start while CI is off. `workflow-policy` evaluates every job's `if`
+expression with `FD_CI_ENABLED` false and fails if any other job could still start (for example
+`gate || something`), and it fails if the aggregate cannot start under `FD_CI_REQUIRED_CHECK`.
+`check_needs.py` fails the aggregate whenever `FD_CI_ENABLED` is not `true`, whatever the other jobs
+say, and its tests cover that.
 
 Other switches (repository variables):
 
 | Variable | Effect |
 | --- | --- |
 | `FD_CI_ENABLED` | `true` enables every workflow. Anything else disables all of them. |
+| `FD_CI_REQUIRED_CHECK` | `true` makes "All checks passed" start while CI is off, and fail with `CI disabled`. Set it only when branch protection requires the check before CI is on. |
 | `FD_CODEQL_PRIVATE` | `true` runs CodeQL on a private repository (needs GitHub Code Security). |
 
 ### What it costs
@@ -187,7 +207,12 @@ Binaries are linked with `-X` flags for `internal/version.Version`, `internal/ve
 version as `X.Y.Z`.
 
 1. **preflight**: version format, a dated `CHANGELOG.md` section for it, the tag is free, CI is
-   green on this commit, and the repository's visibility is read.
+   green on this commit, and the repository's visibility is read. "Green" is strict
+   (`scripts/check_ci_runs.py`): among the `ci.yml` runs for exactly this commit on `main`
+   (pushes, scheduled and manual runs; never pull request or merge queue runs), the latest completed
+   run must have succeeded and its "All checks passed" job must have succeeded. An older success
+   does not count, so a green run followed by a red re-run blocks the release. A newer run that is
+   still going makes the job wait, for up to 20 minutes.
 2. **checks**: the whole of `ci.yml`, called as a reusable workflow. `test-macos` runs in parallel.
 3. **build**: reproducible binaries, CycloneDX SBOMs and `SHA256SUMS`, uploaded as artifacts, and
    verified again after download.
@@ -209,6 +234,14 @@ FD_LINKS=full make links    # also check external links
 FD_FUZZ_TIME=2m make fuzz   # fuzz longer
 make nightly                # the slow checks
 ```
+
+A restored cache is never trusted by itself. Next to each tool the installer keeps the verified
+release asset. On every use it checks that asset's SHA-256 against `tools/versions.env` again, and
+that the installed binary is byte for byte what the asset contains. If either check fails the tool
+is downloaded and verified again, and a cache that cannot be repaired fails the job. The Go-built
+tool (govulncheck) and the Python environments, which have no single digest to compare, are
+rebuilt from pinned and hash-verified sources on every CI run instead of being reused from the cache
+(on a developer machine they are reused).
 
 Tools install into `~/.local/share/faithful-directory/bin` and are put on `PATH` by `check.sh`
 itself, so nothing is installed system-wide. The Python tools (yamllint, codespell, PyMarkdown,
@@ -250,7 +283,7 @@ It has its own tests and passes its own lint, race, and coverage gates.
 
 | Rule | What it forbids | Why |
 | --- | --- | --- |
-| `ldap-filter` | Building an LDAP filter by string concatenation or `fmt.Sprintf`; use `internal/ldapx` | LDAP injection |
+| `ldap-filter` | Building an LDAP filter from text and values outside `internal/ldapx`: `fmt.Sprintf` (the format may be a `const`, `var` or local), `+` and `+=`, `strings.Builder` and `bytes.Buffer` writes, `append` and `strings.Join`, `strings.ReplaceAll`. Text counts as filter text if it holds `(attr=`, `(&`, `(\|`, `(objectClass` or `=*)` | LDAP injection |
 | `exec-import` | Importing `os/exec` outside an allow-list | Command injection, uncontrolled processes |
 | `math-rand` | Importing `math/rand` | Predictable values near security code; use `crypto/rand` |
 | `stdlib-log` | Importing `log` | Bypasses the redacting logger in `internal/logging` |
@@ -259,11 +292,16 @@ It has its own tests and passes its own lint, race, and coverage gates.
 | `http-client-timeout` | `http.Client{}` without `Timeout` | Hung connections |
 | `http-server-timeout` | `http.Server{}` without `ReadHeaderTimeout`, `http.ListenAndServe` | Slow header attacks |
 | `panic` | `panic` outside `main` and `init` of a command | Errors must be returned |
-| `time-now` | `time.Now()` in logic outside the clock allow-list | Tests and audit timestamps need an injected clock |
+| `time-now` | `time.Now`, `time.Since` and `time.Until` outside the clock allow-list, whether called or used as a value (method value, argument, assignment, import alias, dot import) | Tests and audit timestamps need an injected clock |
 | `todo-issue` | `TODO`, `FIXME`, `XXX` without an issue link | Work markers must be tracked |
 | `nolint-reason` | `//nolint` without a named linter and a reason | Suppressions must be justified |
 | `spdx` | A source file without an SPDX header | Licensing (also checked by REUSE) |
 | `ignore-reason`, `ignore-unknown-rule` | A bad `//fdlint:ignore` | The escape hatch itself must be explained |
+
+The LDAP and clock rules are syntactic and work one file at a time, so they are a net, not a proof:
+a filter prefix passed to a function as a parameter is out of reach, which is why the escaping
+builders in `internal/ldapx` remain the real defense. Each bypass we know of has a test in
+`tools/fdlint/bypass_test.go`.
 
 Exceptions are explicit, either a line comment, `//fdlint:ignore <rule> -- <reason>`, or an entry in
 `tools/fdlint-policy.txt` (reviewed like code). The HTTP rules do not apply to test files.
@@ -294,7 +332,14 @@ credentials.
 ### The aggregate job
 
 `scripts/check_needs.py` decides the result of the aggregate check. It is stricter than "no job failed": it also
-fails when a job that should have run is missing or was skipped for an illegitimate reason.
+fails when a job that should have run is missing or was skipped for an illegitimate reason, and it
+always fails with `CI disabled` when `FD_CI_ENABLED` is not `true` (see the Turning it on section).
+
+### The release CI check
+
+`scripts/check_ci_runs.py` is described in the Releases section. Its tests use recorded run fixtures for
+every case: an older success hiding a newer failure, re-run attempts, runs from pull requests and
+other branches, cancelled and timed-out runs, a skipped aggregate job, and waiting.
 
 ## Deferred until the repository is public
 

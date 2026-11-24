@@ -44,6 +44,12 @@ type fileCtx struct {
 	pol     Policy
 	imports map[string]string // local name -> import path
 	out     []Finding
+
+	strvals  map[string]string    // names bound to constant strings (see collectStrings)
+	dynNames map[string]bool      // names also bound to non-constant values
+	acc      map[string]*accState // string accumulators of the declaration being read
+	skip     map[*ast.Ident]bool  // identifiers that are field names or keys, not values
+	dotTime  bool                 // package time was imported with a dot
 }
 
 func (c *fileCtx) add(pos token.Pos, rule, format string, args ...any) {
@@ -78,6 +84,7 @@ func CheckGoFile(filePath string, src []byte, pol Policy) ([]Finding, error) {
 		imports: map[string]string{},
 	}
 	c.checkImports(f)
+	c.collectStrings(f)
 	c.checkDecls(f)
 	c.checkComments(f)
 	out := applyIgnores(c.out, ignoresOf(c, f))
@@ -114,6 +121,9 @@ func (c *fileCtx) checkImports(f *ast.File) {
 			name = imp.Name.Name
 		}
 		c.imports[name] = p
+		if name == "." && p == "time" {
+			c.dotTime = true
+		}
 		c.checkImportPath(imp, p)
 	}
 }
@@ -151,7 +161,9 @@ func (c *fileCtx) checkDecls(f *ast.File) {
 	// seen holds the inner "+" nodes of a concatenation already examined as part of
 	// its outermost chain, so one chain is reported once.
 	seen := map[*ast.BinaryExpr]bool{}
+	c.skip = map[*ast.Ident]bool{}
 	for _, d := range f.Decls {
+		c.acc = map[string]*accState{}
 		fn := ""
 		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil {
 			fn = fd.Name.Name
@@ -163,10 +175,18 @@ func (c *fileCtx) checkDecls(f *ast.File) {
 			case *ast.BinaryExpr:
 				c.checkConcat(v, seen)
 			case *ast.SelectorExpr:
+				c.skip[v.Sel] = true
 				c.checkSelector(v)
+			case *ast.AssignStmt:
+				c.checkAssign(v)
+			case *ast.Ident:
+				c.checkDotTime(v)
 			case *ast.KeyValueExpr:
-				if id, ok := v.Key.(*ast.Ident); ok && id.Name == "InsecureSkipVerify" {
-					c.add(id.Pos(), ruleInsecureTLS, insecureTLSMessage)
+				if id, ok := v.Key.(*ast.Ident); ok {
+					c.skip[id] = true
+					if id.Name == "InsecureSkipVerify" {
+						c.add(id.Pos(), ruleInsecureTLS, insecureTLSMessage)
+					}
 				}
 			case *ast.CompositeLit:
 				c.checkLiteral(v)
@@ -179,6 +199,7 @@ func (c *fileCtx) checkDecls(f *ast.File) {
 const insecureTLSMessage = "InsecureSkipVerify disables certificate checks; configure a trust store instead"
 
 func (c *fileCtx) checkCall(call *ast.CallExpr, enclosing string) {
+	c.checkBuilderCall(call)
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
 		if fun.Name == "panic" && !c.isTest && !c.panicAllowed(enclosing) {
@@ -219,10 +240,8 @@ func (c *fileCtx) checkQualifiedCall(call *ast.CallExpr, sel *ast.SelectorExpr) 
 			c.add(call.Pos(), ruleHTTPServerTO,
 				"http.%s builds a server with no timeouts; construct an http.Server with ReadHeaderTimeout", sel.Sel.Name)
 		}
-	case "time":
-		if sel.Sel.Name == "Now" && !c.isTest && !c.allowed(c.pol.ClockAllowed) {
-			c.add(call.Pos(), ruleTimeNow, "inject a clock instead of calling time.Now in logic")
-		}
+	case "strings":
+		c.checkStringsCall(call, sel.Sel.Name)
 	}
 }
 
@@ -246,13 +265,10 @@ func (c *fileCtx) checkFmtCall(call *ast.CallExpr, name string) {
 		return
 	}
 	for _, e := range formats {
-		if lit, ok := e.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-			s, err := strconv.Unquote(lit.Value)
-			if err == nil && ldapFilterRE.MatchString(s) && len(call.Args) > 1 {
-				c.add(call.Pos(), ruleLDAPFilter,
-					"do not build LDAP filters with fmt.%s; use the escaping builders in internal/ldapx", name)
-				return
-			}
+		if s, ok := c.constString(e); ok && isFilterText(s) && len(call.Args) > 1 {
+			c.add(call.Pos(), ruleLDAPFilter,
+				"do not build LDAP filters with fmt.%s; use the escaping builders in internal/ldapx", name)
+			return
 		}
 	}
 }
@@ -277,12 +293,12 @@ func (c *fileCtx) checkConcat(b *ast.BinaryExpr, seen map[*ast.BinaryExpr]bool) 
 	}
 	filterLit, dynamic := false, false
 	for _, e := range operands {
-		lit, ok := e.(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
+		s, ok := c.constString(e)
+		if !ok {
 			dynamic = true
 			continue
 		}
-		if s, err := strconv.Unquote(lit.Value); err == nil && ldapFilterRE.MatchString(s) {
+		if isFilterText(s) {
 			filterLit = true
 		}
 	}
@@ -305,6 +321,9 @@ func flattenAdd(e ast.Expr, out *[]ast.Expr, seen map[*ast.BinaryExpr]bool) {
 }
 
 func (c *fileCtx) checkSelector(sel *ast.SelectorExpr) {
+	if clockFuncs[sel.Sel.Name] && c.pkgOf(sel.X) == "time" {
+		c.checkClockRef(sel.Pos(), sel.Sel.Name)
+	}
 	switch {
 	case sel.Sel.Name == "InsecureSkipVerify":
 		c.add(sel.Sel.Pos(), ruleInsecureTLS, insecureTLSMessage)

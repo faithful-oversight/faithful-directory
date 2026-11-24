@@ -53,6 +53,44 @@ class WorkflowPolicy(unittest.TestCase):
         good = GOOD.replace("vars.FD_CI_ENABLED == 'true'", "vars.FD_CI_ENABLED == 'true' && github.event_name == 'push'")
         self.assertEqual(problems(good), [])
 
+    def test_a_gate_that_can_be_bypassed_with_or_is_refused(self) -> None:
+        for condition in (
+            "vars.FD_CI_ENABLED == 'true' || github.event_name == 'push'",
+            "github.event_name == 'push' || vars.FD_CI_ENABLED == 'true'",
+            "always() && (vars.FD_CI_ENABLED == 'true' || github.event_name == 'push')",
+            "github.event_name == 'push' && !(vars.FD_CI_ENABLED == 'true')",
+            "vars.FD_CI_ENABLED == 'true' || vars.FD_CI_REQUIRED_CHECK == 'true'",
+        ):
+            bad = GOOD.replace("vars.FD_CI_ENABLED == 'true'", condition, 1)
+            self.assertTrue(any("can be true while FD_CI_ENABLED" in p for p in problems(bad)), condition)
+
+    def test_good_gates_with_parentheses_and_functions(self) -> None:
+        for condition in (
+            "vars.FD_CI_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'schedule')",
+            "always() && vars.FD_CI_ENABLED == 'true'",
+            "vars.FD_CI_ENABLED == 'true' && !contains(github.ref, 'x')",
+            ">-\n      vars.FD_CI_ENABLED == 'true'\n      && (github.event_name == 'schedule'\n      || inputs.deep)",
+        ):
+            good = GOOD.replace("if: vars.FD_CI_ENABLED == 'true'", f"if: {condition}", 1)
+            self.assertEqual(problems(good), [], condition)
+
+    def test_an_unparseable_gate_is_refused(self) -> None:
+        bad = GOOD.replace("vars.FD_CI_ENABLED == 'true'", "vars.FD_CI_ENABLED == 'true' && (github.ref == 'x'", 1)
+        self.assertTrue(any("cannot parse" in p for p in problems(bad)))
+
+    def test_only_the_aggregate_may_start_while_disabled(self) -> None:
+        job = "    name: All checks passed\n    if: always() && (vars.FD_CI_ENABLED == 'true' || vars.FD_CI_REQUIRED_CHECK == 'true')\n"
+        text = GOOD.replace("  a:\n    if: vars.FD_CI_ENABLED == 'true'\n", "  a:\n" + job)
+        self.assertEqual(problems(text), [])
+        other = GOOD.replace("vars.FD_CI_ENABLED == 'true'", "vars.FD_CI_ENABLED == 'true' || vars.FD_CI_REQUIRED_CHECK == 'true'")
+        self.assertTrue(any("can be true while FD_CI_ENABLED" in p for p in problems(other)))
+        # the aggregate must not be able to start on some other condition while disabled
+        sneaky = text.replace("vars.FD_CI_REQUIRED_CHECK == 'true'", "github.event_name == 'push'")
+        self.assertTrue(problems(sneaky))
+        # and it must actually start when the switch is on, or it cannot report "CI disabled"
+        dead = text.replace("(vars.FD_CI_ENABLED == 'true' || vars.FD_CI_REQUIRED_CHECK == 'true')", "vars.FD_CI_ENABLED == 'true'")
+        self.assertTrue(any("must start when" in p for p in problems(dead)))
+
     def test_top_level_permissions(self) -> None:
         bad = GOOD.replace("permissions: {}\n", "permissions:\n  contents: read\n")
         self.assertTrue(any("top-level 'permissions: {}'" in p for p in problems(bad)))

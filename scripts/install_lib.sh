@@ -12,8 +12,11 @@
 #
 # A mismatch of either stops the install. Installed tools go to FD_TOOLS_BIN
 # (default ~/.local/share/faithful-directory/bin), never into the repository.
-# A marker file records version and digest, so a repeat run (or a restored CI cache)
-# installs nothing and downloads nothing.
+# A restored cache is never trusted on its own. Next to each tool the installer keeps
+# the verified release asset; on every use it checks that asset's SHA-256 against
+# tools/versions.env again and that the installed binary is byte-for-byte what the
+# asset contains. A cache that fails either check is discarded and the tool is
+# downloaded and verified afresh. The marker file only says an install was attempted.
 
 # shellcheck shell=bash
 
@@ -63,6 +66,44 @@ fd_checksum_for() {
   awk -v want="$2" '$2 == want || $2 == "*" want { print $1; exit }' "$1"
 }
 
+# fd_in_ci: true on a CI runner. Installers whose result cannot be re-checked against a
+# pinned digest (a Go build, a Python virtual environment) never reuse a restored cache
+# in CI: they rebuild from the pinned, hash-verified sources every time.
+fd_in_ci() {
+  [[ "${CI:-}" == "true" || "${GITHUB_ACTIONS:-}" == "true" ]]
+}
+
+# fd_extract_binary <asset-file> <binary-name> <archive|raw> <workdir>: print the path of the
+# binary inside the asset (the asset itself for raw), or return 1.
+fd_extract_binary() {
+  local asset="$1" bin="$2" kind="$3" work="$4"
+  if [[ "$kind" == raw ]]; then
+    printf '%s\n' "$asset"
+    return 0
+  fi
+  mkdir -p "$work/x"
+  tar --extract --gzip --file "$asset" --directory "$work/x" || return 1
+  local found count
+  found="$(find "$work/x" -type f -name "$bin")"
+  count="$(printf '%s\n' "$found" | grep -c .)" || true
+  [[ "$count" -eq 1 ]] || return 1
+  printf '%s\n' "$found"
+}
+
+# fd_cached_ok <name> <version> <pinned> <binary-name> <kind>: succeed only if the kept asset
+# still has the pinned SHA-256 and the installed binary is exactly what it contains.
+fd_cached_ok() {
+  local name="$1" version="$2" pinned="$3" bin="$4" kind="$5"
+  local kept="$FD_TOOLS_BIN/.assets/${name}-${version}-${pinned}"
+  [[ "$pinned" =~ ^[0-9a-f]{64}$ && -f "$kept" ]] || return 1
+  [[ "$(fd_sha256 "$kept")" == "$pinned" ]] || return 1
+  local work rc=0 src
+  work="$(mktemp -d)"
+  src="$(fd_extract_binary "$kept" "$bin" "$kind" "$work")" && cmp -s -- "$src" "$FD_TOOLS_BIN/$bin" || rc=1
+  rm -rf "$work"
+  return "$rc"
+}
+
 # fd_install <name> <version> <sha256> <asset-url> <asset-name> <checksums-url|-> <binary-name> [archive|raw]
 #
 #   archive (default): the asset is a .tar.gz; the binary is found inside by name.
@@ -72,8 +113,11 @@ fd_install() {
   local marker="$FD_TOOLS_BIN/.installed/${name}-${version}-${pinned}"
   local bin="$7"
   if [[ -x "$FD_TOOLS_BIN/$bin" && -f "$marker" ]]; then
-    echo "$name $version already installed"
-    return 0
+    if fd_cached_ok "$name" "$version" "$pinned" "$bin" "${8:-archive}"; then
+      echo "$name $version already installed (cache re-verified against the pinned SHA-256)"
+      return 0
+    fi
+    echo "::warning::$name $version: the cached copy does not match the pinned SHA-256; reinstalling" >&2
   fi
   local tmp rc=0
   tmp="$(mktemp -d)"
@@ -117,7 +161,9 @@ fd_install_work() {
     [[ "$count" -eq 1 ]] || { fd_err "$name: expected exactly one file named $bin in $asset, found $count"; return 1; }
     install -m 0755 "$found" "$FD_TOOLS_BIN/$bin"
   fi
-  rm -f "$FD_TOOLS_BIN/.installed/${name}-"*
+  rm -f "$FD_TOOLS_BIN/.installed/${name}-"* "$FD_TOOLS_BIN/.assets/${name}-"*
+  mkdir -p "$FD_TOOLS_BIN/.assets"
+  install -m 0644 "$tmp/$asset" "$FD_TOOLS_BIN/.assets/${name}-${version}-${pinned}"
   : > "$marker"
   echo "installed $name $version to $FD_TOOLS_BIN/$bin"
 }

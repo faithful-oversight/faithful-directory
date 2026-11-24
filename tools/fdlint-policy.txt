@@ -9,10 +9,17 @@ exec-allowed internal/execx tools/fdlint
 # fmt.Sprintf and concatenation that build LDAP filters: only the escaping builders.
 ldap-allowed internal/ldapx
 
-# time.Now calls: composition roots, a clock package, and the files that define the
-# real clocks. Logic takes an injected clock (passing the function time.Now as a
-# value is fine; only calls are flagged).
+# time.Now, time.Since and time.Until, called or used as a value (a method value, an
+# argument, a default such as "if clock == nil { clock = time.Now }"): composition
+# roots, a clock package, and the files that define the real clocks. Logic takes an
+# injected clock.
+#
+# The three internal/server files below only default an injected clock to time.Now.
+# They are listed so that tightening the rule did not break the build. The clean fix
+# is one internal/server/clock.go that holds the default, with only that file listed;
+# remove these three entries when it exists.
 clock-allowed cmd internal/clock internal/audit/clock.go internal/flight/clock.go
+clock-allowed internal/server/ratelimit.go internal/server/server.go internal/server/tls.go
 
 # The standard log package: commands (package main) and the logging package.
 log-allowed cmd internal/logging

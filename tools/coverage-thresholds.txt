@@ -8,6 +8,7 @@
 default 90
 
 internal/audit 95
+internal/correlation 95
 internal/ldapx 95
 internal/logging 95
 internal/server 95

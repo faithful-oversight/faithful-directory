@@ -20,6 +20,7 @@ from support import load_module  # noqa: E402
 
 preflight = load_module("release_preflight", SCRIPTS / "release_preflight.py")
 pr = load_module("publish_release", SCRIPTS / "publish_release.py")
+cr = load_module("check_ci_runs", SCRIPTS / "check_ci_runs.py")
 
 CHANGELOG = """# Changelog
 
@@ -220,6 +221,128 @@ class PublishRelease(TempDirCase):
         self.assertEqual(pr.main(argv, api), 1)
         publish = ["publish", "--repo", "o/r", "--tag", "v9.9.9", "--target", "a" * 40, str(asset)]
         self.assertEqual(pr.main(publish, api), 1)
+
+
+SHA = "a" * 40
+
+
+def run_record(number: int, conclusion: str | None, *, event: str = "push", branch: str = "main", sha: str = SHA, attempt: int = 1) -> dict[str, Any]:
+    """A ci.yml run as the GitHub API returns it. conclusion None means not finished."""
+    return {
+        "id": 1000 + number,
+        "run_number": number,
+        "run_attempt": attempt,
+        "head_sha": sha,
+        "head_branch": branch,
+        "event": event,
+        "path": ".github/workflows/ci.yml@refs/heads/main",
+        "status": "completed" if conclusion else "in_progress",
+        "conclusion": conclusion,
+    }
+
+
+class FakeRuns:
+    def __init__(self, runs: list[dict[str, Any]], gate: str | None = "success") -> None:
+        self.run_list = runs
+        self.gate = gate
+
+    def runs(self, repo: str, sha: str) -> list[dict[str, Any]]:
+        return self.run_list
+
+    def jobs(self, repo: str, run_id: int) -> list[dict[str, Any]]:
+        jobs = [{"name": "Lint (golangci-lint)", "conclusion": "success"}]
+        if self.gate is not None:
+            jobs.append({"name": "All checks passed", "conclusion": self.gate})
+        return jobs
+
+
+class CiRuns(unittest.TestCase):
+    def judge(self, runs: list[dict[str, Any]], gate: str | None = "success") -> int:
+        return cr.judge(FakeRuns(runs, gate), "o/r", SHA)[0]
+
+    def test_a_single_green_run_passes(self) -> None:
+        self.assertEqual(self.judge([run_record(1, "success")]), cr.GREEN)
+
+    def test_an_older_success_does_not_hide_a_newer_failure(self) -> None:
+        self.assertEqual(self.judge([run_record(1, "success"), run_record(2, "failure")]), cr.FAILED)
+
+    def test_a_newer_success_after_an_older_failure_passes(self) -> None:
+        self.assertEqual(self.judge([run_record(1, "failure"), run_record(2, "success")]), cr.GREEN)
+
+    def test_order_comes_from_the_run_number_not_the_list_order(self) -> None:
+        self.assertEqual(self.judge([run_record(2, "failure"), run_record(1, "success")]), cr.FAILED)
+
+    def test_a_rerun_attempt_counts_as_newer(self) -> None:
+        runs = [run_record(1, "success"), run_record(1, "failure", attempt=2)]
+        self.assertEqual(self.judge(runs), cr.FAILED)
+
+    def test_a_newer_run_in_progress_means_wait(self) -> None:
+        self.assertEqual(self.judge([run_record(1, "success"), run_record(2, None)]), cr.WAITING)
+
+    def test_cancelled_and_timed_out_are_not_success(self) -> None:
+        for conclusion in ("cancelled", "timed_out", "skipped", "neutral", "startup_failure"):
+            self.assertEqual(self.judge([run_record(1, conclusion)]), cr.FAILED, conclusion)
+
+    def test_no_runs_or_only_unfinished_runs_wait(self) -> None:
+        self.assertEqual(self.judge([]), cr.WAITING)
+        self.assertEqual(self.judge([run_record(1, None)]), cr.WAITING)
+
+    def test_runs_from_pull_requests_other_branches_or_other_commits_are_ignored(self) -> None:
+        others = [
+            run_record(5, "success", event="pull_request"),
+            run_record(6, "success", branch="feature"),
+            run_record(7, "success", sha="b" * 40),
+            run_record(8, "success", event="merge_group"),
+        ]
+        self.assertEqual(self.judge(others), cr.WAITING)
+        # they cannot rescue a red main run, nor break a green one
+        self.assertEqual(self.judge([run_record(1, "failure"), *others]), cr.FAILED)
+        self.assertEqual(self.judge([run_record(1, "success"), run_record(9, "failure", event="pull_request")]), cr.GREEN)
+
+    def test_a_run_of_another_workflow_is_ignored(self) -> None:
+        other = run_record(3, "success") | {"path": ".github/workflows/evil.yml@refs/heads/main"}
+        self.assertEqual(self.judge([other]), cr.WAITING)
+
+    def test_the_aggregate_job_must_have_succeeded(self) -> None:
+        self.assertEqual(self.judge([run_record(1, "success")], gate="skipped"), cr.FAILED)
+        self.assertEqual(self.judge([run_record(1, "success")], gate="failure"), cr.FAILED)
+        self.assertEqual(self.judge([run_record(1, "success")], gate=None), cr.FAILED)
+
+    def test_wait_polls_until_the_run_finishes(self) -> None:
+        states = [[], [run_record(1, None)], [run_record(1, "success")]]
+        api = FakeRuns([])
+        slept: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            slept.append(seconds)
+            api.run_list = states.pop(0)
+
+        status, _ = cr.wait_for_ci(api, "o/r", SHA, 600, sleep=sleep, clock=lambda: 0.0)
+        self.assertEqual(status, cr.GREEN)
+        self.assertEqual(len(slept), 3)
+
+    def test_wait_gives_up_at_the_deadline(self) -> None:
+        ticks = iter(range(0, 10_000, 100))
+        status, message = cr.wait_for_ci(FakeRuns([]), "o/r", SHA, 250, sleep=lambda _: None, clock=lambda: float(next(ticks)))
+        self.assertEqual(status, cr.FAILED)
+        self.assertIn("after waiting 250 seconds", message)
+
+    def test_wait_stops_at_once_on_a_failure(self) -> None:
+        slept: list[float] = []
+        status, _ = cr.wait_for_ci(FakeRuns([run_record(1, "failure")]), "o/r", SHA, 600, sleep=slept.append, clock=lambda: 0.0)
+        self.assertEqual(status, cr.FAILED)
+        self.assertEqual(slept, [])
+
+    def test_main_validates_the_sha_and_reports_the_exit_code(self) -> None:
+        self.assertEqual(cr.main(["--repo", "o/r", "--sha", "main"], FakeRuns([])), 1)
+        self.assertEqual(cr.main(["--repo", "o/r", "--sha", SHA], FakeRuns([run_record(1, "success")])), 0)
+        self.assertEqual(cr.main(["--repo", "o/r", "--sha", SHA], FakeRuns([run_record(1, "failure")])), 1)
+
+        class Broken(FakeRuns):
+            def runs(self, repo: str, sha: str) -> list[dict[str, Any]]:
+                raise RuntimeError("gh api failed")
+
+        self.assertEqual(cr.main(["--repo", "o/r", "--sha", SHA], Broken([])), 1)
 
 
 @needs_bash

@@ -8,7 +8,8 @@
 # with `go install`. The Go toolchain verifies every module it downloads against
 # the public checksum database (GOSUMDB stays at its default; never set it to off
 # or GOFLAGS=-insecure), and the version below is an exact tag, never "latest".
-# A repeat run does nothing once the marker file exists.
+# A repeat run on a developer machine does nothing once the marker file exists. In CI the
+# marker is never trusted (a restored cache could hold anything), so it always rebuilds.
 #
 # Usage: scripts/install_govulncheck.sh
 
@@ -19,7 +20,7 @@ fd_load_versions
 
 version="$GOVULNCHECK_VERSION"
 marker="$FD_TOOLS_BIN/.installed/govulncheck-${version}"
-if [[ -x "$FD_TOOLS_BIN/govulncheck" && -f "$marker" ]]; then
+if ! fd_in_ci && [[ -x "$FD_TOOLS_BIN/govulncheck" && -f "$marker" ]]; then
   echo "govulncheck $version already installed"
   fd_publish_path
   exit 0

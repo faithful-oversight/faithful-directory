@@ -152,6 +152,49 @@ class InstallLib(TempDirCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("already installed", result.stdout)
 
+    def test_a_tampered_cached_binary_is_replaced_by_a_verified_download(self) -> None:
+        digest = self.archive()
+        self.sums(digest)
+        self.assertEqual(self.install(digest).returncode, 0)
+        good = (self.bin / "mytool").read_bytes()
+        (self.bin / "mytool").write_text("#!/bin/sh\necho evil\n", encoding="utf-8")
+        result = self.install(digest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("does not match the pinned SHA-256", result.stderr)
+        self.assertEqual((self.bin / "mytool").read_bytes(), good)
+
+    def test_a_tampered_cache_is_never_trusted_without_a_download(self) -> None:
+        digest = self.archive()
+        self.sums(digest)
+        self.assertEqual(self.install(digest).returncode, 0)
+        (self.bin / "mytool").write_text("#!/bin/sh\necho evil\n", encoding="utf-8")
+        (self.downloads / "tool.tar.gz").unlink()
+        result = self.install(digest)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("already installed", result.stdout)
+
+    def test_a_tampered_kept_asset_forces_a_fresh_verified_install(self) -> None:
+        digest = self.archive()
+        self.sums(digest)
+        self.assertEqual(self.install(digest).returncode, 0)
+        kept = next((self.bin / ".assets").iterdir())
+        kept.write_bytes(b"not the release")
+        result = self.install(digest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("does not match the pinned SHA-256", result.stderr)
+        self.assertEqual(hashlib.sha256(kept.read_bytes()).hexdigest(), digest)
+
+    def test_a_marker_alone_proves_nothing(self) -> None:
+        digest = self.archive()
+        self.sums(digest)
+        self.assertEqual(self.install(digest).returncode, 0)
+        for kept in (self.bin / ".assets").iterdir():
+            kept.unlink()  # a cache from before assets were kept, or a forged marker
+        (self.downloads / "tool.tar.gz").unlink()
+        result = self.install(digest)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("already installed", result.stdout)
+
     def test_a_pin_that_differs_from_the_download_is_refused(self) -> None:
         digest = self.archive()
         self.sums(digest)
@@ -250,6 +293,52 @@ class Pytools(TempDirCase):
         result = run(["bash", str(SCRIPTS / "install_pytools.sh"), "nonsense"], self.tmp, env)
         self.assertEqual(result.returncode, 1)
         self.assertIn("unknown tool group", result.stderr)
+
+
+@needs_bash
+class CacheIsNotTrustedInCi(TempDirCase):
+    """Installers that cannot re-check a cached result against a digest rebuild in CI."""
+
+    def prepare(self) -> dict[str, str]:
+        bin_dir = self.tmp / "bin"
+        (bin_dir / ".installed").mkdir(parents=True)
+        shim = self.tmp / "shim"
+        shim.mkdir()
+        fake = shim / "python3"
+        fake.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+        return {"FD_TOOLS_BIN": str(bin_dir), "PATH": f"{shim}:/usr/bin:/bin"}
+
+    def test_pytools_rebuilds_in_ci_even_with_a_marker(self) -> None:
+        env = self.env | self.prepare() | {"CI": "true"}
+        bin_dir = Path(env["FD_TOOLS_BIN"])
+        venv = bin_dir.parent / "venv-lint" / "bin"
+        venv.mkdir(parents=True)
+        (venv / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+        (venv / "python").chmod(0o755)
+        digest = hashlib.sha256((SCRIPTS.parent / "tools/requirements/lint.txt").read_bytes()).hexdigest()
+        (bin_dir / ".installed" / f"py-lint-{digest}").touch()
+        local = run(["bash", str(SCRIPTS / "install_pytools.sh"), "lint"], self.tmp, env | {"CI": "", "GITHUB_ACTIONS": ""})
+        self.assertIn("already installed", local.stdout)
+        in_ci = run(["bash", str(SCRIPTS / "install_pytools.sh"), "lint"], self.tmp, env)
+        self.assertNotIn("already installed", in_ci.stdout)
+
+    def test_govulncheck_rebuilds_in_ci_even_with_a_marker(self) -> None:
+        env = self.env | self.prepare() | {"CI": "true"}
+        bin_dir = Path(env["FD_TOOLS_BIN"])
+        version = next(
+            line.split("=", 1)[1].strip()
+            for line in (SCRIPTS.parent / "tools/versions.env").read_text(encoding="utf-8").splitlines()
+            if line.startswith("GOVULNCHECK_VERSION=")
+        )
+        (bin_dir / "govulncheck").write_text("#!/bin/sh\n", encoding="utf-8")
+        (bin_dir / "govulncheck").chmod(0o755)
+        (bin_dir / ".installed" / f"govulncheck-{version}").touch()
+        local = run(["bash", str(SCRIPTS / "install_govulncheck.sh")], self.tmp, env | {"CI": "", "GITHUB_ACTIONS": ""})
+        self.assertIn("already installed", local.stdout)
+        in_ci = run(["bash", str(SCRIPTS / "install_govulncheck.sh")], self.tmp, env | {"PATH": "/usr/bin:/bin"})
+        self.assertEqual(in_ci.returncode, 1)
+        self.assertNotIn("already installed", in_ci.stdout)
 
 
 @needs_bash
