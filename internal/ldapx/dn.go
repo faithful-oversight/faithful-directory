@@ -57,17 +57,20 @@ func (a AVA) String() string {
 }
 
 // canon returns the normalized form of the AVA and whether it is fully
-// canonical (known attribute type name or OID, and a value that is either a
-// string or a decodable DirectoryString #hex). See canon.go.
+// canonical: a known attribute type name or OID, and a value that is a string
+// or decodable DirectoryString #hex whose characters we can compare the way AD
+// does (see foldValue in canon.go).
 func (a AVA) canon() (string, bool) {
 	t, ok := canonType(a.typ)
-	if !a.hex {
-		return t + "=" + EscapeDNValue(foldString(a.val)), ok
+	s := a.val
+	if a.hex {
+		var dok bool
+		if s, dok = decodeDirectoryString([]byte(a.val)); !dok {
+			return t + "=#" + hex.EncodeToString([]byte(a.val)), false
+		}
 	}
-	if s, dok := decodeDirectoryString([]byte(a.val)); dok {
-		return t + "=" + EscapeDNValue(foldString(s)), ok
-	}
-	return t + "=#" + hex.EncodeToString([]byte(a.val)), false
+	v, vok := foldValue(s)
+	return t + "=" + EscapeDNValue(v), ok && vok
 }
 
 // RDN is a relative distinguished name: one or more AVAs joined by '+'.
@@ -169,8 +172,12 @@ func (d DN) String() string {
 // insignificant spaces. A #hex value that cannot be decoded stays opaque and
 // never equals a string value.
 //
-// SECURITY: Canonical, Equal and IsDescendantOf cannot know every alias AD
-// accepts (unknown OIDs, other BER types). Never base an allow or deny
+// Fullwidth ASCII (U+FF01-U+FF5E) and the ideographic space U+3000 are mapped
+// to ASCII before folding because AD's default comparison ignores width.
+//
+// SECURITY: Canonical, Equal and IsDescendantOf cannot know every alias or
+// compatibility equivalence AD accepts (unknown OIDs, other BER types,
+// halfwidth katakana, other compatibility forms, combining marks). Never base an allow or deny
 // decision on them; use EqualStrict, IsDescendantOfStrict or
 // IsSelfOrDescendantOfStrict and treat an error as "deny".
 func (d DN) Canonical() string {
@@ -212,7 +219,10 @@ func IsSelfOrDescendantOf(child, parent DN) bool {
 // reduced to a canonical form: an attribute type that is a numeric OID this
 // package does not know, or a #hex value that is not a decodable
 // DirectoryString (UTF8String, PrintableString, IA5String, TeletexString
-// limited to ASCII, BMPString). AD might resolve such a component to the same
+// limited to ASCII, BMPString), or a string value containing a character whose
+// AD comparison behavior this package cannot reproduce (combining marks,
+// compatibility and width forms, non-printable characters; see foldValue).
+// AD might resolve such a component to the same
 // object as a different spelling, so a comparison involving it is unsafe.
 func (d DN) CheckCanonical() error {
 	for _, r := range d.rdns {

@@ -4,6 +4,7 @@
 package ldapx
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -153,25 +154,28 @@ func FuzzGUID(f *testing.F) {
 func FuzzDNEquivalence(f *testing.F) {
 	for _, s := range []string{"Tier0", "", "a,b", "#x", " sp ", "caf\u00e9", "\u212a", strings.Repeat("z", 300)} {
 		f.Add(s, uint8(0))
+		f.Add(s, uint8(4))
 	}
 	f.Fuzz(func(t *testing.T, v string, form uint8) {
 		if !utf8.ValidString(v) {
 			return
 		}
-		if form%4 == 2 && strings.ContainsFunc(v, func(r rune) bool { return r > 0xffff }) {
+		if form%5 == 2 && strings.ContainsFunc(v, func(r rune) bool { return r > 0xffff }) {
 			return // BMPString cannot hold supplementary characters
 		}
 		plain := "OU=" + EscapeDNValue(v) + ",DC=corp"
 		var alt string
-		switch form % 4 {
+		switch form % 5 {
 		case 0:
 			alt = "2.5.4.11=" + tlv(0x0c, []byte(v)) + ",0.9.2342.19200300.100.1.25=CORP"
 		case 1:
 			alt = "organizationalUnitName=" + EscapeDNValue(v) + ",domainComponent=Corp"
 		case 2:
 			alt = "ou=" + tlv(0x1e, bmp(v)) + ",dc=corp"
-		default:
+		case 3:
 			alt = "OU=" + tlv(0x0c, []byte(v)) + ",DC=corp"
+		default:
+			alt = "OU=" + EscapeDNValue(fullwidth(v)) + ",DC=corp"
 		}
 		p, err := ParseDN(plain)
 		if err != nil {
@@ -185,8 +189,29 @@ func FuzzDNEquivalence(f *testing.F) {
 			t.Fatalf("%q and %q should be equal", plain, alt)
 		}
 		child := mustDN(t, "CN=x,"+alt)
-		if ok, err := IsDescendantOfStrict(child, p); err != nil || !ok {
-			t.Fatalf("descendant %q: %v %v", alt, ok, err)
+		ok, err := IsDescendantOfStrict(child, p)
+		if err != nil {
+			// Only characters we cannot compare like AD may cause an error.
+			if !errors.Is(err, ErrNonCanonical) || !strings.ContainsFunc(v, func(r rune) bool { return unsafeRune(widthMap(r)) }) {
+				t.Fatalf("unexpected strict error for %q: %v", alt, err)
+			}
+			return
+		}
+		if !ok {
+			t.Fatalf("descendant %q: false", alt)
 		}
 	})
+}
+
+// fullwidth rewrites printable ASCII as fullwidth forms and space as U+3000.
+func fullwidth(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == ' ':
+			return 0x3000
+		case r > ' ' && r < 0x7f:
+			return r + 0xfee0
+		}
+		return r
+	}, s)
 }

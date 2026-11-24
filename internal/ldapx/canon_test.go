@@ -159,3 +159,58 @@ func TestCanonicalMapping(t *testing.T) {
 		t.Fatal("empty value")
 	}
 }
+
+func TestFullwidthAndCompatibilityForms(t *testing.T) {
+	t.Parallel()
+	parent := mustDN(t, "OU=Tier0,DC=corp,DC=example")
+	same := []string{
+		"CN=x,OU=\uff34\uff49\uff45\uff52\uff10,DC=corp,DC=example",
+		"CN=x,OU=Ｔｉｅｒ０,DC=ｃｏｒｐ,DC=example",
+		"CN=x,OU=ｔｉｅｒ０,DC=ＣＯＲＰ,DC=ｅｘａｍｐｌｅ",
+		"CN=x,2.5.4.11=" + tlv(0x1e, bmp("Ｔｉｅｒ０")) + ",DC=corp,DC=example",
+		"CN=x,OU=Ｔｉｅｒ０,DC=corp,DC=example",
+	}
+	for _, s := range same {
+		ok, err := IsDescendantOfStrict(mustDN(t, s), parent)
+		if err != nil || !ok {
+			t.Errorf("%q: %v %v", s, ok, err)
+		}
+	}
+	if !mustDN(t, "CN=a\u3000b").Equal(mustDN(t, `CN=a\ b`)) {
+		t.Fatal("ideographic space")
+	}
+	if mustDN(t, "CN=\uff21").Canonical() != "cn=A" {
+		t.Fatal(mustDN(t, "CN=\uff21").Canonical())
+	}
+	unsafe := []string{
+		"ｱ",          // halfwidth katakana U+FF71
+		"￠",          // fullwidth cent sign U+FFE0
+		"￭",          // halfwidth form U+FFED
+		"e\u0301",    // combining acute (NFC/NFD difference)
+		"\u00b2",     // superscript two
+		"\u2460",     // circled digit
+		"\ufb01",     // fi ligature
+		"\u00df",     // sharp s
+		"\u0130",     // dotted capital I
+		"\u212b",     // angstrom sign
+		"\u00a0",     // no-break space
+		"\u200b",     // zero width space
+		"\ue000",     // private use
+		"\U0001d400", // math bold A
+		"\ufe0f",     // variation selector
+		"\u0378",     // unassigned
+	}
+	for _, v := range unsafe {
+		for _, s := range []string{"CN=x,OU=Tier0" + v + ",DC=corp", "CN=x,OU=" + tlv(0x0c, []byte("Tier0"+v)) + ",DC=corp"} {
+			child := mustDN(t, s)
+			p := mustDN(t, "OU=Tier0,DC=corp")
+			if ok, err := IsDescendantOfStrict(child, p); ok || !errors.Is(err, ErrNonCanonical) {
+				t.Errorf("%q: %v %v", s, ok, err)
+			}
+		}
+	}
+	// Ordinary non-ASCII letters remain comparable.
+	if ok, err := EqualStrict(mustDN(t, "CN=Lu\u010di\u0107"), mustDN(t, "CN=LU\u010cI\u0106")); !ok || err != nil {
+		t.Fatalf("plain letters: %v %v", ok, err)
+	}
+}

@@ -5,6 +5,7 @@ package ldapx
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -110,4 +111,69 @@ func decodeBMP(body []byte) (string, bool) {
 		b.WriteRune(u)
 	}
 	return b.String(), true
+}
+
+// unsafeRanges lists characters whose equivalence classes under AD's
+// comparison (case, width and compatibility handling) cannot be reproduced
+// with the standard library, which has no Unicode normalization tables.
+// Strict comparisons fail closed when a value contains any of them. The list
+// is deliberately broad: when in doubt, it errors.
+var unsafeRanges = [][2]rune{
+	{0x00a0, 0x00bf}, {0x00df, 0x00df}, {0x0130, 0x0131}, {0x0132, 0x0133}, {0x013f, 0x0140},
+	{0x0149, 0x0149}, {0x017f, 0x017f}, {0x01c4, 0x01cc}, {0x01f1, 0x01f3}, {0x02b0, 0x02ff},
+	{0x0e33, 0x0e33}, {0x0eb3, 0x0eb3}, {0x0edc, 0x0edd}, {0x0f0c, 0x0f0c}, {0x1d2c, 0x1dbf},
+	{0x1e9a, 0x1e9b}, {0x1e9e, 0x1e9e}, {0x1fbd, 0x1fc1}, {0x2000, 0x20ff}, {0x2100, 0x218f},
+	{0x2460, 0x24ff}, {0x2a0c, 0x2a0c}, {0x2a74, 0x2a76}, {0x2c7c, 0x2c7d}, {0x2d6f, 0x2d6f},
+	{0x2e80, 0x2fdf}, {0x3000, 0x303f}, {0x3130, 0x33ff}, {0xa69c, 0xa69d}, {0xa770, 0xa770},
+	{0xa7f8, 0xa7f9}, {0xab5c, 0xab5f}, {0xf900, 0xfaff}, {0xfb00, 0xfdff}, {0xfe00, 0xfe6f},
+	{0xfe70, 0xfeff}, {0xff00, 0xffff}, {0x1d400, 0x1d7ff}, {0x1ee00, 0x1eeff}, {0x1f100, 0x1f2ff},
+	{0x2f800, 0x2fa1f}, {0xe0000, 0xe0fff},
+}
+
+// unsafeRune reports whether r (after width mapping) has comparison behavior
+// in AD that this package cannot reproduce. ASCII is always safe. Beyond
+// ASCII a rune must be printable, must not be a combining mark (a value that
+// would differ under NFC or NFKC), and must not be in unsafeRanges.
+func unsafeRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return false
+	}
+	if !unicode.IsPrint(r) || unicode.Is(unicode.M, r) {
+		return true
+	}
+	for _, rg := range unsafeRanges {
+		if r >= rg[0] && r <= rg[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// widthMap maps fullwidth ASCII variants (U+FF01-U+FF5E) to ASCII and the
+// ideographic space U+3000 to a space, as AD's width-insensitive comparison
+// does. Other width forms are left alone and reported by unsafeRune.
+func widthMap(r rune) rune {
+	switch {
+	case r >= 0xff01 && r <= 0xff5e:
+		return r - 0xfee0
+	case r == 0x3000:
+		return ' '
+	}
+	return r
+}
+
+// foldValue normalizes a DN string value for comparison: width mapping, then
+// simple case folding. The boolean is false if the value contains a character
+// for which comparison behavior in AD cannot be reproduced; strict
+// comparisons then fail closed.
+func foldValue(s string) (string, bool) {
+	ok := true
+	mapped := strings.Map(func(r rune) rune {
+		r = widthMap(r)
+		if unsafeRune(r) {
+			ok = false
+		}
+		return r
+	}, s)
+	return foldString(mapped), ok
 }
