@@ -107,6 +107,20 @@ def advisories(needs: dict[str, Any]) -> list[str]:
     ]
 
 
+def disabled_reason(value: str) -> str:
+    """Explain why CI counts as off, naming the exact value that turns it on."""
+    if value == "":
+        return (
+            "the repository variable FD_CI_ENABLED is not set, so no check ran. "
+            "Set it to exactly: true (lowercase). This required check fails until CI is enabled."
+        )
+    return (
+        f"the repository variable FD_CI_ENABLED is set to {value!r}, but the only value that "
+        "enables CI is exactly: true (lowercase, no spaces; TRUE, True, 1 and yes do not work). "
+        "No check ran, and this required check fails until the value is corrected."
+    )
+
+
 def main() -> int:
     """Print each job's result and fail if any required job did not pass."""
     try:
@@ -117,11 +131,9 @@ def main() -> int:
     if not isinstance(needs, dict):
         print("::error::NEEDS must be a JSON object")  # noqa: T201
         return 1
-    if os.environ.get("CI_ENABLED", "true") != "true":
-        print(  # noqa: T201
-            "::error title=CI disabled::CI disabled: the repository variable FD_CI_ENABLED is not 'true', "
-            "so no check ran. This required check fails until CI is enabled."
-        )
+    enabled = os.environ.get("CI_ENABLED", "true")
+    if enabled != "true":
+        print(f"::error title=CI disabled::CI disabled: {disabled_reason(enabled)}")  # noqa: T201
         return 1
     event = os.environ.get("EVENT", "")
     private = os.environ.get("REPO_PRIVATE", "")

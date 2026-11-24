@@ -342,6 +342,70 @@ class CacheIsNotTrustedInCi(TempDirCase):
 
 
 @needs_bash
+class ToolsDirManifest(TempDirCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = self.tmp / "fd"
+        (self.root / "bin" / ".installed").mkdir(parents=True)
+        (self.root / "venv-lint" / "bin").mkdir(parents=True)
+        (self.root / "venv-lint" / "bin" / "yamllint").write_text("x", encoding="utf-8")
+        self.env = self.env | {"FD_TOOLS_BIN": str(self.root / "bin")}
+
+    def verify(self):
+        return run(["bash", str(SCRIPTS / "verify_tools_dir.sh")], self.tmp, self.env)
+
+    def test_expected_files_pass(self) -> None:
+        (self.root / "bin" / "gitleaks").write_text("x", encoding="utf-8")
+        (self.root / "bin" / "yamllint").symlink_to(self.root / "venv-lint" / "bin" / "yamllint")
+        result = self.verify()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_missing_directory_passes(self) -> None:
+        self.env = self.env | {"FD_TOOLS_BIN": str(self.tmp / "none" / "bin")}
+        self.assertEqual(self.verify().returncode, 0)
+
+    def test_a_shadowing_binary_fails(self) -> None:
+        for name in ("git", "curl", "sha256sum", "python3"):
+            (self.root / "bin" / name).write_text("#!/bin/sh\n", encoding="utf-8")
+            result = self.verify()
+            self.assertEqual(result.returncode, 1, name)
+            self.assertIn(f"unexpected entry in the tools directory: {self.root}/bin/{name}", result.stderr)
+            (self.root / "bin" / name).unlink()
+
+    def test_a_hidden_file_fails(self) -> None:
+        (self.root / "bin" / ".git").write_text("x", encoding="utf-8")
+        self.assertEqual(self.verify().returncode, 1)
+
+    def test_an_unexpected_root_entry_fails(self) -> None:
+        (self.root / "extra").mkdir()
+        self.assertEqual(self.verify().returncode, 1)
+
+    def test_a_symlink_out_of_the_virtual_environments_fails(self) -> None:
+        (self.root / "bin" / "yamllint").symlink_to("/usr/bin/env")
+        result = self.verify()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("outside the virtual environments", result.stderr)
+
+    def test_a_setuid_file_fails(self) -> None:
+        tool = self.root / "bin" / "gitleaks"
+        tool.write_text("x", encoding="utf-8")
+        tool.chmod(0o4755)
+        self.assertEqual(self.verify().returncode, 1)
+
+    def test_a_directory_in_bin_fails(self) -> None:
+        (self.root / "bin" / "gitleaks").mkdir()
+        self.assertEqual(self.verify().returncode, 1)
+
+    def test_every_installer_binary_is_in_the_manifest(self) -> None:
+        manifest = (ROOT / "tools" / "tools-manifest.txt").read_text(encoding="utf-8")
+        listed = {line.split()[1] for line in manifest.splitlines() if line.startswith("bin ")}
+        for script in sorted(SCRIPTS.glob("install_*.sh")):
+            for found in re.findall(r'fd_install\s+"([^"]+)"', script.read_text(encoding="utf-8")):
+                self.assertIn(found, listed, script.name)
+        self.assertIn("govulncheck", listed)
+
+
+@needs_bash
 class ValeStyles(TempDirCase):
     def test_a_bad_lock_line_is_refused(self) -> None:
         lock = self.tmp / "lock"

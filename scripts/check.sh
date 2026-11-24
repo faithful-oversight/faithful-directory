@@ -39,6 +39,12 @@ CI_MODE=false
 FORMAT=text
 [[ "${GITHUB_ACTIONS:-}" == "true" ]] && FORMAT=github
 
+# The tools directory is first on PATH and CI restores it from a cache: refuse to run
+# anything if it holds a file the manifest does not list.
+if $CI_MODE && [[ "${1:-}" != list ]]; then
+  scripts/verify_tools_dir.sh >&2 || exit 1
+fi
+
 # --- helpers -----------------------------------------------------------------
 
 note() { echo "$*"; }

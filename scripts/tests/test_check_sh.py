@@ -56,6 +56,19 @@ class MissingTools(TempDirCase):
         self.assertIn("SKIP  actionlint (actionlint)", result.stdout)
         self.assertNotIn("PASS  actionlint", result.stdout)
 
+    def test_in_ci_a_stray_file_in_the_tools_directory_stops_everything(self) -> None:
+        repo = self.project()
+        stray = self.tmp / "no-tools"
+        stray.mkdir()
+        (stray / "git").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        result = self.check(repo, "list", CI="true")
+        self.assertEqual(result.returncode, 0, "listing needs no tools")
+        result = self.check(repo, "mod", CI="true")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no-tools/git", result.stderr)
+        # locally the same directory is the developer's own business
+        self.assertEqual(self.check(repo, "list").returncode, 0)
+
     def test_in_ci_a_missing_tool_is_a_failure(self) -> None:
         repo = self.project()
         result = self.check(repo, "actionlint", CI="true", **self.path_without_tools())

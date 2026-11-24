@@ -131,6 +131,14 @@ class CheckNeeds(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("CI disabled", result.stdout)
 
+    def test_the_message_names_the_exact_value_expected(self) -> None:
+        wrong = self.run_main({"NEEDS": json.dumps(needs()), "EVENT": "push", "CI_ENABLED": "TRUE"})
+        self.assertIn("is set to 'TRUE'", wrong.stdout)
+        self.assertIn("exactly: true (lowercase", wrong.stdout)
+        unset = self.run_main({"NEEDS": json.dumps(needs()), "EVENT": "push", "CI_ENABLED": ""})
+        self.assertIn("is not set", unset.stdout)
+        self.assertIn("exactly: true", unset.stdout)
+
     def test_an_enabled_ci_still_works(self) -> None:
         result = self.run_main({"NEEDS": json.dumps(needs()), "EVENT": "push", "CI_ENABLED": "true"})
         self.assertEqual(result.returncode, 0, result.stdout)

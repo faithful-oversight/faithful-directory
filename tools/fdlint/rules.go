@@ -47,6 +47,7 @@ type fileCtx struct {
 
 	strvals  map[string]string    // names bound to constant strings (see collectStrings)
 	dynNames map[string]bool      // names also bound to non-constant values
+	reps     map[string]bool      // names bound to strings.NewReplacer; true if it takes values
 	acc      map[string]*accState // string accumulators of the declaration being read
 	skip     map[*ast.Ident]bool  // identifiers that are field names or keys, not values
 	dotTime  bool                 // package time was imported with a dot

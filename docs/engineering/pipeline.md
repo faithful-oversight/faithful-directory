@@ -102,7 +102,7 @@ Other switches (repository variables):
 
 | Variable | Effect |
 | --- | --- |
-| `FD_CI_ENABLED` | `true` enables every workflow. Anything else disables all of them. |
+| `FD_CI_ENABLED` | Exactly `true` (lowercase, nothing else) enables every workflow. Any other value, including `TRUE`, `True`, `1` and `yes`, disables all of them, and the aggregate job (when it runs, see below) says which value it found. |
 | `FD_CI_REQUIRED_CHECK` | `true` makes "All checks passed" start while CI is off, and fail with `CI disabled`. Set it only when branch protection requires the check before CI is on. |
 | `FD_CODEQL_PRIVATE` | `true` runs CodeQL on a private repository (needs GitHub Code Security). |
 
@@ -243,6 +243,17 @@ tool (govulncheck) and the Python environments, which have no single digest to c
 rebuilt from pinned and hash-verified sources on every CI run instead of being reused from the cache
 (on a developer machine they are reused).
 
+The tools directory is placed first on `PATH` so the pinned versions win, which means a stray file
+there could shadow `git`, `curl` or `sha256sum`. For that reason `scripts/verify_tools_dir.sh` compares the
+directory with `tools/tools-manifest.txt` after the cache is restored, after the install, and at
+the start of every `check.sh` run in CI. Any unlisted entry, any symlink that does not point into
+the hash-pinned virtual environments, and any file with the setuid bit fails the job. When you add a tool,
+add its binary name to the manifest (a test checks that every installer is listed).
+
+Release jobs also refuse the shared Go caches. The build and macOS test jobs in `release.yml` run
+the setup action with `go-cache: "false"`, which deletes any Go build and module cache and checks
+that they are empty, so a release and its "second build" never come from restored objects.
+
 Tools install into `~/.local/share/faithful-directory/bin` and are put on `PATH` by `check.sh`
 itself, so nothing is installed system-wide. The Python tools (yamllint, codespell, PyMarkdown,
 `reuse`, zizmor, Semgrep) go into hash-pinned virtual environments from `tools/requirements/`.
@@ -283,7 +294,7 @@ It has its own tests and passes its own lint, race, and coverage gates.
 
 | Rule | What it forbids | Why |
 | --- | --- | --- |
-| `ldap-filter` | Building an LDAP filter from text and values outside `internal/ldapx`: `fmt.Sprintf` (the format may be a `const`, `var` or local), `+` and `+=`, `strings.Builder` and `bytes.Buffer` writes, `append` and `strings.Join`, `strings.ReplaceAll`. Text counts as filter text if it holds `(attr=`, `(&`, `(\|`, `(objectClass` or `=*)` | LDAP injection |
+| `ldap-filter` | Building an LDAP filter from text and values outside `internal/ldapx`: `fmt.Sprintf` (the format may be a `const`, `var` or local), `+` and `+=`, `strings.Builder` and `bytes.Buffer` writes, `append` and `strings.Join`, `strings.ReplaceAll`, `strings.NewReplacer(...).Replace`, and `text/template` or `html/template` sources. Text counts as filter text if it holds `(attr=`, `(&`, `(\|`, `(objectClass` or `=*)` | LDAP injection |
 | `exec-import` | Importing `os/exec` outside an allow-list | Command injection, uncontrolled processes |
 | `math-rand` | Importing `math/rand` | Predictable values near security code; use `crypto/rand` |
 | `stdlib-log` | Importing `log` | Bypasses the redacting logger in `internal/logging` |
@@ -292,7 +303,7 @@ It has its own tests and passes its own lint, race, and coverage gates.
 | `http-client-timeout` | `http.Client{}` without `Timeout` | Hung connections |
 | `http-server-timeout` | `http.Server{}` without `ReadHeaderTimeout`, `http.ListenAndServe` | Slow header attacks |
 | `panic` | `panic` outside `main` and `init` of a command | Errors must be returned |
-| `time-now` | `time.Now`, `time.Since` and `time.Until` outside the clock allow-list, whether called or used as a value (method value, argument, assignment, import alias, dot import) | Tests and audit timestamps need an injected clock |
+| `time-now` | `time.Now`, `Since`, `Until`, `After`, `Tick`, `NewTimer`, `NewTicker` and `AfterFunc` outside the clock allow-list, whether called or used as a value (method value, argument, assignment, import alias, dot import) | Tests and audit timestamps need an injected clock |
 | `todo-issue` | `TODO`, `FIXME`, `XXX` without an issue link | Work markers must be tracked |
 | `nolint-reason` | `//nolint` without a named linter and a reason | Suppressions must be justified |
 | `spdx` | A source file without an SPDX header | Licensing (also checked by REUSE) |

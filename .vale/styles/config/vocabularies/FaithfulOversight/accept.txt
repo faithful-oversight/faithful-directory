@@ -133,3 +133,6 @@ traceparent
 traceparents
 bidi
 helpdesk
+setuid
+setgid
+fullwidth

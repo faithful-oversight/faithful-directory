@@ -17,10 +17,12 @@ import (
 //   - format strings and filter text held in const and var declarations or local
 //     variables, and built from constants joined with "+";
 //   - filters assembled piece by piece with strings.Builder or bytes.Buffer
-//     (WriteString, Write), "+=", append and strings.Join, or by strings.ReplaceAll;
-//   - the clock functions time.Now, time.Since and time.Until used as method values,
-//     passed as arguments, assigned to variables, or reached through an import alias
-//     or a dot import.
+//     (WriteString, Write), "+=", append and strings.Join, or by strings.ReplaceAll,
+//     strings.NewReplacer, or a text/template or html/template Parse;
+//   - the clock functions time.Now, time.Since, time.Until, time.After, time.Tick,
+//     time.NewTimer, time.NewTicker and time.AfterFunc used as method values, passed
+//     as arguments, assigned to variables, or reached through an import alias or a
+//     dot import.
 //
 // A value that crosses a function boundary (a filter prefix passed as a parameter)
 // is out of reach; the escaping builders in internal/ldapx remain the real defense.
@@ -34,8 +36,12 @@ func isFilterText(s string) bool {
 	return ldapFilterRE.MatchString(s) || ldapFragmentRE.MatchString(s)
 }
 
-// clockFuncs are the functions of package time that read the clock.
-var clockFuncs = map[string]bool{"Now": true, "Since": true, "Until": true}
+// clockFuncs are the functions of package time that read the clock or start timers
+// from it; logic that uses them cannot be tested without waiting.
+var clockFuncs = map[string]bool{
+	"Now": true, "Since": true, "Until": true,
+	"After": true, "Tick": true, "NewTimer": true, "NewTicker": true, "AfterFunc": true,
+}
 
 // accState records, for one string accumulator, whether filter text and non-constant
 // data have both been added to it.
@@ -48,16 +54,39 @@ type accState struct {
 func (c *fileCtx) collectStrings(f *ast.File) {
 	c.strvals = map[string]string{}
 	c.dynNames = map[string]bool{}
+	c.reps = map[string]bool{}
 	for range 2 {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch v := n.(type) {
 			case *ast.ValueSpec:
 				c.bindSpec(v)
+				c.trackSpec(v)
 			case *ast.AssignStmt:
 				c.bindAssign(v)
+				c.trackAssign(v)
 			}
 			return true
 		})
+	}
+}
+
+func (c *fileCtx) trackAssign(v *ast.AssignStmt) {
+	if len(v.Lhs) != len(v.Rhs) {
+		return
+	}
+	for i, lhs := range v.Lhs {
+		if id, ok := lhs.(*ast.Ident); ok {
+			c.trackReplacer(id.Name, v.Rhs[i])
+		}
+	}
+}
+
+// trackSpec remembers "var r = strings.NewReplacer(...)" declarations.
+func (c *fileCtx) trackSpec(v *ast.ValueSpec) {
+	for i, name := range v.Names {
+		if i < len(v.Values) {
+			c.trackReplacer(name.Name, v.Values[i])
+		}
 	}
 }
 
@@ -235,6 +264,8 @@ func mentions(e ast.Expr, name string) bool {
 func (c *fileCtx) checkBuilderCall(call *ast.CallExpr) {
 	switch fun := call.Fun.(type) {
 	case *ast.SelectorExpr:
+		c.checkReplacerUse(call, fun)
+		c.checkTemplateParse(call, fun)
 		if (fun.Sel.Name == "WriteString" || fun.Sel.Name == "Write") && len(call.Args) == 1 {
 			c.accumulate(exprKey(fun.X), call.Args[0], call.Pos())
 		}
@@ -295,6 +326,84 @@ func (c *fileCtx) checkReplace(call *ast.CallExpr, name string) {
 			return
 		}
 	}
+}
+
+// isStringsFunc reports whether e is a call of strings.<name>.
+func (c *fileCtx) isStringsFunc(e ast.Expr, name string) (*ast.CallExpr, bool) {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return nil, false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != name || c.pkgOf(sel.X) != "strings" {
+		return nil, false
+	}
+	return call, true
+}
+
+// replacerHasValues reports whether a strings.NewReplacer call takes any argument
+// that is not a constant string.
+func (c *fileCtx) replacerHasValues(call *ast.CallExpr) bool {
+	for _, a := range call.Args {
+		if _, ok := c.constString(a); !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// trackReplacer remembers "r := strings.NewReplacer(values...)" so that r.Replace on
+// filter text can be flagged.
+func (c *fileCtx) trackReplacer(name string, rhs ast.Expr) {
+	call, ok := c.isStringsFunc(rhs, "NewReplacer")
+	if !ok || name == "_" {
+		return
+	}
+	c.reps[name] = c.replacerHasValues(call)
+}
+
+// checkReplacerUse flags NewReplacer(values...).Replace(filter text) and r.Replace(filter text).
+func (c *fileCtx) checkReplacerUse(call *ast.CallExpr, sel *ast.SelectorExpr) {
+	if sel.Sel.Name != "Replace" || len(call.Args) != 1 || c.allowed(c.pol.LDAPAllowed) {
+		return
+	}
+	text, ok := c.constString(call.Args[0])
+	if !ok || !isFilterText(text) {
+		return
+	}
+	withValues := false
+	if inner, isNew := c.isStringsFunc(sel.X, "NewReplacer"); isNew {
+		withValues = c.replacerHasValues(inner)
+	} else if id, isIdent := sel.X.(*ast.Ident); isIdent {
+		withValues = c.reps[id.Name]
+	}
+	if withValues {
+		c.add(call.Pos(), ruleLDAPFilter,
+			"do not splice values into LDAP filter text with strings.NewReplacer; use the escaping builders in internal/ldapx")
+	}
+}
+
+// checkTemplateParse flags text/template and html/template sources that hold filter text.
+func (c *fileCtx) checkTemplateParse(call *ast.CallExpr, sel *ast.SelectorExpr) {
+	if sel.Sel.Name != "Parse" || len(call.Args) != 1 || c.allowed(c.pol.LDAPAllowed) {
+		return
+	}
+	if !c.importsPath("text/template") && !c.importsPath("html/template") {
+		return
+	}
+	if text, ok := c.constString(call.Args[0]); ok && isFilterText(text) {
+		c.add(call.Pos(), ruleLDAPFilter,
+			"do not build LDAP filters from a template; use the escaping builders in internal/ldapx")
+	}
+}
+
+func (c *fileCtx) importsPath(p string) bool {
+	for _, v := range c.imports {
+		if v == p {
+			return true
+		}
+	}
+	return false
 }
 
 // checkClockRef flags a reference to time.Now, time.Since or time.Until outside the

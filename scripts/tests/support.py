@@ -102,6 +102,7 @@ class TempDirCase(unittest.TestCase):
         shutil.copytree(SCRIPTS, repo / "scripts", ignore=shutil.ignore_patterns("tests", "__pycache__"))
         (repo / "tools").mkdir()
         shutil.copy(ROOT / "tools" / "versions.env", repo / "tools" / "versions.env")
+        shutil.copy(ROOT / "tools" / "tools-manifest.txt", repo / "tools" / "tools-manifest.txt")
         (repo / "go.mod").write_text("module github.com/faithful-oversight/faithful-directory\n\ngo 1.24\n", encoding="utf-8")
         for name, content in (files or {}).items():
             target = repo / name
