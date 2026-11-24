@@ -205,4 +205,16 @@
 
 | Finding | Disposition | Fix commit | Proving test |
 |---|---|---|---|
-| 1–19 | Accepted | in progress | in progress |
+| 1, 2, 4, 5, 7, 12, 13, 17, 18 | Accepted | in progress (`internal/audit`) | in progress |
+| 3 | Accepted, fixed | `e42064c` | `TestResumeCannotFinishPromotionWithoutAuthorization`, `TestPromoteAndRollbackRejectReservedActor` |
+| 6 | Accepted, fixed (leases) | `e42064c` | `TestConcurrentPromoteAppliesEachStepOnce`, `TestManyConcurrentPromotesRace`, `TestLeaseExpiryTakeoverAndLoss` |
+| 8 | Accepted, fixed (forbid rules and governed scopes) | `e42064c` | `TestDriftForbidAndGoverned`, `TestDriftRuleSemantics` |
+| Actor ID case (from "checked and found sound") | Accepted, fixed | `e42064c` | `TestActorIDRules` |
+| 9 | Accepted, fixed | `a283db9` | `TestReviewRedactionBypasses` (40 cases), `FuzzRedactionNeverLeaks` |
+| 10 | Accepted, fixed; OCTET STRING hex fails closed instead of being decoded | `4fa1baf` | `canon_test.go` regression cases, `FuzzDNEquivalence` |
+| 11 | Accepted, fixed with the shared `internal/correlation` package | `dd73284`, `a283db9` | `TestTraceparentForwardedInCanonicalFormOnly`, `FuzzTraceparentHeader` |
+| 14 | Accepted, fixed | `a283db9` | `TestReviewCaseSmuggling` |
+| 15 | Accepted, fixed (`O_NOFOLLOW` plus `Fstat`; symlinked secrets refused) | `a283db9` | `TestReviewSymlinksAndOwnership`, `TestReviewOwnerCheck`, `TestReviewCertReloaderRefusesSymlinkedKey` |
+| 16 | Accepted, fixed | `3bffe46` | `scripts/tests/test_release.py` class `CiRuns` |
+| 19 (`/version`, Host allow-list) | Accepted, fixed | `a283db9` | `TestReviewVersionMinimalOutsideDevMode`, `TestReviewHostAllowList` |
+| 19 (fdlint bypasses, tool cache, disabled-CI aggregate) | Accepted, fixed | `3bffe46` | `tools/fdlint/bypass_test.go`, `scripts/tests/test_install.py`, `test_check_needs.py`, `test_workflow_policy.py` |
