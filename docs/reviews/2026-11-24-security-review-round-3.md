@@ -148,7 +148,7 @@
   | target DN `CN=pwd=x,OU=Tier0,OU=Admins,DC=corp,DC=example` | `CN=pwd=[REDACTED:secret-assignment]` |
   | target DN `CN=Secret=ab,OU=Tier0,…` | same pattern |
   | target DN `CN=<PEM private-key header>,OU=Tier0,…` | `CN=[REDACTED:pem-private-key]` |
-  | message `Disabled -----BEGIN PRIVATE KEY----- in OU=Tier0 for ticket CHG-1234 by ada` | `Disabled [REDACTED:pem-private-key]` |
+  | message `Disabled <PEM private-key header> in OU=Tier0 for ticket CHG-1234 by ada` | `Disabled [REDACTED:pem-private-key]` |
   | message `Disabled pwd="x for ticket CHG-1234 in OU=Tier0" by ada` | the whole quoted span is gone |
   | flight Reason `-----BEGIN PRIVATE KEY----- ok` (`flightaudit`) | the gate summary and the decision, which exist only in the message, are erased: `flight.gates.evaluated: flight FLT-1842, step c1: [REDACTED:pem-private-key]` |
 
