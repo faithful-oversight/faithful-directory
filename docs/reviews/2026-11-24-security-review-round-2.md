@@ -140,7 +140,7 @@ The race run used the clean tree. Copies of the round-1 attack tests sat in the 
 - **Stored verbatim:**
   - `temporary password "Winter2026!" issued`
   - `temporary password [Winter2026!] issued`
-  - `temp password: V2ludGVyMjAyNiE=` (base64 padding contains `=`)
+  - `temp password: <base64 of a sample password>` (base64 padding contains `=`)
 - **Attributes stored in cleartext** (not credential-like and not in the default set):
   - `trustAuthIncoming`, `trustAuthOutgoing`, `initialAuthIncoming`, `initialAuthOutgoing` (inter-forest trust passwords)
   - LSA secret objects' `currentValue` and `priorValue`
