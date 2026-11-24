@@ -17,10 +17,6 @@ ldap-allowed internal/ldapx
 # internal/server/clock.go holds the one default clock for the server package.
 clock-allowed cmd internal/clock internal/audit/clock.go internal/flight/clock.go
 clock-allowed internal/server/clock.go
-# Temporary: Ledger.Run (internal/audit/ledger.go) starts a time.NewTicker for the
-# checkpoint loop. Remove this entry when the ticker moves into internal/audit/clock.go
-# (or takes an injected ticker), so the rest of ledger.go is checked again.
-clock-allowed internal/audit/ledger.go
 
 # The standard log package: commands (package main) and the logging package.
 log-allowed cmd internal/logging

@@ -1,6 +1,6 @@
 # Audit events (schema `fd.audit.v1`)
 
-- Status: **[DRAFTED]** 2026-11-22, revision 3 (revision 2 applied all 14 gaps from the requirements matrix; revision 3 adds the server-process actions and the shared correlation-ID rule). Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
+- Status: **[DRAFTED]** 2026-11-22, revision 4 (revision 2 applied all 14 gaps from the requirements matrix; revision 3 added the server-process actions and the shared correlation-ID rule; revision 4 adds flight detail actions and `privacy.redactions`). Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
 - Filip's direction (2026-11-22): verbose audit logs where it counts most, and logging that meets at least the baseline requirements of the ten most common compliance frameworks (PCI DSS, SOX, SOC 2, California privacy law and others).
 
 Faithful Directory supports these requirements. It does not make an organization compliant. Control references appear by identifier only.
@@ -8,7 +8,7 @@ Faithful Directory supports these requirements. It does not make an organization
 ## 1. Principles
 
 1. **Verbose about actions, sparing with personal data.** Record everything about *what happened*: who, what, where, when, how, the outcome, and why it was allowed. Record only the personal data needed to identify the people and objects involved. Privacy laws (GDPR, CCPA/CPRA) require data minimization, so detail goes into action context, not personal content.
-2. **Never record secrets.** Passwords, LAPS passwords, BitLocker keys, tokens, private keys and one-time codes are never written to any log. For those, the event records *that* a secret was set, read or rotated, plus a non-reversible fingerprint where that helps investigation.
+2. **Never record secrets.** Passwords, LAPS passwords, BitLocker keys, tokens, private keys and one-time codes are never written to any log. For those, the event records *that* a secret was set, read or rotated, plus a non-reversible fingerprint where that helps investigation. A secret that appears in free text or a name is redacted in place and recorded in `privacy.redactions`; it never blocks the action.
 3. **Every event is complete on its own.** An analyst reading one event in a SIEM, without Faithful Directory, can tell what happened and why.
 4. **One event per state change, plus one per denied attempt.** Reads of sensitive data (secrets, audit logs, bulk exports) are logged too.
 5. **Tamper-evident.** Every event is chained into the ledger (`seq`, `prev_hash`, `hash`) before delivery. Delivery is at-least-once, so receivers deduplicate on `event_id`.
@@ -67,7 +67,7 @@ One entry per attribute: `attribute`, `operation` (`add`, `remove`, `replace`), 
 
 ### 3.5 Privacy
 
-`personal_data[]` (dotted paths of fields in this event that hold personal data), `data_subjects[]` (target person UIDs, used to answer access and deletion requests), `purpose` (`security`, `access_management`, `legal_obligation`), `retention_class` (section 5), `pseudonymized` (bool, set on copies sent to destinations configured for pseudonymization), `legal_hold` (bool) and `hold_id` (events under hold are never purged).
+`personal_data[]` (dotted paths of fields in this event that hold personal data), `data_subjects[]` (target person UIDs, used to answer access and deletion requests), `purpose` (`security`, `access_management`, `legal_obligation`), `retention_class` (section 5), `pseudonymized` (bool, set on copies sent to destinations configured for pseudonymization), `legal_hold` (bool) and `hold_id` (events under hold are never purged). `redactions`: a list of `{ path, kind }` recording every value that was replaced by `[REDACTED:<kind>]` because it matched a secret pattern (for example `{ "path": "message", "kind": "password-phrase" }`). Paths use dots and `[n]` list positions and stop at a change's `before` or `after`. The list is sorted, unique, capped at 1,024 entries (the last then reads `{ "path": "$", "kind": "overflow" }`), omitted when empty and included in the hash.
 
 ### 3.6 Privacy request (on `privacy.request.*` only)
 
@@ -94,6 +94,7 @@ Every action in this catalog emits an event on success, failure, and denial. The
 | Audit system (more) | `audit.pause`, `audit.destination.change`, `audit.profile.change`, `audit.review.record`, `audit.alert.raise`, `audit.ledger.write_failure`, `audit.capacity.warning`, `audit.tamper.detected`, `audit.verify.result`, `audit.key.rotate`, `audit.legal_hold.set`, `audit.legal_hold.release` |
 | Time and connectors | `time.config.change`, `time.sync.restored`, `connector.health.failed` |
 | Reviews and incidents | `review.campaign.start`, `review.campaign.complete`, `incident.link` |
+| Flight detail | `flight.approve`, `flight.release`, `flight.resume`, `flight.deny`, `flight.step`, `flight.rollback.start`, `flight.rollback.verify`, `flight.gate` |
 | Server process | `server.config.load`, `server.start`, `server.stop`, `server.panic`, `server.tls.reload`, `request.rejected` |
 
 ## 5. Retention and protection

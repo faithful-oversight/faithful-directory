@@ -471,6 +471,9 @@ func TestN15InvisibleCharactersRejected(t *testing.T) {
 	clock := NewManualClock(testEpoch)
 	var chars []rune
 	for r := rune(0x200b); r <= 0x200f; r++ {
+		if r == 0x200c || r == 0x200d {
+			continue // joiners are allowed; see TestJoinersAllowedInTextButNeutralizedInSIEMOutput
+		}
 		chars = append(chars, r)
 	}
 	for r := rune(0x2060); r <= 0x2064; r++ {
@@ -488,7 +491,7 @@ func TestN15InvisibleCharactersRejected(t *testing.T) {
 			t.Errorf("%s accepted in actor.name", name)
 		}
 	}
-	for _, ok := range []string{"Jörg Müller", "日本語のユーザー", "Zoë 🙂", "naïve café", "Ada Lovelace"} {
+	for _, ok := range []string{"Jörg Müller", "日本語のユーザー", "Zoë 🙂", "naïve café", "Ada Lovelace", "Mehr" + string(rune(0x200c)) + "dad", "👩" + string(rune(0x200d)) + "💻"} {
 		if _, err := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate)).Message(ok + " was added.").Build(clock); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
 		}
@@ -939,5 +942,21 @@ func TestFlightActionsInCatalog(t *testing.T) {
 				t.Errorf("%s accepted status %s", a, s)
 			}
 		}
+	}
+}
+
+// Names in some scripts need the zero-width non-joiner and joiner, so
+// validation accepts them; the SIEM encoders still neutralize them.
+func TestJoinersAllowedInTextButNeutralizedInSIEMOutput(t *testing.T) {
+	t.Parallel()
+	zwnj := string(rune(0x200c))
+	if hasInvisibleRune("Mehr" + zwnj + "dad") {
+		t.Fatal("ZWNJ must be allowed in event text")
+	}
+	if !hasInvisibleRune("a" + string(rune(0x200b)) + "b") {
+		t.Fatal("zero-width space must still be rejected")
+	}
+	if !isInvisibleRune(0x200c) || !isInvisibleRune(0x200d) {
+		t.Fatal("the SIEM encoders must still treat joiners as invisible")
 	}
 }

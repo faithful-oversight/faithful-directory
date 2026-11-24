@@ -662,7 +662,15 @@ func isSpoofingRune(r rune) bool {
 // separator and the interlinear annotation marks) and the tag characters
 // (U+E0000 to U+E007F). They let two different strings look identical in a
 // log viewer or a SIEM.
-func hasInvisibleRune(s string) bool { return strings.ContainsFunc(s, isInvisibleRune) }
+//
+// The zero-width non-joiner and joiner (U+200C, U+200D) are allowed in event
+// text because names in Persian, Arabic, Indic scripts and emoji sequences
+// need them; rejecting them would block routine actions for those people.
+// The CEF and LEEF encoders still replace them with a space (isInvisibleRune),
+// so they cannot hide text in a SIEM.
+func hasInvisibleRune(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r != 0x200c && r != 0x200d && isInvisibleRune(r) })
+}
 
 func isInvisibleRune(r rune) bool {
 	switch {
