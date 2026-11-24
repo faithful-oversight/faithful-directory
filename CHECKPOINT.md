@@ -21,23 +21,16 @@ Contracts and audit schema (revision 3); compliance requirements matrix (10 fram
 
 ## Review status
 
-- Round 1: [findings](docs/reviews/2026-11-22-security-review-round-1.md); all accepted and fixed (commits through `4442c31`).
-- Round 2: [findings](docs/reviews/2026-11-24-security-review-round-2.md) on the round-1 fixes: 8 complete, 11 partial, 18 new findings (4 High: N1 ledger open accepts a rewritten unsigned prefix; N2 and N3 flight lease and hold races; N4 secret scanner blocks routine operations). All accepted; fixes in progress by owner:
+- Round 1: [findings](docs/reviews/2026-11-22-security-review-round-1.md); all accepted and fixed.
+- Round 2: [findings](docs/reviews/2026-11-24-security-review-round-2.md); all accepted and fixed (through `3d2ffd6`).
+- Round 3: [findings](docs/reviews/2026-11-24-security-review-round-3.md) on `3d2ffd6`: no Critical, 2 High (R3-1 log redaction weakened by percent decoding; R3-2 a hold disarmed automatic rollback), several Medium availability issues. Root cause of the content findings settled by audit schema principle 7 (never refuse an event for its content; transform and record). All accepted; fixes in progress by owner (audit, flight and flightaudit, logging and config, ldapx, pipeline including `.gitleaksignore` for verified synthetic fixtures in history).
 
-| Findings | Paths |
-|---|---|
-| N1, N4–N7, N13, N15, N16, N18, round-1 partials 1, 4, 5, 17, 18 | `internal/audit`, `cmd/fdirctl` |
-| N2, N3, N10, N12, N14 (new `internal/flightaudit`), round-1 3 and 8 partials | `internal/flight`, `internal/intent` |
-| N8, N11, `OPTIONS *`, hard links, server clock file | server packages |
-| N9 (fullwidth DN values) | `internal/ldapx` |
-| N17, disabled-CI message, fdlint additions | pipeline |
-
-Then a round 3 review on the round-2 fixes before opening the pull request.
+Convergence rule for further rounds: stop reviewing a component once a round finds nothing above Low there; the PR opens when a round finds no Critical or High anywhere.
 
 ## Next
 
-1. Commit each round-2 fix set; run `scripts/check.sh all`; fill in the dispositions table.
-2. Security review round 3 by a fresh reviewer.
+1. Commit each round-3 fix set; run `scripts/check.sh all`; fill in the dispositions table.
+2. Security review round 4 on the round-3 fixes (scope limited to components with findings above Low in round 3).
 3. Open the pull request `claude/phase-0-foundation` → `integration/v1` with the check summary; hand to ChatGPT.
 4. Phase 1 (directory read core) per the [roadmap](docs/roadmap.md).
 
