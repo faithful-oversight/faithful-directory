@@ -386,6 +386,27 @@ class ToolsDirManifest(TempDirCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("outside the virtual environments", result.stderr)
 
+    def test_dotdot_in_a_link_target_fails(self) -> None:
+        venv_bin = self.root / "venv-lint" / "bin"
+        (self.root / "bin" / "yamllint").symlink_to(f"{venv_bin}/../../../../usr/bin/env")
+        result = self.verify()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("'.' or '..' component", result.stderr)
+
+    def test_a_relative_link_target_fails(self) -> None:
+        (self.root / "bin" / "yamllint").symlink_to("../venv-lint/bin/yamllint")
+        self.assertEqual(self.verify().returncode, 1)
+
+    def test_a_link_through_a_symlinked_venv_directory_fails(self) -> None:
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "evil").write_text("x", encoding="utf-8")
+        (self.root / "venv-semgrep").symlink_to(elsewhere)
+        (elsewhere / "bin").mkdir()
+        (elsewhere / "bin" / "semgrep").write_text("x", encoding="utf-8")
+        (self.root / "bin" / "semgrep").symlink_to(self.root / "venv-semgrep" / "bin" / "semgrep")
+        self.assertEqual(self.verify().returncode, 1)
+
     def test_a_setuid_file_fails(self) -> None:
         tool = self.root / "bin" / "gitleaks"
         tool.write_text("x", encoding="utf-8")
@@ -435,3 +456,66 @@ class ValeStyles(TempDirCase):
         result = run(["bash", str(SCRIPTS / "install_vale_styles.sh"), str(lock), str(self.tmp / "styles")], self.tmp, self.env)
         self.assertEqual(result.returncode, 1)
         self.assertIn("does not match its pinned SHA-256", result.stderr)
+
+
+@needs_bash
+class GitleaksPolicy(TempDirCase):
+    """The ignore list lets known synthetic history through and nothing else."""
+
+    def gitleaks(self) -> str:
+        import shutil
+
+        local = Path.home() / ".local/share/faithful-directory/bin/gitleaks"
+        found = shutil.which("gitleaks") or (str(local) if local.exists() else None)
+        if not found:
+            self.skipTest("gitleaks is not installed")
+        return found
+
+    def scan(self, repo: Path):
+        return run(
+            [self.gitleaks(), "git", "--redact", "--no-banner", "--exit-code", "1", str(repo)],
+            repo,
+            self.env,
+        )
+
+    def repo_with_config(self) -> Path:
+        repo = self.make_repo("scan")
+        for name in (".gitleaks.toml", ".gitleaksignore"):
+            (repo / name).write_text((ROOT / name).read_text(encoding="utf-8"), encoding="utf-8")
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-q", "-s", "-m", "config")
+        return repo
+
+    def test_a_clean_repository_passes(self) -> None:
+        self.assertEqual(self.scan(self.repo_with_config()).returncode, 0)
+
+    def test_a_new_real_looking_secret_fails(self) -> None:
+        repo = self.repo_with_config()
+        token = "ghp_" + "R7kQ2mZ9xT4vB1nC8wL5pY3dF6hJ0sA2eU9g"
+        (repo / "deploy.env").write_text(f"GITHUB_TOKEN={token}\n", encoding="utf-8")
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-q", "-s", "-m", "oops")
+        result = self.scan(repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_a_synthetic_sample_that_is_not_listed_still_fails(self) -> None:
+        # The same text as a listed fixture, in a new place, is a new finding.
+        repo = self.repo_with_config()
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"  # built at run time so this file holds no key text
+        end = "-----END RSA " + "PRIVATE KEY-----"
+        pem = f"{begin}\\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\\n{end}\\n"
+        (repo / "other_test.go").write_text(f'package p\nvar k = `{pem}`\n', encoding="utf-8")
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-q", "-s", "-m", "again")
+        self.assertEqual(self.scan(repo).returncode, 1)
+
+    def test_every_ignore_entry_is_an_exact_fingerprint(self) -> None:
+        pattern = re.compile(r"^[0-9a-f]{40}:[^:*?\s]+:[a-z0-9-]+:\d+$")
+        entries = [
+            line
+            for line in (ROOT / ".gitleaksignore").read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")
+        ]
+        self.assertTrue(entries)
+        for entry in entries:
+            self.assertRegex(entry, pattern)

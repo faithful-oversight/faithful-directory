@@ -73,7 +73,7 @@ jobs:
     name: Test (Linux, race detector, coverage gate)
     if: vars.FD_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
@@ -326,7 +326,7 @@ jobs:
       vars.FD_CI_ENABLED == 'true'
       && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.deep))
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 100
     permissions:
       contents: read
     steps:

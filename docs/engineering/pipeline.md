@@ -149,7 +149,7 @@ queue, **Main** is pushes to `main`, **Nightly** is the schedule, **Release** is
 | security-deps | `osv` | OSV-Scanner | Known vulnerabilities in every lock file | yes | yes | yes | yes | yes |
 | security-deps | `trivy` | Trivy | Vulnerabilities, secrets, misconfiguration (HIGH and CRITICAL) | yes | yes | yes | yes | yes |
 | security-deps | `licenses` | `fdlint` (custom) | Every dependency's license is on the allow-list | yes | yes | yes | yes | yes |
-| security-code | `gitleaks` | Gitleaks | Secrets in the tree and in the history | yes | yes | yes | yes | yes |
+| security-code | `gitleaks` | Gitleaks | Secrets in the tree and in the history (known synthetic samples are listed by exact fingerprint in `.gitleaksignore`) | yes | yes | yes | yes | yes |
 | security-code | `semgrep` | Semgrep | Go, secrets, and GitHub Actions rule packs | yes | yes | yes | yes | yes |
 | config | `actionlint` | actionlint | Workflow syntax and expressions | yes | yes | yes | yes | yes |
 | config | `zizmor` | zizmor | Workflow security (injection, permissions, pinning) | yes | yes | yes | yes | yes |
@@ -246,7 +246,10 @@ rebuilt from pinned and hash-verified sources on every CI run instead of being r
 The tools directory is placed first on `PATH` so the pinned versions win, which means a stray file
 there could shadow `git`, `curl` or `sha256sum`. For that reason `scripts/verify_tools_dir.sh` compares the
 directory with `tools/tools-manifest.txt` after the cache is restored, after the install, and at
-the start of every `check.sh` run in CI. Any unlisted entry, any symlink that does not point into
+the start of every `check.sh` run in CI. That last check runs before `check.sh` puts the tools
+directory on `PATH`, with a system-only `PATH` and `/bin/bash`, so a planted `bin/bash` cannot run
+the check. Symlinks must be absolute, contain no `.` or `..` component, and resolve to a
+virtual environment's `bin` directory. Any unlisted entry, any symlink that does not point into
 the hash-pinned virtual environments, and any file with the setuid bit fails the job. When you add a tool,
 add its binary name to the manifest (a test checks that every installer is listed).
 
@@ -401,3 +404,20 @@ Code scanning results from CodeQL and Scorecard also need code scanning enabled 
   trust a local lint result.
 - **Go version**: `tools/go-version` is the single source for the toolchain. The nightly job also
   tests the oldest supported Go release.
+
+## Test time limits
+
+The `test` stage runs `go test -race` with a 25 minute limit per package, inside a 40 minute job.
+The nightly flake stage runs everything three times with a 50 minute limit per package, inside the
+100 minute `nightly-deep` job (which also runs the oldest-Go tests and the full link check).
+`internal/audit` is the slowest package under `-race`. If it grows, raise `-timeout` in
+`scripts/check.sh` and `timeout-minutes` in `ci.yml` together, and update this section.
+
+## Gitleaks ignore list
+
+`.gitleaksignore` holds exact fingerprints (`commit:file:rule:line`) of findings in git history
+that a person checked and found to be synthetic test fixtures or review text. History cannot be
+rewritten, so these stay. Never add wildcards, whole files or rules. A new finding is fixed (and
+rotated, if it was real), not listed. Tests in `scripts/tests/test_install.py` prove a new
+real-looking secret still fails, that the same synthetic text in a new place still fails, and
+that every entry is an exact fingerprint.

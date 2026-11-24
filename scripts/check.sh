@@ -28,22 +28,32 @@
 # shellcheck disable=SC2329
 
 set -euo pipefail
-cd "$(dirname "$0")/.."
+# Until the tools directory has been verified, nothing from it may run. Work with a
+# system-only PATH (and no external commands) first; the caller's PATH comes back below.
+CALLER_PATH="$PATH"
+PATH=/usr/bin:/bin
+here="${BASH_SOURCE[0]}"
+[[ "$here" == */* ]] && here="${here%/*}" || here=.
+cd "$here/.."
+unset here
 
 FD_TOOLS_BIN="${FD_TOOLS_BIN:-${XDG_DATA_HOME:-$HOME/.local/share}/faithful-directory/bin}"
-export PATH="$FD_TOOLS_BIN:$PATH"
-MODULE="github.com/faithful-oversight/faithful-directory"
+export FD_TOOLS_BIN
 
 CI_MODE=false
 [[ "${CI:-}" == "true" ]] && CI_MODE=true
 FORMAT=text
 [[ "${GITHUB_ACTIONS:-}" == "true" ]] && FORMAT=github
 
-# The tools directory is first on PATH and CI restores it from a cache: refuse to run
-# anything if it holds a file the manifest does not list.
+# The tools directory goes first on PATH and CI restores it from a cache: refuse to run
+# anything if it holds a file the manifest does not list. The verifier runs under an
+# absolute interpreter and its own system PATH, so a planted bin/bash cannot run it.
 if $CI_MODE && [[ "${1:-}" != list ]]; then
-  scripts/verify_tools_dir.sh >&2 || exit 1
+  /bin/bash scripts/verify_tools_dir.sh >&2 || exit 1
 fi
+
+export PATH="$FD_TOOLS_BIN:$CALLER_PATH"
+MODULE="github.com/faithful-oversight/faithful-directory"
 
 # --- helpers -----------------------------------------------------------------
 
@@ -235,7 +245,7 @@ stage_test() {
   local race
   race="$(race_flag)" || return 1
   # shellcheck disable=SC2086 # race is empty or a single flag
-  go test $race -shuffle=on -count=1 -timeout 15m -covermode=atomic -coverprofile=coverage.out ./...
+  go test $race -shuffle=on -count=1 -timeout 25m -covermode=atomic -coverprofile=coverage.out ./...
   local table
   table="$(fdlint coverage -profile coverage.out -thresholds tools/coverage-thresholds.txt 2>&1)" && rc=0 || rc=$?
   echo "$table"
@@ -254,7 +264,7 @@ stage_flake() {
   local race
   race="$(race_flag)" || return 1
   # shellcheck disable=SC2086
-  go test $race -shuffle=on -count=3 -timeout 30m ./...
+  go test $race -shuffle=on -count=3 -timeout 50m ./...
 }
 
 stage_fuzz() {

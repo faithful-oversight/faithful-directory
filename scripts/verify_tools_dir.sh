@@ -13,6 +13,10 @@
 #   The default root is the parent of FD_TOOLS_BIN.
 
 set -euo pipefail
+# Run with system tools only, whatever PATH the caller holds: the directory being
+# checked may be on it, and must not get to run the check on itself.
+PATH=/usr/bin:/bin
+export PATH
 here="$(cd "$(dirname "$0")" && pwd)"
 manifest="${FD_TOOLS_MANIFEST:-$here/../tools/tools-manifest.txt}"
 bin_dir="${FD_TOOLS_BIN:-${XDG_DATA_HOME:-$HOME/.local/share}/faithful-directory/bin}"
@@ -31,6 +35,7 @@ while read -r kind name _; do
   esac
 done < "$manifest"
 
+root_real="$(cd -- "$root" && pwd -P)"
 bad=0
 unexpected() { echo "::error::unexpected entry in the tools directory: $1" >&2; bad=1; }
 
@@ -47,10 +52,18 @@ if [[ -d "$bin_dir" ]]; then
       unexpected "$entry"
     elif [[ -L "$entry" ]]; then
       # The link's own target, one level (a venv's python is itself a link to the system one).
+      # It must be an absolute path with no ".." component, and its directory must resolve
+      # to exactly one of our virtual environments' bin directories.
       target="$(readlink -- "$entry" || true)"
-      case "$target" in
-        "$root"/venv-*/bin/*) ;;
-        *) unexpected "$entry (a symlink to $target, outside the virtual environments)" ;;
+      target_dir="${target%/*}"
+      resolved="$(cd -- "$target_dir" 2>/dev/null && pwd -P || true)"
+      case "/$target/" in
+        */../* | */./*) unexpected "$entry (a link target with a '.' or '..' component: $target)" ;;
+        *)
+          if [[ "$target" != /* || -z "$resolved" || "$resolved" != "$root_real"/venv-*/bin ]]; then
+            unexpected "$entry (a symlink to $target, outside the virtual environments)"
+          fi
+          ;;
       esac
     elif [[ "$name" != .installed && "$name" != .assets && ! -f "$entry" ]]; then
       unexpected "$entry (not a regular file)"

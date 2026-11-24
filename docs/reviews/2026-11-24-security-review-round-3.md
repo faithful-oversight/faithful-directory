@@ -350,7 +350,7 @@ Each of these is kept verbatim (`TestR3d_N5Messages`):
 - **Hold and Release** go through `Policy.Authorize`, which rejects the reserved runner actor for operators.
 - **Approvals:** `CanonicalID` comparisons cover case, surrounding space, GUID braces and `urn:uuid:`. Its Unicode folding treats the Kelvin sign and long s as their ASCII letters, which errs toward rejecting self-approval.
 - **ldapx folding:** folding happens after parsing, so a fullwidth `，`, `＝` or `＋` can never change the DN structure (`EscapeDNValue` escapes them in canonical form). Unknown or undecodable hex still fails strict checks.
-- **flightaudit text:** `clean` removes every Cf, control, separator and private-use character and caps text at 300 runes. Reason, Err, gate names and title cannot make `Validate` fail. Only `IntentID` (R3-13) and the Actors resolver output, which integration supplies, are passed unfiltered.
+- **`flightaudit` text:** `clean` removes every Cf, control, separator and private-use character and caps text at 300 runes. Reason, Err, gate names and title cannot make `Validate` fail. Only `IntentID` (R3-13) and the Actors resolver output, which integration supplies, are passed unfiltered.
 - **Config:** `O_NONBLOCK` plus `Fstat` refuses FIFOs immediately. Hard links and world-writable parents without the sticky bit are refused. The owner check is done on the open handle.
 - **FileStore:** opens with `O_NOFOLLOW|O_NONBLOCK`, checks mode, owner and link count on the handle, takes `flock` on both files, and refuses a file that does not end in a newline.
 - **CI:** release jobs empty the Go caches and verify they are empty. The tools manifest is checked with a clean PATH before and after install.

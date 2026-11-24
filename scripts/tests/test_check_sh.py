@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 
-from support import TempDirCase, needs_bash, needs_go
+from support import TempDirCase, needs_bash, needs_go, run
 
 # REUSE-IgnoreStart
 HEADER = "// SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC\n// SPDX-License-Identifier: Apache-2.0\n\n"
@@ -68,6 +68,25 @@ class MissingTools(TempDirCase):
         self.assertIn("no-tools/git", result.stderr)
         # locally the same directory is the developer's own business
         self.assertEqual(self.check(repo, "list").returncode, 0)
+
+    def test_a_planted_bash_in_the_tools_directory_cannot_run_the_check(self) -> None:
+        repo = self.project()
+        planted = self.tmp / "no-tools"
+        planted.mkdir()
+        marker = self.tmp / "PLANTED_RAN"
+        for name in ("bash", "dirname", "basename", "readlink", "find", "env"):
+            stub = planted / name
+            stub.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 0\n", encoding="utf-8")
+            stub.chmod(0o755)
+        # the planted directory is also first on the caller's PATH, as GITHUB_PATH would make it
+        path = f"{planted}:/usr/bin:/bin"
+        env = self.env | {"CI": "true", "PATH": path, "FD_TOOLS_BIN": str(planted), "HOME": str(self.home)}
+        # The caller's own shell is trusted (the workflow's `run:` step); check.sh must not
+        # hand control to anything on PATH before verifying the directory.
+        result = run(["/bin/bash", str(repo / "scripts" / "check.sh"), "mod"], repo, env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse(marker.exists(), "a planted tool ran before the directory was verified")
+        self.assertIn("unexpected entry in the tools directory", result.stderr)
 
     def test_in_ci_a_missing_tool_is_a_failure(self) -> None:
         repo = self.project()
