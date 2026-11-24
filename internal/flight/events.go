@@ -77,3 +77,17 @@ func eventFor(t EventType, f *Flight, at time.Time) Event {
 		From: f.Stage, To: f.Stage,
 	}
 }
+
+// EventTypes lists every event type this package emits. Mappers (such as
+// internal/flightaudit) iterate it so that a new type cannot be added without
+// a mapping; a test here keeps the list in step with the constants.
+func EventTypes() []EventType {
+	return []EventType{
+		EventFlightCreated, EventFlightTransition, EventFlightDenied, EventFlightApproved,
+		EventFlightHeld, EventFlightReleased, EventFlightResumed,
+		EventStepApplying, EventStepApplied, EventStepFailed, EventStepVerified,
+		EventStepRolledBack, EventStepIrreversible,
+		EventRollbackStarted, EventRollbackVerified, EventRollbackUnverified,
+		EventGatesEvaluated, EventMetricsFailed,
+	}
+}

@@ -6,6 +6,11 @@ package flight
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -253,5 +258,325 @@ func TestActorIDRules(t *testing.T) {
 	spec.CreatedBy = "m chen"
 	if _, err := New(spec, t0); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("creator with whitespace: %v", err)
+	}
+}
+
+// ---- round 2 ----
+
+// N2: a run that lost its lease must never roll back a flight another run owns.
+func TestStaleRunnerCannotRollBackPromotedFlight(t *testing.T) {
+	t.Parallel()
+	r, f := observeReady(t, nil)
+	entered, proceed := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	r.exec.onApply = func(_ context.Context, s Step) error {
+		if s.ID != "p2" {
+			return nil
+		}
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			close(entered)
+			<-proceed
+			return errors.New("directory timeout") // the stale run's Apply finally fails
+		}
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.runner.Promote(bg, f.ID, "mchen", "go") }()
+	<-entered
+	r.clk.Advance(DefaultLeaseTTL + time.Second)
+	if out, err := r.runner.Resume(bg, f.ID, "mchen", "takeover"); err != nil || out != OutcomePromoted {
+		t.Fatalf("takeover: %v %v", out, err)
+	}
+	close(proceed)
+	if err := <-done; !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("stale run: %v", err)
+	}
+	got := r.load(f.ID)
+	if got.Stage != StagePromoted || got.Rollback != nil || len(r.exec.only("rollback:")) != 0 {
+		t.Fatalf("stale run rolled back a promoted flight: %s rollback=%v calls=%v", got.Stage, got.Rollback, r.exec.callList())
+	}
+}
+
+func TestStaleRunnerStopsMidRollbackBeforeEachUndo(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	f := r.create(testSpec())
+	r.exec.failApply["c2"] = errors.New("boom")
+	r.exec.onRollback = func(context.Context, Step) { r.clk.Advance(DefaultLeaseTTL + time.Second) } // lease expires during the first undo
+	err := r.runner.Start(bg, f.ID, "mchen", "go")
+	if !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("got %v", err)
+	}
+	eq(t, len(r.exec.only("rollback:")), 1) // c1's undo never ran
+	eq(t, r.stage(f.ID), StageCanary)
+}
+
+// N3: Hold stops a running Watch and frees the lease; Rollback preempts.
+func gatedWatch(t *testing.T, r *rig, id string, at int) (hit, cont chan struct{}, out chan Outcome) {
+	t.Helper()
+	hit, cont, out = make(chan struct{}), make(chan struct{}), make(chan Outcome, 1)
+	r.met.hook = func(calls int) {
+		if calls == at {
+			close(hit)
+			<-cont
+		}
+	}
+	go func() {
+		o, err := r.runner.Watch(bg, id)
+		if err != nil {
+			t.Error(err)
+		}
+		out <- o
+	}()
+	return hit, cont, out
+}
+
+func startedRig(t *testing.T, pol Policy) (*rig, *Flight) {
+	t.Helper()
+	r := newRig(t, pol)
+	f := r.create(testSpec())
+	if err := r.runner.Start(bg, f.ID, "mchen", "go"); err != nil {
+		t.Fatal(err)
+	}
+	return r, f
+}
+
+func TestHoldStopsWatchAndFreesLease(t *testing.T) {
+	t.Parallel()
+	r, f := startedRig(t, nil)
+	hit, cont, out := gatedWatch(t, r, f.ID, 3)
+	<-hit
+	if err := r.runner.Hold(bg, f.ID, "sam", "something odd"); err != nil {
+		t.Fatal(err)
+	}
+	close(cont)
+	if o := <-out; o != OutcomeHeld {
+		t.Fatalf("outcome %s", o)
+	}
+	if r.met.calls > 4 {
+		t.Fatalf("watch kept evaluating after the hold: %d calls", r.met.calls)
+	}
+	if r.load(f.ID).LeaseToken != "" {
+		t.Fatal("lease still held")
+	}
+	if err := r.runner.Rollback(bg, f.ID, "sam", "back it out"); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, r.stage(f.ID), StageRolledBack)
+}
+
+func TestHoldThenRollbackSucceedsWhileWatching(t *testing.T) {
+	t.Parallel()
+	r, f := startedRig(t, nil)
+	hit, cont, out := gatedWatch(t, r, f.ID, 3)
+	<-hit
+	if err := r.runner.Hold(bg, f.ID, "sam", "stop"); err != nil {
+		t.Fatal(err)
+	}
+	rb := make(chan error, 1)
+	go func() { rb <- r.runner.Rollback(bg, f.ID, "sam", "emergency") }()
+	time.Sleep(10 * time.Millisecond) // let the rollback start waiting for the lease
+	close(cont)
+	if err := <-rb; err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if o := <-out; o != OutcomeHeld && o != OutcomePreempted {
+		t.Fatalf("watch outcome %s", o)
+	}
+	got := r.load(f.ID)
+	eq(t, got.Stage, StageRolledBack)
+	eq(t, got.PreemptBy, "")
+	eq(t, got.History[len(got.History)-1].Actor, "sam")
+}
+
+func TestRollbackPreemptsWatchWithoutHold(t *testing.T) {
+	t.Parallel()
+	r, f := startedRig(t, nil)
+	hit, cont, out := gatedWatch(t, r, f.ID, 3)
+	<-hit
+	rb := make(chan error, 1)
+	go func() { rb <- r.runner.Rollback(bg, f.ID, "sam", "emergency") }()
+	for r.load(f.ID).PreemptBy == "" { // the request is recorded through the store
+		time.Sleep(time.Millisecond)
+	}
+	close(cont)
+	if err := <-rb; err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if o := <-out; o != OutcomePreempted {
+		t.Fatalf("watch outcome %s", o)
+	}
+	eq(t, r.stage(f.ID), StageRolledBack)
+}
+
+func TestPreemptRequiresAuthorizationAndBoundsTheWait(t *testing.T) {
+	t.Parallel()
+	pol := policyFunc(func(q AuthzRequest) error {
+		if q.To == StageRolledBack && q.Actor == "mallory" {
+			return errors.New("no")
+		}
+		return nil
+	})
+	r, f := startedRig(t, pol)
+	hit, cont, out := gatedWatch(t, r, f.ID, 3)
+	<-hit
+	if err := r.runner.Rollback(bg, f.ID, "mallory", "dos"); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("got %v", err)
+	}
+	if r.load(f.ID).PreemptBy != "" {
+		t.Fatal("an unauthorized actor stopped the watch")
+	}
+	// A wedged holder: the authorized request is recorded but the wait ends.
+	if err := r.runner.Rollback(bg, f.ID, "sam", "emergency"); !errors.Is(err, ErrLeased) {
+		t.Fatalf("got %v", err)
+	}
+	if r.load(f.ID).PreemptBy != "sam" {
+		t.Fatal("request not recorded")
+	}
+	close(cont)
+	if o := <-out; o != OutcomePreempted {
+		t.Fatalf("outcome %s", o)
+	}
+	// The next claim clears a stale request.
+	if _, err := r.runner.Resume(bg, f.ID, "mchen", "go on"); err != nil {
+		t.Fatal(err)
+	}
+	if r.load(f.ID).PreemptBy != "" {
+		t.Fatal("stale preempt request survived a new claim")
+	}
+	// Preempting a finished flight is refused; so is a missing one.
+	if err := r.runner.Rollback(bg, "FLT-404", "sam", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, _, err := r.runner.preempt(bg, "FLT-404", "sam", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if err := r.runner.Rollback(bg, f.ID, "sam", "again"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.runner.preempt(bg, f.ID, "sam", "x"); !errors.Is(err, ErrTerminal) {
+		t.Fatalf("preempt of an ended flight: %v", err)
+	}
+	ctx, cancel := context.WithCancel(bg)
+	cancel()
+	g := r.create(func() Spec { s := testSpec(); s.ID = "FLT-9"; return s }())
+	if _, release, err := r.runner.claim(bg, g.ID); err == nil {
+		defer func() { _ = release() }()
+		if _, _, err := r.runner.preempt(ctx, g.ID, "sam", "x"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled preempt: %v", err)
+		}
+	}
+}
+
+// N10: the tick must fit inside the lease, and every tick renews it.
+func TestIntervalMustFitInsideLease(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	cfg := RunnerConfig{Engine: r.eng, Store: r.store, Executor: r.exec, Metrics: r.met}
+	for iv, ttl := range map[time.Duration]time.Duration{6 * time.Minute: 0, 2 * time.Minute: 5 * time.Minute, time.Minute: 2 * time.Minute} {
+		c := cfg
+		c.Interval, c.LeaseTTL = iv, ttl
+		if _, err := NewRunner(c); err == nil {
+			t.Fatalf("interval %s ttl %s accepted", iv, ttl)
+		}
+	}
+	c := cfg
+	c.Interval, c.LeaseTTL = 100*time.Second, 5*time.Minute
+	if _, err := NewRunner(c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEveryTickRenewsTheLease(t *testing.T) {
+	t.Parallel()
+	r, f := startedRig(t, nil)
+	var seen []time.Time
+	r.met.hook = func(int) { seen = append(seen, r.load(f.ID).LeaseExpires) }
+	if out, err := r.runner.Watch(bg, f.ID); err != nil || out != OutcomeEligible {
+		t.Fatalf("%v %v", out, err)
+	}
+	if len(seen) < 10 {
+		t.Fatalf("only %d ticks", len(seen))
+	}
+	for i := 1; i < len(seen); i++ {
+		if !seen[i].After(seen[i-1]) {
+			t.Fatalf("lease not renewed at tick %d", i)
+		}
+	}
+}
+
+// Round-1 #3 residual: an interrupted promotion is re-checked on resume.
+func TestResumeRechecksPromotionEligibility(t *testing.T) {
+	t.Parallel()
+	r, f := observeReady(t, nil)
+	ctx, cancel := context.WithCancel(bg)
+	defer cancel()
+	r.exec.onApply = func(ctx context.Context, s Step) error {
+		if s.ID == "p2" {
+			cancel()
+			return ctx.Err()
+		}
+		return nil
+	}
+	if err := r.runner.Promote(ctx, f.ID, "mchen", "go"); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	r.exec.onApply = nil
+	stored := r.load(f.ID)
+	stored.Gates[0].Status = GateWarn
+	if err := r.store.Save(bg, stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.runner.Resume(bg, f.ID, "mchen", "go"); !errors.Is(err, ErrNotEligible) {
+		t.Fatalf("got %v", err)
+	}
+	eq(t, r.stage(f.ID), StageObserve)
+	stored = r.load(f.ID)
+	stored.Gates[0].Status = GateOK
+	if err := r.store.Save(bg, stored); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := r.runner.Resume(bg, f.ID, "mchen", "go"); err != nil || out != OutcomePromoted {
+		t.Fatalf("%v %v", out, err)
+	}
+}
+
+// EventTypes must list every EventType constant declared in events.go.
+func TestEventTypesIsComplete(t *testing.T) {
+	t.Parallel()
+	file, err := parser.ParseFile(token.NewFileSet(), "events.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var declared []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok {
+			return true
+		}
+		if id, ok := vs.Type.(*ast.Ident); ok && id.Name == "EventType" {
+			for i, name := range vs.Names {
+				if lit, ok := vs.Values[i].(*ast.BasicLit); ok {
+					declared = append(declared, strings.Trim(lit.Value, `"`))
+				} else {
+					t.Fatalf("%s is not a literal", name.Name)
+				}
+			}
+		}
+		return true
+	})
+	listed := make([]string, 0, len(EventTypes()))
+	for _, e := range EventTypes() {
+		listed = append(listed, string(e))
+	}
+	slices.Sort(declared)
+	slices.Sort(listed)
+	if !slices.Equal(declared, listed) || len(declared) < 18 {
+		t.Fatalf("EventTypes is out of date:\n declared %v\n listed   %v", declared, listed)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -43,6 +44,9 @@ const (
 	OutcomeHeld Outcome = "held"
 	// OutcomeRolledBack means the flight was rolled back.
 	OutcomeRolledBack Outcome = "rolled_back"
+	// OutcomePreempted means an operator asked the run to stop (a rollback is
+	// waiting for the lease).
+	OutcomePreempted Outcome = "preempted"
 	// OutcomePromoted means the flight was promoted.
 	OutcomePromoted Outcome = "promoted"
 )
@@ -120,6 +124,7 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 			return fmt.Errorf("%w: held by %s until %s", ErrLeased, f.LeaseToken, f.LeaseExpires.Format(time.RFC3339))
 		}
 		f.LeaseToken, f.LeaseExpires = tok, now.Add(r.cfg.LeaseTTL)
+		f.PreemptBy, f.PreemptReason = "", ""
 		return nil
 	})
 	if err != nil {
@@ -163,6 +168,10 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	}
 	if cfg.Owner == "" {
 		cfg.Owner = "runner"
+	}
+	// The lease is renewed once per tick, so a tick must fit well inside it.
+	if cfg.Interval > cfg.LeaseTTL/3 {
+		return nil, fmt.Errorf("flight: interval %s must not exceed a third of the lease TTL %s", cfg.Interval, cfg.LeaseTTL)
 	}
 	return &Runner{cfg: cfg}, nil
 }
@@ -428,6 +437,15 @@ func (r *Runner) beginRollback(ctx context.Context, id, actor, reason string) er
 	// Rollback must finish even if the caller's context is canceled.
 	dctx := context.WithoutCancel(ctx)
 	f, err := r.mutate(dctx, id, func(f *Flight) error {
+		// A run that lost its lease, or a flight that already ended, must
+		// never start a rollback: its side effects would hit a flight that
+		// someone else now owns.
+		if err := r.touchLease(dctx, f); err != nil {
+			return err
+		}
+		if f.Stage.Terminal() {
+			return refuse(f, StageRolledBack, ErrTerminal, "flight already ended")
+		}
 		if f.Rollback == nil {
 			f.Rollback = &RollbackState{Actor: actor, Reason: reason, Started: r.cfg.Engine.clock.Now()}
 		}
@@ -464,14 +482,8 @@ func (r *Runner) finishRollback(ctx context.Context, id string) error {
 		if !ok {
 			return fmt.Errorf("%w: applied step %q is not in the plan", ErrInvalid, sid)
 		}
-		if s.Irreversible {
-			sinkErrs = append(sinkErrs, r.emit(ctx, f, EventStepIrreversible, func(e *Event) { e.StepID = sid }))
-		} else {
-			if err := r.cfg.Executor.Rollback(ctx, s); err != nil {
-				fe := r.emit(ctx, f, EventStepFailed, func(e *Event) { e.StepID = sid; e.Err = "rollback: " + err.Error() })
-				return errors.Join(fmt.Errorf("%w: step %q: %w", ErrRollbackPending, sid, err), fe)
-			}
-			sinkErrs = append(sinkErrs, r.emit(ctx, f, EventStepRolledBack, func(e *Event) { e.StepID = sid }))
+		if err := r.undoStep(ctx, id, f, s, &sinkErrs); err != nil {
+			return err
 		}
 		if _, err := r.mutate(ctx, id, func(f *Flight) error {
 			if err := r.touchLease(ctx, f); err != nil {
@@ -493,6 +505,41 @@ func (r *Runner) finishRollback(ctx context.Context, id string) error {
 		return r.cfg.Engine.transitionPreauthorized(ctx, f, StageRolledBack, f.Rollback.Actor, f.Rollback.Reason)
 	})
 	return errors.Join(append(sinkErrs, err)...)
+}
+
+// undoStep rolls one applied step back (or records that it cannot be undone),
+// after renewing the lease. Audit failures are collected in sinkErrs.
+func (r *Runner) undoStep(ctx context.Context, id string, f *Flight, s Step, sinkErrs *[]error) error {
+	sid := s.ID
+	if s.Irreversible {
+		*sinkErrs = append(*sinkErrs, r.emit(ctx, f, EventStepIrreversible, func(e *Event) { e.StepID = sid }))
+		return nil
+	}
+	if err := r.leaseCheckpoint(ctx, id); err != nil {
+		return err
+	}
+	if err := r.cfg.Executor.Rollback(ctx, s); err != nil {
+		fe := r.emit(ctx, f, EventStepFailed, func(e *Event) { e.StepID = sid; e.Err = "rollback: " + err.Error() })
+		return errors.Join(fmt.Errorf("%w: step %q: %w", ErrRollbackPending, sid, err), fe)
+	}
+	*sinkErrs = append(*sinkErrs, r.emit(ctx, f, EventStepRolledBack, func(e *Event) { e.StepID = sid }))
+	return nil
+}
+
+// leaseCheckpoint renews the caller's lease (compare-and-set through the
+// store) and refuses when the lease was lost or the flight ended. Side effects
+// that undo changes call it first, so a stale run does nothing.
+func (r *Runner) leaseCheckpoint(ctx context.Context, id string) error {
+	_, err := r.mutate(ctx, id, func(f *Flight) error {
+		if err := r.touchLease(ctx, f); err != nil {
+			return err
+		}
+		if f.Stage.Terminal() {
+			return refuse(f, StageRolledBack, ErrTerminal, "flight already ended")
+		}
+		return nil
+	})
+	return err
 }
 
 // unmarkRolledBack removes sid from the rollback's Done list so that the next
@@ -541,8 +588,69 @@ func (r *Runner) verifyRollback(ctx context.Context, id string) (sinkErr, err er
 
 // Rollback rolls a Canary or Observe flight back on an operator's request. It
 // is allowed while the flight is held.
+//
+// If another run holds the lease (typically a Watch), the operator's request
+// is authorized, recorded on the flight through a revision-checked write
+// (PreemptBy), and the call waits up to two intervals for the run to notice
+// at its next tick, stop and release the lease. A held flight stops its
+// watcher the same way. If the lease is still busy after the wait, the call
+// returns ErrLeased.
 func (r *Runner) Rollback(ctx context.Context, id, actor, reason string) error {
-	return r.withLease(ctx, id, func(ctx context.Context) error { return r.rollback(ctx, id, actor, reason) })
+	lctx, release, err := r.claim(ctx, id)
+	if errors.Is(err, ErrLeased) {
+		lctx, release, err = r.preempt(ctx, id, actor, reason)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	return r.rollback(lctx, id, actor, reason)
+}
+
+// preemptSpinLimit bounds the wait for runs on a clock that does not advance
+// by itself (tests); with a real clock the two-interval deadline ends it first.
+const preemptSpinLimit = 5000
+
+func (r *Runner) preempt(ctx context.Context, id, actor, reason string) (context.Context, func() error, error) {
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if f.Stage.Terminal() {
+		return ctx, nil, refuse(f, StageRolledBack, ErrTerminal, "flight already ended")
+	}
+	if err := r.cfg.Engine.Authorize(ctx, f, StageRolledBack, actor, reason); err != nil {
+		return ctx, nil, err
+	}
+	if _, err := r.mutate(ctx, id, func(f *Flight) error {
+		if f.Stage.Terminal() {
+			return refuse(f, StageRolledBack, ErrTerminal, "flight already ended")
+		}
+		f.PreemptBy, f.PreemptReason = actor, reason
+		return nil
+	}); err != nil {
+		return ctx, nil, err
+	}
+	deadline := r.cfg.Engine.clock.Now().Add(2 * r.cfg.Interval)
+	tk := r.cfg.Engine.clock.NewTicker(max(r.cfg.Interval/10, time.Millisecond))
+	defer tk.Stop()
+	for range preemptSpinLimit {
+		lctx, release, err := r.claim(ctx, id)
+		if !errors.Is(err, ErrLeased) {
+			return lctx, release, err
+		}
+		if !r.cfg.Engine.clock.Now().Before(deadline) {
+			return ctx, nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx, nil, ctx.Err()
+		case <-tk.C():
+			runtime.Gosched()
+			time.Sleep(20 * time.Microsecond)
+		}
+	}
+	return ctx, nil, ErrLeased
 }
 
 func (r *Runner) rollback(ctx context.Context, id, actor, reason string) error {
@@ -619,6 +727,15 @@ func (r *Runner) watchOnce(ctx context.Context, id string) (Outcome, bool, error
 	}
 	if out, final, err := watchStage(f); final {
 		return out, true, err
+	}
+	// A hold or an operator's rollback request ends the watch at once so the
+	// lease is released; breach handling resumes when the flight is released
+	// and watched again.
+	if f.PreemptBy != "" {
+		return OutcomePreempted, true, nil
+	}
+	if f.Held {
+		return OutcomeHeld, true, nil
 	}
 	now := r.cfg.Engine.clock.Now()
 	ev, err := r.evaluateGates(ctx, id, f, now)
@@ -786,15 +903,9 @@ func (r *Runner) runPromotion(ctx context.Context, id, actor, reason string) err
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if f.Held {
-			return refuse(f, StagePromoted, ErrHeld, "held by "+f.HeldBy)
-		}
-		next, found := Step{}, false
-		for _, s := range f.PromotePlan() {
-			if !contains(f.Verified, s.ID) {
-				next, found = s, true
-				break
-			}
+		next, found, err := r.nextPromotionStep(f)
+		if err != nil {
+			return err
 		}
 		if !found {
 			_, err := r.mutate(ctx, id, func(f *Flight) error {
@@ -806,6 +917,23 @@ func (r *Runner) runPromotion(ctx context.Context, id, actor, reason string) err
 			return r.failStep(ctx, id, err)
 		}
 	}
+}
+
+// nextPromotionStep re-checks, before every step, that the flight is not held
+// and is still eligible, and returns the first promotion step not yet verified.
+func (r *Runner) nextPromotionStep(f *Flight) (Step, bool, error) {
+	if f.Held {
+		return Step{}, false, refuse(f, StagePromoted, ErrHeld, "held by "+f.HeldBy)
+	}
+	if !f.Eligible(r.cfg.Engine.clock.Now()) {
+		return Step{}, false, refuse(f, StagePromoted, ErrNotEligible, "watch window open or gates not ok")
+	}
+	for _, s := range f.PromotePlan() {
+		if !contains(f.Verified, s.ID) {
+			return s, true, nil
+		}
+	}
+	return Step{}, false, nil
 }
 
 // Resume continues a stored flight from wherever the previous run stopped:

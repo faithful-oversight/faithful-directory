@@ -60,7 +60,8 @@ type Drift struct {
 //
 // An object reachable through a grant is governed by the intent when some
 // permit rule names the grant's role and action, or when the grant's action
-// (and the object's type) falls inside a declared Governs scope; the latter
+// (and the object's type) falls inside the Governs scopes (by default the
+// actions and resource types of the permit rules); the latter
 // catches principals the intent never names. An object is drift when either
 //
 //   - a forbid rule covers it (governed or not): the rule's role (if any), action and resource
@@ -112,13 +113,29 @@ func CheckDrift(ctx context.Context, in *Intent, st DirectoryState) ([]Drift, er
 	return out, nil
 }
 
+// effectiveGoverns returns the declared Governs scopes, or, when the intent
+// declares none, the union of (actions, resource type) of its permit rules, so
+// that principals the intent never names are checked by default.
+func effectiveGoverns(in *Intent) []Scope {
+	if len(in.Governs) > 0 {
+		return in.Governs
+	}
+	var out []Scope
+	for _, r := range in.Rules {
+		if r.Effect != EffectForbid {
+			out = append(out, Scope{Actions: r.Actions, ResourceType: r.ResourceType})
+		}
+	}
+	return out
+}
+
 func governed(in *Intent, g Grant, o Object) bool {
 	for _, r := range in.Rules {
 		if r.Effect != EffectForbid && r.PrincipalRole != "" && has(g.Roles, r.PrincipalRole) && has(r.Actions, g.Action) {
 			return true
 		}
 	}
-	for _, sc := range in.Governs {
+	for _, sc := range effectiveGoverns(in) {
 		if has(sc.Actions, g.Action) && (sc.ResourceType == "" || o.Type == "" || o.Type == sc.ResourceType) {
 			return true
 		}

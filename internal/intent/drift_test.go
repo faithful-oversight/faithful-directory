@@ -40,8 +40,6 @@ func TestDriftINT014HelpDeskCanResetDomainAdmins(t *testing.T) {
 			Objects: []Object{person("CN=jdoe,OU=Staff,DC=hq", 2), person("CN=asmith,OU=Staff,DC=hq", 2)}},
 		{Principal: "HD-Operators", Roles: []string{"helpdesk"}, Action: "unlock", Right: "Unlock Account", Scope: "OU=Staff,DC=hq",
 			Objects: []Object{person("CN=jdoe,OU=Staff,DC=hq", 2)}},
-		// Not in this intent's scope: different role, different action.
-		{Principal: "Backup-Operators", Roles: []string{"backup"}, Action: "reset", Scope: "OU=Admins,DC=hq", Objects: admins()},
 		{Principal: "HD-Operators", Roles: []string{"helpdesk"}, Action: "readLogs", Scope: "OU=Admins,DC=hq", Objects: admins()},
 	}}
 	got, err := CheckDrift(context.Background(), in, st)
@@ -285,5 +283,42 @@ func TestGovernsValidationAndVersioning(t *testing.T) {
 	out, _ := next.Marshal()
 	if back, err := ParseBytes(out); err != nil || len(back.Governs) != 1 {
 		t.Fatalf("round trip: %v", err)
+	}
+}
+
+// N12: with no governs block, the permit rules' actions and resource types are
+// governed by default, so out-of-intent principals are found.
+func TestDriftDefaultGovernsFromPermitRules(t *testing.T) {
+	t.Parallel()
+	in := load(t, "INT-014") // declares no governs
+	if len(in.Governs) != 0 {
+		t.Fatal("sample must omit governs")
+	}
+	got, err := CheckDrift(context.Background(), in, fakeState{grants: []Grant{
+		{Principal: "Domain Users", Roles: []string{"everyone"}, Action: "reset", Right: "Reset Password", Scope: "OU=Admins,DC=hq", Objects: admins()},
+		{Principal: "Backup-Operators", Roles: []string{"backup"}, Action: "unlock", Scope: "OU=Admins,DC=hq", Objects: admins()},
+		{Principal: "Domain Users", Roles: []string{"everyone"}, Action: "readLogs", Scope: "OU=Admins,DC=hq", Objects: admins()},
+		{Principal: "Everyone", Roles: []string{"everyone"}, Action: "reset", Scope: "OU=PCs", Objects: []Object{{DN: "pc1", Type: "Computer"}}},
+		{Principal: "HD-Operators", Roles: []string{"helpdesk"}, Action: "reset", Scope: "OU=Staff", Objects: []Object{person("jdoe", 2)}},
+	}})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%d drifts, err %v: %+v", len(got), err, got)
+	}
+	if got[0].Objects[1] != "Backup-Operators" || got[1].Objects[1] != "Domain Users" {
+		t.Fatalf("%v %v", got[0].Objects, got[1].Objects)
+	}
+	// Explicit governs replaces the default.
+	in.Governs = []Scope{{Actions: []string{"readLogs"}}}
+	got, _ = CheckDrift(context.Background(), in, fakeState{grants: []Grant{
+		{Principal: "Domain Users", Roles: []string{"everyone"}, Action: "reset", Scope: "S", Objects: admins()},
+		{Principal: "Domain Users", Roles: []string{"everyone"}, Action: "readLogs", Scope: "S", Objects: admins()},
+	}})
+	if len(got) != 1 || got[0].ProposedFix.Plan[0].Params["action"] != "readLogs" {
+		t.Fatalf("%+v", got)
+	}
+	// Forbid rules alone add no default governance.
+	only := &Intent{ID: "INT-016", Version: 1, Sentence: "s", Owner: "o", CreatedAt: now, Rules: []Rule{{Effect: EffectForbid, PrincipalRole: "x", Actions: []string{"a"}}}}
+	if g := effectiveGoverns(only); len(g) != 0 {
+		t.Fatalf("%v", g)
 	}
 }

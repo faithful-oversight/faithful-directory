@@ -221,6 +221,11 @@ type Flight struct {
 	LeaseToken   string    `json:"lease_token,omitempty"`
 	LeaseExpires time.Time `json:"lease_expires,omitzero"`
 
+	// PreemptBy and PreemptReason record an authorized operator's request that
+	// the run holding the lease stop at its next tick (see Runner.Rollback).
+	PreemptBy     string `json:"preempt_by,omitempty"`
+	PreemptReason string `json:"preempt_reason,omitempty"`
+
 	// Rev is the optimistic-concurrency revision owned by the Store.
 	Rev int64 `json:"rev"`
 }
