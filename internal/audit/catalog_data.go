@@ -53,6 +53,14 @@ const (
 	ActionFlightPromote       Action = "flight.promote"
 	ActionFlightRollback      Action = "flight.rollback"
 	ActionFlightHold          Action = "flight.hold"
+	ActionFlightApprove       Action = "flight.approve"
+	ActionFlightRelease       Action = "flight.release"
+	ActionFlightResume        Action = "flight.resume"
+	ActionFlightDeny          Action = "flight.deny"
+	ActionFlightStep          Action = "flight.step"
+	ActionFlightRollbackStart Action = "flight.rollback.start"
+	ActionFlightRollbackCheck Action = "flight.rollback.verify"
+	ActionFlightGate          Action = "flight.gate"
 	ActionWorkflowChange      Action = "workflow.change"
 	ActionWorkflowRun         Action = "workflow.run"
 
@@ -363,6 +371,23 @@ func defaultSpecs() []ActionSpec {
 			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, FlightStageRequired: true}},
 		{ActionFlightHold, grpPolicy, "Flight held", clsAPIActivity, actOther("Flight Hold"), SeverityMedium, PurposeAccessManagement, retStandard,
 			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true}},
+		{ActionFlightApprove, grpPolicy, "Flight approved", clsAPIActivity, activity{3, nameUpdate}, SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, FlightStageRequired: true}},
+		{ActionFlightRelease, grpPolicy, "Flight released from hold", clsAPIActivity, activity{3, nameUpdate}, SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true}},
+		{ActionFlightResume, grpPolicy, "Flight resumed", clsAPIActivity, activity{3, nameUpdate}, SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, FlightStageRequired: true}},
+		{ActionFlightDeny, grpPolicy, "Flight denied", clsAPIActivity, actOther("Flight Deny"), SeverityMedium, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, Statuses: []Status{StatusDenied}}},
+		{ActionFlightStep, grpPolicy, "Flight step", clsAPIActivity, activity{3, nameUpdate}, SeverityLow, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, FlightStageRequired: true,
+				Statuses: []Status{StatusSuccess, StatusPending, StatusFailure}}},
+		{ActionFlightRollbackStart, grpPolicy, "Flight rollback started", clsAPIActivity, actOther("Flight Rollback Start"), SeverityHigh, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, FlightStageRequired: true, Statuses: []Status{StatusPending}}},
+		{ActionFlightRollbackCheck, grpPolicy, "Flight rollback verified", clsAPIActivity, actOther("Flight Rollback Verify"), SeverityHigh, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, FlightStageRequired: true, Statuses: []Status{StatusSuccess, StatusFailure}}},
+		{ActionFlightGate, grpPolicy, "Flight gates evaluated", clsAPIActivity, activity{2, "Read"}, SeverityInformational, PurposeAccessManagement, retStandard,
+			Rules{Targets: TargetsRequired, TargetTypes: flightT, FlightRequired: true, FlightStageRequired: true, Statuses: []Status{StatusSuccess, StatusFailure}}},
 		{ActionWorkflowChange, grpPolicy, "Workflow changed", clsAPIActivity, activity{3, nameUpdate}, SeverityMedium, PurposeAccessManagement, retStandard,
 			Rules{Targets: TargetsRequired, TargetTypes: []TargetType{TargetSetting, TargetIntent}, Changes: ChangesRequired}},
 		{ActionWorkflowRun, grpPolicy, "Workflow run", clsAPIActivity, actOther("Workflow Run"), SeverityLow, PurposeAccessManagement, retStandard,
@@ -501,5 +526,9 @@ func DefaultSecretAttributes() []string {
 		"msDS-ManagedPassword", "msDS-ManagedPasswordId", "msDS-ManagedPasswordPreviousId",
 		"msDS-KeyCredentialLink", "msTPM-OwnerInformation", "msTPM-TpmInformationForComputer",
 		"password", "passwordProfile", "credentials",
+		// Inter-forest trust passwords, LSA secret objects, PKCS#12 bundles
+		// (private keys) and Entra temporary access passes.
+		"trustAuthIncoming", "trustAuthOutgoing", "initialAuthIncoming", "initialAuthOutgoing",
+		"currentValue", "priorValue", "userPKCS12", "temporaryAccessPass",
 	}
 }

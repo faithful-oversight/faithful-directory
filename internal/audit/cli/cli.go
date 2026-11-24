@@ -93,6 +93,7 @@ type verifyArgs struct {
 	expectHead                  string
 	minCheckpointSeq            uint64
 	allowUnanchored             uint64
+	keyID                       string
 }
 
 func parseVerifyArgs(args []string, stderr io.Writer) (verifyArgs, int, bool) {
@@ -101,7 +102,8 @@ func parseVerifyArgs(args []string, stderr io.Writer) (verifyArgs, int, bool) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&a.events, "events", "", "events file (JSON Lines), required")
 	fs.StringVar(&a.checkpoints, "checkpoints", "", "checkpoints file (JSON Lines), required")
-	fs.StringVar(&a.pubkey, "pubkey", "", "checkpoint public keys, required: a PEM Ed25519 public key (trusted for every key id), or lines of '<key_id> <hex or base64 raw key>'")
+	fs.StringVar(&a.pubkey, "pubkey", "", "checkpoint public keys, required: a PEM Ed25519 public key (trusted for ONE key id, see --key-id), or lines of '<key_id> <hex or base64 raw key>'")
+	fs.StringVar(&a.keyID, "key-id", "", "with a PEM --pubkey: the key id that key stands for. Every checkpoint and event must carry exactly this key id. Without it, the first checkpoint's key id is used, and every other record must match it")
 	fs.StringVar(&a.pseudonymKey, "pseudonym-key", "", "file holding the pseudonymization key as hex or base64; needed to verify full-form events that carry personal data")
 	fs.StringVar(&a.pseudonymID, "pseudonym-key-id", "", "key id of the pseudonymization key; required with --pseudonym-key")
 	fs.Uint64Var(&a.anchorSeq, "anchor-seq", 0, "start mid-chain: sequence number of the last trusted event (with --anchor-hash)")

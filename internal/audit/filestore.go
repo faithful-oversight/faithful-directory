@@ -32,74 +32,98 @@ type FileStore struct {
 	closed     bool
 }
 
-// OpenFileStore opens, creating if absent, the two files with mode 0600.
+// OpenFileStore opens, creating if absent, the two files with mode 0600. An
+// existing file is accepted only if it is a regular file with no group or
+// world permissions, owned by the current user, with a single link; it is
+// opened without following symlinks and checked on the opened handle. Both
+// files are locked, so one process (one store) owns a file set: a second
+// store over either file fails with ErrLocked.
 func OpenFileStore(eventsPath, checkpointsPath string) (*FileStore, error) {
 	if eventsPath == "" || checkpointsPath == "" || eventsPath == checkpointsPath {
 		return nil, errors.New("audit: need two distinct file paths")
 	}
-	for _, p := range []string{eventsPath, checkpointsPath} {
-		if err := checkTerminated(p); err != nil {
-			return nil, err
-		}
-	}
 	s := &FileStore{eventsPath: eventsPath, cpPath: checkpointsPath}
 	var err error
-	if s.events, err = openAppend(eventsPath); err != nil {
+	if s.events, err = openStoreFile(eventsPath); err != nil {
 		return nil, err
 	}
-	if err := lockFile(s.events); err != nil {
-		_ = s.events.Close()
-		return nil, fmt.Errorf("audit: locking %s: %w", eventsPath, err)
-	}
-	if s.cps, err = openAppend(checkpointsPath); err != nil {
+	if s.cps, err = openStoreFile(checkpointsPath); err != nil {
 		_ = s.events.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-func openAppend(path string) (*os.File, error) {
-	_, statErr := os.Stat(path)
-	created := errors.Is(statErr, os.ErrNotExist)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) // #nosec G304 -- caller-supplied ledger path
+// openStoreFile opens path read-write for append, creating it private, then
+// checks the handle, locks it and refuses a file that ends mid-record.
+func openStoreFile(path string) (*os.File, error) {
+	const flags = os.O_RDWR | os.O_APPEND | openFlags
+	created := true
+	f, err := os.OpenFile(path, flags|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- caller-supplied ledger path
+	if errors.Is(err, os.ErrExist) {
+		created = false
+		f, err = os.OpenFile(path, flags, 0) // #nosec G304 -- caller-supplied ledger path
+	}
 	if err != nil {
 		return nil, fmt.Errorf("audit: opening %s: %w", path, err)
 	}
+	fail := func(err error) (*os.File, error) {
+		_ = f.Close()
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return fail(fmt.Errorf("audit: stat %s: %w", path, err))
+	}
+	if err := checkStoreFile(fi, path); err != nil {
+		return fail(err)
+	}
+	if err := lockFile(f); err != nil {
+		return fail(fmt.Errorf("audit: locking %s: %w", path, err))
+	}
 	if created {
 		if err := syncDir(filepath.Dir(path)); err != nil {
-			_ = f.Close()
-			return nil, fmt.Errorf("audit: syncing directory of %s: %w", path, err)
+			return fail(fmt.Errorf("audit: syncing directory of %s: %w", path, err))
 		}
+	}
+	if err := checkTerminated(f, fi.Size(), path); err != nil {
+		return fail(err)
 	}
 	return f, nil
 }
 
 // checkTerminated returns ErrTruncated if the file is non-empty and does not
 // end in a newline.
-func checkTerminated(path string) error {
-	f, err := os.Open(path) // #nosec G304 -- caller-supplied ledger path
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("audit: opening %s: %w", path, err)
-	}
-	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil {
-		return fmt.Errorf("audit: stat %s: %w", path, err)
-	}
-	if st.Size() == 0 {
+func checkTerminated(f *os.File, size int64, path string) error {
+	if size == 0 {
 		return nil
 	}
 	var last [1]byte
-	if _, err := f.ReadAt(last[:], st.Size()-1); err != nil {
+	if _, err := f.ReadAt(last[:], size-1); err != nil {
 		return fmt.Errorf("audit: reading %s: %w", path, err)
 	}
 	if last[0] != '\n' {
 		return fmt.Errorf("%w: %s does not end in a newline", ErrTruncated, path)
 	}
 	return nil
+}
+
+// openChecked opens an existing ledger file for reading or repair, without
+// following symlinks, and checks the handle.
+func openChecked(path string, flag int) (*os.File, error) {
+	f, err := os.OpenFile(path, flag|openFlags, 0) // #nosec G304 -- caller-supplied ledger path
+	if err != nil {
+		return nil, fmt.Errorf("audit: opening %s: %w", path, err)
+	}
+	fi, err := f.Stat()
+	if err == nil {
+		err = checkStoreFile(fi, path)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // RepairTruncatedTail removes an incomplete final line, left by a crash in
@@ -109,9 +133,9 @@ func checkTerminated(path string) error {
 // store open, then reopen and let the ledger verify the chain. Complete
 // records are never touched.
 func RepairTruncatedTail(path string) (int64, error) {
-	f, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- caller-supplied ledger path
+	f, err := openChecked(path, os.O_RDWR)
 	if err != nil {
-		return 0, fmt.Errorf("audit: opening %s: %w", path, err)
+		return 0, err
 	}
 	defer func() { _ = f.Close() }()
 	if err := lockFile(f); err != nil {
@@ -216,9 +240,9 @@ func (s *FileStore) readLocked(ctx context.Context, path string, fn func(raw []b
 	if s.closed {
 		return ErrClosed
 	}
-	f, err := os.Open(path) // #nosec G304 -- path chosen at OpenFileStore
+	f, err := openChecked(path, os.O_RDONLY)
 	if err != nil {
-		return fmt.Errorf("audit: opening %s: %w", path, err)
+		return err
 	}
 	defer func() { _ = f.Close() }()
 	return scanJSONL(f, func(_ int, raw []byte) error {

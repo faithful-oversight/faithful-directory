@@ -9,6 +9,8 @@
 //
 //	fdirctl version
 //	fdirctl audit verify --events FILE --checkpoints FILE --pubkey FILE
+//	    [--key-id ID] [--expect-head SEQ:HASH] [--min-checkpoint-seq N]
+//	    [--allow-unanchored N]
 //	    [--pseudonym-key FILE --pseudonym-key-id ID]
 //	    [--anchor-seq N --anchor-hash HEX]
 //

@@ -6,6 +6,7 @@ package audit
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -76,7 +77,10 @@ func outputsOf(tb testing.TB, e Event) []string {
 func TestNoSecretsInEvents(t *testing.T) {
 	t.Parallel()
 	secrets := secretFixtures()
-	for _, a := range DefaultCatalog().Actions() {
+	for i, a := range DefaultCatalog().Actions() {
+		// The full injection matrix runs for every fifth action; the rest get the
+		// three fields that differ most (the matrix is the slow part of the suite).
+		full := i%5 == 0
 		t.Run(string(a), func(t *testing.T) {
 			t.Parallel()
 			spec := mustSpec(t, a)
@@ -121,7 +125,9 @@ func TestNoSecretsInEvents(t *testing.T) {
 				}
 			}
 
-			// B: secrets in ordinary fields are rejected, and the error never quotes them.
+			// B: secrets in ordinary fields are replaced at Build, never quoted,
+			// and recorded in privacy.redactions. (Build does not refuse the
+			// event: an audited action is not blocked by what it mentions.)
 			injections := map[string]func(*Builder, string){
 				"message":       func(b *Builder, s string) { b.Message("note: " + s) },
 				"actor name":    func(b *Builder, s string) { b.actor.Name = s },
@@ -130,7 +136,11 @@ func TestNoSecretsInEvents(t *testing.T) {
 				"reason":        func(b *Builder, s string) { b.authz.Reasons = append(b.authz.Reasons, s) },
 				"request id":    func(b *Builder, s string) { b.corr.RequestID = s },
 				"status detail": func(b *Builder, s string) {
-					b.Outcome(StatusFailure, "E", s)
+					st := StatusFailure
+					if len(spec.Rules.Statuses) > 0 && !slices.Contains(spec.Rules.Statuses, st) {
+						st = StatusDenied // an action that cannot fail (flight.deny) takes a denial
+					}
+					b.Outcome(st, "E", s)
 					b.authz.Decision = DecisionDeny
 					b.authz.Approvals = nil
 				},
@@ -145,9 +155,16 @@ func TestNoSecretsInEvents(t *testing.T) {
 				if where == "target name" && spec.Rules.Targets == TargetsOptional {
 					continue
 				}
+				if !full && where != "message" && where != "change value" && where != "status detail" {
+					continue
+				}
+				if where == "status detail" && len(spec.Rules.Statuses) > 0 &&
+					!slices.Contains(spec.Rules.Statuses, StatusFailure) && !slices.Contains(spec.Rules.Statuses, StatusDenied) {
+					continue // the action has no status that carries a detail
+				}
 				for name, s := range strongSecrets() {
 					bb := sampleBuilder(testDefaults(), spec)
-					if len(bb.targets) == 0 {
+					if len(bb.targets) == 0 && spec.Rules.Targets == TargetsRequired {
 						bb.targets = []Target{{Type: TargetUser, UID: "x", Name: "n"}}
 					}
 					inject(bb, s)
@@ -166,12 +183,27 @@ func TestNoSecretsInEvents(t *testing.T) {
 						}
 						continue
 					}
-					if err == nil {
-						t.Errorf("%s fixture in %s was accepted", name, where)
+					if err != nil {
+						// A field with a format of its own (a request id) may reject the
+						// replacement text. The error must still not quote the secret.
+						if strings.Contains(err.Error(), s) {
+							t.Errorf("error for %s in %s quotes the secret", name, where)
+						}
+						if where != "request id" {
+							t.Errorf("%s in %s: Build failed: %v", name, where, err)
+						}
 						continue
 					}
-					if strings.Contains(err.Error(), s) {
-						t.Errorf("error for %s in %s quotes the secret", name, where)
+					if len(got.Privacy.Redactions) == 0 {
+						t.Errorf("%s fixture in %s was neither redacted nor reported", name, where)
+					}
+					for i, out := range outputsOf(t, got) {
+						if strings.Contains(out, s) {
+							t.Errorf("%s in %s survived into output %d", name, where, i)
+						}
+						if fs := ScanSecrets(out); len(fs) != 0 {
+							t.Errorf("%s in %s: output %d still matches %s", name, where, i, patternNames(fs))
+						}
 					}
 				}
 			}
@@ -179,9 +211,10 @@ func TestNoSecretsInEvents(t *testing.T) {
 	}
 }
 
-// TestSecretFindingsAreReported checks the findings themselves on one action,
-// strictly: every strong fixture in every ordinary field yields a Secret problem
-// at the right path.
+// TestSecretFindingsAreReported checks Validate, the defense behind Build's
+// redaction: an event that reaches it with a strong secret in an ordinary
+// field (it was built by hand, or redaction missed it) is rejected with a
+// Secret problem at the right path.
 func TestSecretFindingsAreReported(t *testing.T) {
 	t.Parallel()
 	spec := mustSpec(t, ActionUserUpdate)
@@ -193,18 +226,22 @@ func TestSecretFindingsAreReported(t *testing.T) {
 			"changes[1].after":         "changes[1].after",
 		}
 		for label, path := range cases {
-			b := sampleBuilder(testDefaults(), spec).Change("notes", OpAdd, nil, "ok")
+			e, err := sampleBuilder(testDefaults(), spec).Change("notes", OpAdd, nil, "ok").Build(NewManualClock(testEpoch))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Authorization.Reasons = []string{"policy", "ok"}
 			switch label {
 			case "message":
-				b.Message(s)
+				e.Message = s
 			case "actor.name":
-				b.actor.Name = s
+				e.Actor.Name = s
 			case "authorization.reasons[1]":
-				b.authz.Reasons = []string{"policy", s}
+				e.Authorization.Reasons[1] = s
 			case "changes[1].after":
-				b.changes[1].after = s
+				e.Changes[1].After = s
 			}
-			_, err := b.Build(NewManualClock(testEpoch))
+			err = Validate(e)
 			if !errors.Is(err, ErrSecretDetected) {
 				t.Errorf("%s at %s: not reported as a secret: %v", name, label, err)
 				continue

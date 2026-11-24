@@ -5,7 +5,22 @@
 
 package audit
 
-import "os"
+import (
+	"fmt"
+	"os"
+)
+
+// openFlags are added to every open of a ledger file. There are none here.
+const openFlags = 0
+
+// checkStoreFile only checks for a regular file: Unix permission bits and
+// ownership do not exist on these platforms (see the ledger documentation).
+func checkStoreFile(fi os.FileInfo, path string) error {
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("audit: %s is not a regular file", path)
+	}
+	return nil
+}
 
 // lockFile is a no-op where advisory locks are unavailable. On these
 // platforms the operator must ensure a single writer per ledger.

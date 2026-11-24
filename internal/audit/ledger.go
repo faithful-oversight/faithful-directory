@@ -29,24 +29,42 @@ type Config struct {
 	// DefaultCheckpointEvery; a ledger always checkpoints, because events
 	// that no signature covers cannot be told from a rewritten tail.
 	CheckpointEvery uint64
+	// CheckpointInterval signs a checkpoint when events have waited this long
+	// without one, whether the next Append (or Tick, or Run) notices. Zero
+	// means DefaultCheckpointInterval; a negative value turns the timer off.
+	// Time comes from Clock, so tests can drive it.
+	CheckpointInterval time.Duration
 	// MaxUnanchored makes Append fail closed when this many events follow the
 	// last checkpoint and a new one cannot be signed, and is the longest
-	// unanchored tail Open accepts. Zero means four times CheckpointEvery.
+	// unanchored tail Open accepts. Zero means CheckpointEvery: the ledger
+	// never starts with more unsigned events than one cadence, so a ledger
+	// that was rewritten together with its checkpoints is refused unless it is
+	// tiny.
 	MaxUnanchored uint64
 	// TrustedHead, when set, makes Open fail unless the store holds an event
 	// with exactly this sequence number and hash. Supply the newest
 	// audit.checkpoint (or any earlier head) that a copy held off this host
 	// recorded: it is what exposes a ledger that was truncated or rewritten
-	// together with its checkpoints.
+	// together with its checkpoints. A verified head also anchors the events
+	// up to it, as a signature would. A head with Seq 0 declares that the
+	// store is new and must be empty.
 	TrustedHead *TrustedHead
+	// RequireTrustedHead makes Open fail with ErrTrustedHeadRequired when
+	// TrustedHead is nil. Production deployments set it: without a head held
+	// off the ledger host, whoever can write the ledger files can replace the
+	// ledger and its checkpoints, and this service will then sign over the
+	// replacement. Development and tests leave it off.
+	RequireTrustedHead bool
 	// TrustedKeys lists additional (for example retired) checkpoint keys by
 	// key ID, used when verifying existing records at Open.
 	TrustedKeys map[string]ed25519.PublicKey
-	// OnCheckpoint is called after each checkpoint is stored, after the ledger
-	// lock is released, so it may call Append (for example to emit an
-	// audit.checkpoint event). Calls made for one Append or Checkpoint run in
-	// order on the calling goroutine before it returns; calls from different
-	// goroutines may interleave.
+	// OnCheckpoint is called once for each checkpoint that is stored, in
+	// order, after the ledger lock is released, so it may call Append (for
+	// example to emit an audit.checkpoint event). Calls never nest: a
+	// checkpoint stored while a callback is running (from an Append the
+	// callback made) is delivered after that callback returns, by the
+	// goroutine that is already delivering. An audit.checkpoint event does not
+	// itself cause a checkpoint, so the documented pattern cannot recurse.
 	OnCheckpoint func(Checkpoint)
 	// Entropy supplies randomness for checkpoint IDs. Nil means crypto/rand.
 	Entropy io.Reader
@@ -54,6 +72,10 @@ type Config struct {
 
 // DefaultCheckpointEvery is the checkpoint cadence when Config.CheckpointEvery is zero.
 const DefaultCheckpointEvery = 256
+
+// DefaultCheckpointInterval is how long events may wait for a checkpoint when
+// Config.CheckpointInterval is zero.
+const DefaultCheckpointInterval = 5 * time.Minute
 
 // Head describes the ledger tip.
 type Head struct {
@@ -76,9 +98,15 @@ type Ledger struct {
 	cpID     string
 	cpSeq    uint64
 	lastTime int64 // UnixNano of the newest checkpoint; checkpoint times never go backwards
+	sinceNS  int64 // UnixNano when the oldest event without a checkpoint was written (Open's time for a tail found at Open)
 	failed   error
 	cpErr    error
+	closed   bool
 	pending  []Checkpoint // stored checkpoints whose OnCheckpoint call is due
+
+	dmu        sync.Mutex // guards the delivery queue
+	dq         []Checkpoint
+	delivering bool
 }
 
 // Open verifies every record already in the store and returns a Ledger
@@ -92,19 +120,11 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 	if cfg.Signer == nil {
 		return nil, errors.New("audit: Config.Signer is required")
 	}
-	if cfg.Clock == nil {
-		cfg.Clock = SystemClock()
+	cfg = withDefaults(cfg)
+	if cfg.RequireTrustedHead && cfg.TrustedHead == nil {
+		return nil, fmt.Errorf("%w: supply Config.TrustedHead (Seq 0 for a new ledger)", ErrTrustedHeadRequired)
 	}
-	if cfg.Catalog == nil {
-		cfg.Catalog = DefaultCatalog()
-	}
-	if cfg.CheckpointEvery == 0 {
-		cfg.CheckpointEvery = DefaultCheckpointEvery
-	}
-	if cfg.MaxUnanchored == 0 {
-		cfg.MaxUnanchored = 4 * cfg.CheckpointEvery
-	}
-	l := &Ledger{cfg: cfg, gen: NewUUIDv7Generator(cfg.Entropy), hash: GenesisPrevHash}
+	l := &Ledger{cfg: cfg, gen: NewUUIDv7Generator(cfg.Entropy), hash: GenesisPrevHash, sinceNS: cfg.Clock.Now().UnixNano()}
 
 	keys := map[string]ed25519.PublicKey{cfg.Signer.KeyID(): cfg.Signer.PublicKey()}
 	for id, k := range cfg.TrustedKeys {
@@ -112,7 +132,7 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 			keys[id] = k
 		}
 	}
-	res, cps, err := verifyStore(ctx, cfg, keys)
+	res, cps, err := verifyAtOpen(ctx, cfg, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +144,43 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 		l.lastTime = cps[n-1].Time.UnixNano()
 	}
 	return l, nil
+}
+
+// withDefaults fills the zero values of cfg.
+func withDefaults(cfg Config) Config {
+	if cfg.Clock == nil {
+		cfg.Clock = SystemClock()
+	}
+	if cfg.Catalog == nil {
+		cfg.Catalog = DefaultCatalog()
+	}
+	if cfg.CheckpointEvery == 0 {
+		cfg.CheckpointEvery = DefaultCheckpointEvery
+	}
+	if cfg.MaxUnanchored == 0 {
+		cfg.MaxUnanchored = cfg.CheckpointEvery
+	}
+	if cfg.CheckpointInterval == 0 {
+		cfg.CheckpointInterval = DefaultCheckpointInterval
+	}
+	return cfg
+}
+
+// verifyAtOpen verifies the store under the open-time policy. A trusted head
+// with Seq 0 declares a new ledger: the store must then be empty.
+func verifyAtOpen(ctx context.Context, cfg Config, keys map[string]ed25519.PublicKey) (VerifyResult, []Checkpoint, error) {
+	isNew := cfg.TrustedHead != nil && cfg.TrustedHead.Seq == 0
+	if isNew {
+		cfg.TrustedHead = nil
+	}
+	res, cps, err := verifyStore(ctx, cfg, keys)
+	if err != nil {
+		return VerifyResult{}, nil, err
+	}
+	if isNew && res.LastSeq != 0 {
+		return VerifyResult{}, nil, fmt.Errorf("%w: the trusted head says this ledger is new, but the store holds %d events", ErrChainInvalid, res.LastSeq)
+	}
+	return res, cps, nil
 }
 
 // errStopReading ends a store scan at the first verification failure.
@@ -187,6 +244,19 @@ func (l *Ledger) Append(ctx context.Context, e Event) (Event, error) {
 	if err := ctx.Err(); err != nil {
 		return Event{}, err
 	}
+	// Everything that depends only on the event, including the secret scan
+	// (the costliest check), runs before the lock is taken, so a slow or
+	// hostile event delays only its own caller. The lock covers sequencing,
+	// hashing and writing.
+	if e.Integrity != (Integrity{}) {
+		return Event{}, ErrAlreadySealed
+	}
+	if e.Privacy.Pseudonymized {
+		return Event{}, fmt.Errorf("%w: privacy.pseudonymized is set on an event that has not been chained", ErrInvalidEvent)
+	}
+	if err := l.cfg.Catalog.Validate(e); err != nil {
+		return Event{}, err
+	}
 	sealed, due, err := l.appendLocked(ctx, e)
 	l.deliver(due)
 	return sealed, err
@@ -205,14 +275,45 @@ func (l *Ledger) takePending() []Checkpoint {
 	return due
 }
 
-// deliver runs OnCheckpoint for checkpoints stored under the lock.
+// deliver runs OnCheckpoint for checkpoints stored under the lock. Only one
+// goroutine delivers at a time, and a checkpoint stored from inside a
+// callback is queued, not delivered recursively: the delivering goroutine
+// calls it after the current callback returns.
 func (l *Ledger) deliver(due []Checkpoint) {
-	if l.cfg.OnCheckpoint == nil {
+	if l.cfg.OnCheckpoint == nil || len(due) == 0 {
 		return
 	}
-	for _, c := range due {
-		l.cfg.OnCheckpoint(c)
+	l.dmu.Lock()
+	l.dq = append(l.dq, due...)
+	if l.delivering {
+		l.dmu.Unlock()
+		return
 	}
+	l.delivering = true
+	for len(l.dq) > 0 {
+		c := l.dq[0]
+		l.dq = l.dq[1:]
+		l.dmu.Unlock()
+		l.callOnCheckpoint(c)
+		l.dmu.Lock()
+	}
+	l.delivering = false
+	l.dmu.Unlock()
+}
+
+// callOnCheckpoint calls the callback and, if it panics, lets a later
+// delivery start again before the panic continues.
+func (l *Ledger) callOnCheckpoint(c Checkpoint) {
+	done := false
+	defer func() {
+		if !done {
+			l.dmu.Lock()
+			l.delivering = false
+			l.dmu.Unlock()
+		}
+	}()
+	l.cfg.OnCheckpoint(c)
+	done = true
 }
 
 // sealRecord chains e, normalizes it through its own serialization and
@@ -248,20 +349,19 @@ func (l *Ledger) sealRecord(e Event) (Event, error) {
 	return parsed, nil
 }
 
+// appendEvent chains and stores e, which Append has already validated.
 func (l *Ledger) appendEvent(ctx context.Context, e Event) (Event, error) {
+	if l.closed {
+		return Event{}, ErrClosed
+	}
 	if l.failed != nil {
 		return Event{}, fmt.Errorf("%w: %w", ErrLedgerFailed, l.failed)
 	}
-	if e.Integrity != (Integrity{}) {
-		return Event{}, ErrAlreadySealed
-	}
-	if e.Privacy.Pseudonymized {
-		return Event{}, fmt.Errorf("%w: privacy.pseudonymized is set on an event that has not been chained", ErrInvalidEvent)
-	}
-	if err := l.cfg.Catalog.Validate(e); err != nil {
-		return Event{}, err
-	}
-	if limit := l.cfg.MaxUnanchored; limit > 0 && l.seq-l.cpSeq >= limit {
+	// An audit.checkpoint event is the record a checkpoint callback writes
+	// about a checkpoint: it never causes another checkpoint, so that pattern
+	// cannot recurse, and the next ordinary event signs over it.
+	isCheckpointNote := e.Action == ActionAuditCheckpoint
+	if limit := l.cfg.MaxUnanchored; limit > 0 && l.seq-l.cpSeq >= limit && !isCheckpointNote {
 		if _, err := l.checkpointLocked(ctx); err != nil {
 			return Event{}, fmt.Errorf("%w: %w", ErrCheckpointOverdue, err)
 		}
@@ -277,13 +377,70 @@ func (l *Ledger) appendEvent(ctx context.Context, e Event) (Event, error) {
 		l.failed = err
 		return Event{}, fmt.Errorf("%w: %w", ErrPersist, err)
 	}
+	if l.seq == l.cpSeq {
+		l.sinceNS = l.cfg.Clock.Now().UnixNano() // the first event without a checkpoint
+	}
 	l.seq, l.hash = sealed.Integrity.Seq, sealed.Integrity.Hash
-	if every := l.cfg.CheckpointEvery; every > 0 && l.seq-l.cpSeq >= every {
+	if !isCheckpointNote && l.checkpointDue() {
 		if _, err := l.checkpointLocked(ctx); err != nil {
 			l.cpErr = err
 		}
 	}
 	return sealed, nil
+}
+
+// checkpointDue reports whether the cadence or the timer calls for a checkpoint.
+func (l *Ledger) checkpointDue() bool {
+	if l.seq == l.cpSeq {
+		return false
+	}
+	if every := l.cfg.CheckpointEvery; every > 0 && l.seq-l.cpSeq >= every {
+		return true
+	}
+	if iv := l.cfg.CheckpointInterval; iv > 0 && l.cfg.Clock.Now().UnixNano()-l.sinceNS >= int64(iv) {
+		return true
+	}
+	return false
+}
+
+// Tick signs a checkpoint if events are waiting for one and the checkpoint
+// interval has passed. Run calls it on a timer; services without a goroutine
+// to spare can call it from their own scheduler.
+func (l *Ledger) Tick(ctx context.Context) error {
+	l.mu.Lock()
+	var err error
+	if !l.closed && l.failed == nil && l.checkpointDue() {
+		_, err = l.checkpointLocked(ctx)
+	}
+	due := l.takePending()
+	l.mu.Unlock()
+	l.deliver(due)
+	return err
+}
+
+// Run calls Tick every half interval of Clock time until ctx ends, so events written just
+// before a quiet period are still signed. It returns ctx's error. Errors from
+// signing are kept for CheckpointErr and retried at the next tick.
+func (l *Ledger) Run(ctx context.Context) error {
+	iv := l.cfg.CheckpointInterval
+	if iv <= 0 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ticks, stop := newTicker(l.cfg.Clock, max(iv/2, time.Millisecond))
+	defer stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticks:
+			if err := l.Tick(ctx); err != nil {
+				l.mu.Lock()
+				l.cpErr = err
+				l.mu.Unlock()
+			}
+		}
+	}
 }
 
 // Checkpoint signs and stores a checkpoint at the current tip. If the tip is
@@ -350,9 +507,26 @@ func (l *Ledger) lastCheckpoint(ctx context.Context) (Checkpoint, error) {
 	return last, nil
 }
 
-// Close closes the store.
+// Close signs a checkpoint over any events that have none, delivers the
+// checkpoint callbacks, and closes the store. After Close, Append returns
+// ErrClosed. Close is safe to call more than once.
 func (l *Ledger) Close() error {
 	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return nil
+	}
+	var cpErr error
+	if l.failed == nil && l.seq > l.cpSeq {
+		_, cpErr = l.checkpointLocked(context.Background())
+	}
+	due := l.takePending()
+	l.mu.Unlock()
+
+	l.deliver(due) // callbacks may still Append: the ledger is open until here
+
+	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.cfg.Store.Close()
+	l.closed = true
+	return errors.Join(cpErr, l.cfg.Store.Close())
 }

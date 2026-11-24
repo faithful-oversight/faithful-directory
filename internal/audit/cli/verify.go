@@ -21,7 +21,10 @@ import (
 	"github.com/faithful-oversight/faithful-directory/internal/audit"
 )
 
-var hash64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var (
+	hash64  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	keyIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+)
 
 // inputError marks a problem with a file the user named. It maps to ExitInput.
 type inputError struct {
@@ -67,15 +70,10 @@ func verifyFiles(ctx context.Context, a verifyArgs) (audit.VerifyResult, runStat
 	if err != nil {
 		return audit.VerifyResult{}, stats, err
 	}
-	keys, single, err := loadPublicKeys(a.pubkey)
+	opts, err := keyedOptions(a)
 	if err != nil {
 		return audit.VerifyResult{}, stats, err
 	}
-	opts, err := verifyOptions(a, keys)
-	if err != nil {
-		return audit.VerifyResult{}, stats, err
-	}
-	opts.SingleKey = single
 
 	f, err := os.Open(a.events) // #nosec G304 -- the operator names the file to verify
 	if err != nil {
@@ -111,6 +109,36 @@ func verifyFiles(ctx context.Context, a verifyArgs) (audit.VerifyResult, runStat
 		return audit.VerifyResult{}, stats, inputErr("events file", errors.New("contains no events, so there is nothing to verify"))
 	}
 	return v.Finish(), stats, nil
+}
+
+// keyedOptions reads the public keys and builds the verifier options.
+func keyedOptions(a verifyArgs) (audit.VerifyOptions, error) {
+	keys, single, err := loadPublicKeys(a.pubkey)
+	if err != nil {
+		return audit.VerifyOptions{}, err
+	}
+	opts, err := verifyOptions(a, keys)
+	if err != nil {
+		return opts, err
+	}
+	opts.SingleKey = single
+	err = applyKeyID(&opts, a.keyID, single != nil)
+	return opts, err
+}
+
+// applyKeyID sets the key id a bare PEM key stands for.
+func applyKeyID(opts *audit.VerifyOptions, keyID string, pemKey bool) error {
+	if keyID == "" {
+		return nil
+	}
+	if !pemKey {
+		return inputErr("--key-id", errors.New("applies only to a PEM public key; a key list already names its key ids"))
+	}
+	if !keyIDRe.MatchString(keyID) {
+		return inputErr("--key-id", errors.New("must match [A-Za-z0-9._-]{1,64}"))
+	}
+	opts.SingleKeyID = keyID
+	return nil
 }
 
 var errStop = errors.New("stop at first failure")
@@ -156,8 +184,8 @@ func readCheckpoints(path string) ([]audit.Checkpoint, error) {
 }
 
 // loadPublicKeys reads --pubkey. A PEM public key is returned as the single
-// key, trusted for every key id on checkpoints and events; a key list names
-// each id explicitly.
+// key, trusted for one key id (--key-id, or the first checkpoint's); a key
+// list names each id explicitly.
 func loadPublicKeys(path string) (keys map[string]ed25519.PublicKey, single ed25519.PublicKey, err error) {
 	data, err := os.ReadFile(path) // #nosec G304 -- the operator names the key file
 	if err != nil {

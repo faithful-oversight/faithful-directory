@@ -677,3 +677,36 @@ func TestExitCodeValues(t *testing.T) {
 		t.Errorf("exit codes changed: %d %d %d %d", ExitOK, ExitVerifyFailed, ExitInput, ExitUsage)
 	}
 }
+
+// A bare PEM key stands for one key id: the first checkpoint's, or --key-id.
+func TestVerifyKeyID(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	pemArgs := func(extra ...string) []string {
+		a := f.args(extra...)
+		a[7] = f.pubPEM
+		return a
+	}
+	if code, out, errs := run(t, pemArgs()...); code != ExitOK {
+		t.Fatalf("PEM key without --key-id: exit %d\n%s%s", code, out, errs)
+	}
+	if code, out, errs := run(t, pemArgs("--key-id", "k1")...); code != ExitOK {
+		t.Fatalf("--key-id k1: exit %d\n%s%s", code, out, errs)
+	}
+	// Naming another id: the records carry k1, so they are not covered by this key.
+	code, out, _ := run(t, pemArgs("--key-id", "attacker-key")...)
+	if code != ExitVerifyFailed || !strings.Contains(out, "event_unknown_key") {
+		t.Fatalf("wrong --key-id: exit %d\n%s", code, out)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{f.args("--key-id", "k1"), "applies only to a PEM public key"},
+		{pemArgs("--key-id", "bad id!"), "--key-id"},
+	} {
+		if code, _, errs := run(t, c.args...); code != ExitInput || !strings.Contains(errs, c.want) {
+			t.Errorf("exit %d %s (want %q)", code, errs, c.want)
+		}
+	}
+}

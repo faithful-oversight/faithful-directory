@@ -75,7 +75,10 @@ func TestCatalogComplete(t *testing.T) {
 // section 4 does not name yet. The spec file is owned elsewhere; when it gains
 // these actions, the test below fails until they are removed from this list,
 // so the list cannot rot.
-var extraActionsPendingSpec = map[Action]bool{}
+var extraActionsPendingSpec = map[Action]bool{
+	ActionFlightApprove: true, ActionFlightRelease: true, ActionFlightResume: true, ActionFlightDeny: true,
+	ActionFlightStep: true, ActionFlightRollbackStart: true, ActionFlightRollbackCheck: true, ActionFlightGate: true,
+}
 
 func TestCatalogMatchesSpecDocument(t *testing.T) {
 	t.Parallel()

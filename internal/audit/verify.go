@@ -110,9 +110,14 @@ type VerifyOptions struct {
 	// PublicKeys maps key IDs to Ed25519 verification keys. Checkpoints and
 	// events must name a key listed here (or covered by SingleKey).
 	PublicKeys map[string]ed25519.PublicKey
-	// SingleKey, when set, is trusted for every key ID not in PublicKeys. Use
-	// it when an operator supplies one bare key without naming its ID.
+	// SingleKey is one bare key whose ID the operator did not name. It is
+	// trusted for exactly one key ID: SingleKeyID when set, otherwise the key
+	// ID of the first checkpoint (or, with no checkpoints, of the first
+	// event). Every checkpoint and event must carry that same key ID, so a
+	// record that names some other key is refused (event_unknown_key).
 	SingleKey ed25519.PublicKey
+	// SingleKeyID names the key given as SingleKey. Optional; see SingleKey.
+	SingleKeyID string
 	// AllowUnanchored is the number of newest events that may lie beyond the
 	// last checkpoint (or the anchor). The zero value allows none.
 	AllowUnanchored uint64
@@ -171,6 +176,8 @@ type Verifier struct {
 	first    uint64
 	last     uint64
 	failure  *VerifyFailure
+
+	singleID string // the key ID SingleKey stands for, once known
 }
 
 // NewVerifier prepares a verifier. Checkpoints are examined statically here
@@ -180,7 +187,7 @@ type Verifier struct {
 func NewVerifier(opts VerifyOptions, checkpoints []Checkpoint) *Verifier {
 	v := &Verifier{
 		opts: opts, cps: checkpoints, hashAt: map[uint64]string{}, needSeq: map[uint64]struct{}{},
-		nextSeq: 1, prevHash: GenesisPrevHash, sorted: true,
+		nextSeq: 1, prevHash: GenesisPrevHash, sorted: true, singleID: opts.SingleKeyID,
 	}
 	if opts.Anchor != nil {
 		v.nextSeq = opts.Anchor.Seq + 1
@@ -252,7 +259,12 @@ func (v *Verifier) key(id string) (ed25519.PublicKey, bool) {
 		return k, true
 	}
 	if v.opts.SingleKey != nil {
-		return v.opts.SingleKey, true
+		if v.singleID == "" {
+			v.singleID = id // the first record seen names the key
+		}
+		if id == v.singleID {
+			return v.opts.SingleKey, true
+		}
 	}
 	return nil, false
 }
@@ -419,12 +431,8 @@ func (v *Verifier) Finish() VerifyResult {
 		}
 		res.LastCheckpointSeq = c.Seq
 	}
-	base := res.LastCheckpointSeq
-	if v.opts.Anchor != nil && v.opts.Anchor.Seq > base {
-		base = v.opts.Anchor.Seq
-	}
-	if v.last > base {
-		res.UnanchoredEvents = v.last - base
+	if v.last > v.anchorBase(res.LastCheckpointSeq) {
+		res.UnanchoredEvents = v.last - v.anchorBase(res.LastCheckpointSeq)
 	}
 	if f := v.checkPolicy(res); f != nil {
 		res.Failure = f
@@ -432,6 +440,20 @@ func (v *Verifier) Finish() VerifyResult {
 	}
 	res.OK = true
 	return res
+}
+
+// anchorBase is the highest sequence number something outside the chain vouches
+// for: the newest checkpoint, the anchor the caller started from, or a trusted
+// head that the ledger holds (which anchors the chain as a signature would).
+func (v *Verifier) anchorBase(lastCheckpoint uint64) uint64 {
+	base := lastCheckpoint
+	if v.opts.Anchor != nil && v.opts.Anchor.Seq > base {
+		base = v.opts.Anchor.Seq
+	}
+	if h := v.opts.ExpectHead; h != nil && v.hashAt[h.Seq] == h.Hash && h.Seq > base {
+		base = h.Seq
+	}
+	return base
 }
 
 // checkPolicy applies the operator's anchoring requirements to a chain whose
@@ -455,7 +477,7 @@ func (v *Verifier) checkPolicy(res VerifyResult) *VerifyFailure {
 	}
 	if res.UnanchoredEvents > v.opts.AllowUnanchored {
 		return fail(FailUnanchored, res.LastSeq, "checkpoint",
-			fmt.Sprintf("%d events lie beyond the newest signed checkpoint (seq %d) and only %d are allowed: without a signature or an outside anchor a rewritten or truncated tail cannot be detected; provide the checkpoints, an expected head, or allow the tail explicitly",
+			fmt.Sprintf("%d events lie beyond the newest signed checkpoint or verified head (seq %d) and only %d are allowed: without a signature or an outside anchor a rewritten or truncated tail cannot be detected; provide the checkpoints, a head that reaches the tip, or allow the tail explicitly",
 				res.UnanchoredEvents, res.LastCheckpointSeq, v.opts.AllowUnanchored))
 	}
 	return nil

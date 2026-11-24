@@ -6,6 +6,7 @@ package audit
 import (
 	"bytes"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -208,18 +209,25 @@ func TestBuilderRedactsAutomatically(t *testing.T) {
 	}
 }
 
-func TestBuilderRejectsSecretInOrdinaryField(t *testing.T) {
+func TestBuilderRedactsSecretInOrdinaryField(t *testing.T) {
 	t.Parallel()
 	jwt := fakeJWT()
 	b := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate))
 	b.changes = nil
 	b.Change("description", OpReplace, "old", "see "+jwt)
-	_, err := b.Build(NewManualClock(testEpoch))
-	if !errors.Is(err, ErrSecretDetected) {
-		t.Fatalf("got %v", err)
+	e, err := b.Build(NewManualClock(testEpoch))
+	if err != nil {
+		t.Fatalf("a secret in a description must not block the action: %v", err)
 	}
-	if strings.Contains(err.Error(), jwt) || strings.Contains(err.Error(), "eyJ") {
-		t.Error("the error message leaks the secret")
+	if got := e.Changes[0].After; got != "see [REDACTED:jwt]" {
+		t.Errorf("after = %v", got)
+	}
+	if want := []Redaction{{Path: "changes[0].after", Kind: "jwt"}}; !reflect.DeepEqual(e.Privacy.Redactions, want) {
+		t.Errorf("redactions = %+v", e.Privacy.Redactions)
+	}
+	raw, _ := CanonicalJSON(e)
+	if strings.Contains(string(raw), jwt) || strings.Contains(string(raw), "eyJ") {
+		t.Error("the secret is still in the event")
 	}
 }
 

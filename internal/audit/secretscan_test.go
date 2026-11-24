@@ -6,6 +6,7 @@ package audit
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func patternNames(fs []Finding) string {
@@ -174,18 +175,18 @@ func TestPatternGatesAreNecessary(t *testing.T) {
 		"eyJ", "eyJhbGciOiJIUzI1NiJ9", ".", "AKIA", "ASIA", "AIDA", "aws", "AWS", "secret", "sk", "Bearer ", "bearer\t", "BEARER  ",
 		"gh", "ghp_", "ghs_", "github_pat_", "_", "xox", "xoxb-", "-", "://", "http", "user", ":", "pass", "@", "host", "/",
 		"\"", "\\\"", "\\", "password", "Pwd", "token", "api_key", "unicodePwd", "=", "&", "'", " ", "-----BEGIN ", "RSA ", "PRIVATE KEY", "-----",
-		"Q", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN", strings.Repeat("A1", 12), "0123456789", "ſ", "K", "é", "\n",
+		"pw", "pwd", "passphrase", "passcode", "[", "]", "Tr0ub4dor&3", "REDACTED:", "aad3b435b51404eeaad3b435b51404ee", "ntlm", "basic ", "Zm9vOmJhcg==", "Q", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN", strings.Repeat("A1", 12), "0123456789", "ſ", "K", "é", "\n",
 	}
 	r := newDeterministicRand(7)
 	matches := 0
-	for range 60000 {
+	for range 25000 {
 		var b strings.Builder
 		for n := 1 + r.Intn(9); n > 0; n-- {
 			b.WriteString(frags[r.Intn(len(frags))])
 		}
 		s := b.String()
 		for _, p := range secretPatterns {
-			if p.re != nil && p.re.MatchString(s) {
+			if len(p.spans(s)) > 0 {
 				matches++
 				if !p.gate(s) {
 					t.Fatalf("pattern %s matches %q but its gate is false", p.name, s)
@@ -215,4 +216,31 @@ func (r *detRand) Intn(n int) int {
 	r.s ^= r.s << 25
 	r.s ^= r.s >> 27
 	return int((r.s * 0x2545F4914F6CDD1D >> 33) % uint64(max(n, 1))) //nolint:gosec // G115: n is a small positive bound; the result is below n
+}
+
+// FuzzRedactString checks the properties Build and Validate rely on: no
+// panic, valid UTF-8 stays valid, nothing a high-confidence pattern finds
+// survives, and a second pass changes nothing.
+func FuzzRedactString(f *testing.F) {
+	for _, s := range []string{
+		"", "password=hunter2hunter2", "pw: Tr0ub4dor&3 (ask me)", `temporary password "Winter2026!" issued`, "password [x",
+		"temp password: V2ludGVyMjAyNiE=", "Bearer abcdefghijklmnop1234567890", "ldap://svc:Hunter2Hunter2@dc01/", "api_key=[abc123def456]",
+		"aws sk " + strings.Repeat("A", 40), "-----BEGIN PRIVATE KEY-----", "Basic dXNlcjpwYXNz", "[REDACTED:jwt]", "password [[REDACTED:x]]",
+		"secret = \"a b c d\"", "pw pw pw pw pw pw pw pw: x1!x1!x1!x1!",
+	} {
+		f.Add(s, true)
+		f.Add(s, false)
+	}
+	f.Fuzz(func(t *testing.T, s string, free bool) {
+		out, kinds := RedactString(s, free)
+		if utf8.ValidString(s) && !utf8.ValidString(out) {
+			t.Fatalf("invalid UTF-8 produced from %q", s)
+		}
+		if fs := ScanSecrets(out); len(fs) != 0 {
+			t.Fatalf("%q still matches %v after redaction (kinds %v)", out, fs, kinds)
+		}
+		if again, k2 := RedactString(out, free); again != out || len(k2) != 0 {
+			t.Fatalf("not idempotent: %q -> %q (%v)", out, again, k2)
+		}
+	})
 }

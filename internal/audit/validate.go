@@ -390,11 +390,17 @@ func validateApprovals(p *problems, e Event, a Authorization) int {
 		base := "authorization.approvals[" + itoa(i) + "]"
 		p.addf(base+".actor_uid", ap.ActorUID != "", "required")
 		if ap.ActorUID != "" {
-			p.addf(base+".actor_uid", !seen[ap.ActorUID], "the same approver is listed twice")
-			seen[ap.ActorUID] = true
-			p.addf(base+".actor_uid", ap.ActorUID != e.Actor.UID, "the actor cannot approve their own action (self-approval)")
-			if e.Actor.OnBehalfOf != nil {
-				p.addf(base+".actor_uid", ap.ActorUID != e.Actor.OnBehalfOf.UID, "the person the actor acts for cannot approve (self-approval)")
+			// Identifiers are compared in canonical form: GUIDs, SIDs and user
+			// principal names do not distinguish case, and a stray space or a
+			// GUID's braces must not make two spellings of one person differ.
+			id := CanonicalID(ap.ActorUID)
+			p.addf(base+".actor_uid", !seen[id], "the same approver is listed twice")
+			seen[id] = true
+			p.addf(base+".actor_uid", id != CanonicalID(e.Actor.UID), "the actor cannot approve their own action (self-approval)")
+			for _, pr := range []*Principal{e.Actor.OnBehalfOf, e.Actor.DelegatedBy} {
+				if pr != nil {
+					p.addf(base+".actor_uid", id != CanonicalID(pr.UID), "the person the actor acts for cannot approve (self-approval)")
+				}
 			}
 		}
 		p.addf(base+".at", !ap.At.IsZero() && isUTC(ap.At), "required, UTC")
@@ -409,7 +415,7 @@ func validateApprovals(p *problems, e Event, a Authorization) int {
 			continue
 		}
 		for _, ds := range e.Privacy.DataSubjects {
-			p.addf(base+".actor_uid", ap.ActorUID != ds, "approver is the data subject (self-approval)")
+			p.addf(base+".actor_uid", CanonicalID(ap.ActorUID) != CanonicalID(ds), "approver is the data subject (self-approval)")
 		}
 	}
 	return approved
@@ -498,12 +504,44 @@ func (c *Catalog) validatePrivacy(p *problems, e Event, spec ActionSpec) {
 	if spec.Rules.DataSubjectsRequired {
 		p.addf("privacy.data_subjects", len(pr.DataSubjects) > 0, "required for privacy requests")
 	}
+	validateRedactions(p, pr.Redactions)
 	p.addf("privacy.hold_id", !pr.LegalHold || pr.HoldID != "", "a legal hold needs a hold_id")
 	if spec.Rules.HoldRequired {
 		p.addf("privacy.hold_id", pr.HoldID != "", "required for legal hold actions")
 	}
 	if spec.Rules.RetentionLocked {
 		p.addf("privacy.retention_class", pr.RetentionClass == spec.RetentionClass, "fixed by the catalog for this action (legal minimum retention)")
+	}
+}
+
+var (
+	changeValuePathRe = regexp.MustCompile(`^changes\[\d{1,6}\](?:\.(?:before|after))?$`)
+	redactionPathRe   = regexp.MustCompile(`^(?:\$|[a-z_]+(?:\[\d{1,6}\]|\.[a-z_]+)*)$`)
+	redactionKinds    = func() map[string]struct{} {
+		m := map[string]struct{}{}
+		for _, k := range RedactionKinds() {
+			m[k] = struct{}{}
+		}
+		return m
+	}()
+)
+
+// validateRedactions checks privacy.redactions: a bounded list of known kinds
+// at schema-shaped paths, so the list itself cannot carry text.
+func validateRedactions(p *problems, list []Redaction) {
+	p.addf("privacy.redactions", len(list) <= maxRedactions, "too many entries")
+	for i, r := range list {
+		if i > maxRedactions {
+			break
+		}
+		base := "privacy.redactions[" + itoa(i) + "]"
+		ok := len(r.Path) <= 128 && redactionPathRe.MatchString(r.Path)
+		if strings.HasPrefix(r.Path, "changes[") {
+			ok = ok && changeValuePathRe.MatchString(r.Path) // never a member name below a value
+		}
+		p.addf(base+".path", ok, "must be a schema path such as message or changes[0].after")
+		_, known := redactionKinds[r.Kind]
+		p.addf(base+".kind", known, "unknown redaction kind")
 	}
 }
 
@@ -585,10 +623,13 @@ func (c *Catalog) validateGeneric(p *problems, e Event) {
 		if len(s) > maxStringBytes {
 			p.add(path, "string too long")
 		}
-		if hasControlRune(s) {
+		switch {
+		case hasControlRune(s):
 			p.add(path, "contains a control character")
-		} else if hasSpoofingRune(s) {
+		case hasSpoofingRune(s):
 			p.add(path, "contains a bidirectional control or line separator character")
+		case hasInvisibleRune(s):
+			p.add(path, "contains an invisible format character (zero-width, soft hyphen, tag)")
 		}
 	})
 	for _, f := range scanGeneric(g, ScanOptions{}) {
@@ -604,14 +645,31 @@ func hasControlRune(s string) bool {
 // hasSpoofingRune reports characters that can reorder or visually split
 // logged text: the bidirectional embeddings, overrides, isolates and marks,
 // and the Unicode line and paragraph separators.
-func hasSpoofingRune(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool {
-		switch {
-		case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
-			return true
-		}
-		return r == 0x2028 || r == 0x2029 || r == 0x200e || r == 0x200f || r == 0x061c
-	})
+func hasSpoofingRune(s string) bool { return strings.ContainsFunc(s, isSpoofingRune) }
+
+func isSpoofingRune(r rune) bool {
+	switch {
+	case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+		return true
+	}
+	return r == 0x2028 || r == 0x2029 || r == 0x200e || r == 0x200f || r == 0x061c
+}
+
+// hasInvisibleRune reports format characters that print as nothing: zero
+// width spaces, joiners and the word joiner (U+200B to U+200F, U+2060 to
+// U+2064), the byte order mark (U+FEFF), the soft hyphen (U+00AD), the other
+// Unicode format characters (category Cf, which includes the Mongolian vowel
+// separator and the interlinear annotation marks) and the tag characters
+// (U+E0000 to U+E007F). They let two different strings look identical in a
+// log viewer or a SIEM.
+func hasInvisibleRune(s string) bool { return strings.ContainsFunc(s, isInvisibleRune) }
+
+func isInvisibleRune(r rune) bool {
+	switch {
+	case r >= 0x200b && r <= 0x200f, r >= 0x2060 && r <= 0x2064, r == 0xfeff, r == 0x00ad, r >= 0xe0000 && r <= 0xe007f:
+		return true
+	}
+	return unicode.Is(unicode.Cf, r)
 }
 
 // validateCounts bounds the length of every list in the event.

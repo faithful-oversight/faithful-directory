@@ -25,7 +25,7 @@ The default store is two append-only JSON Lines files: `events.jsonl` and `check
 - A line longer than 4 MiB, a blank line, and a final line without a terminator are errors (`ErrCorrupt`, `ErrTruncated`).
 - `Append` serializes an event exactly once, with no HTML escaping (`<` costs one byte). It parses that text back with the strict reader, hashes what it parsed, and the store writes the serialization of that parsed event. An event that does not survive the round trip, or whose record would exceed 4 MiB, is refused before anything is written (`ErrInvalidEvent`, `ErrRecordTooLarge`); the ledger stays usable. `Build` returns an independent copy, so a caller that keeps and changes a map or slice cannot change the event afterwards. Typed nils in change values become absent values.
 - Every list in an event is bounded (64 roles, reasons, policy IDs and data subjects; 32 approvals; 16 classifications and AMR values; 128 compliance IDs; 64 personal-data paths), each string is at most 2,048 bytes, and the canonical event is at most about 4 MiB.
-- Files are created with mode 0600. The file store takes an exclusive advisory lock on the events file on Unix.
+- Files are created with mode 0600. On Unix the file store opens an existing file only if it is a regular file with no group or world permission bits, owned by the service user (or root), with a single hard link; it opens without following symlinks and makes these checks on the opened handle, so a swapped file is caught. It takes an exclusive advisory lock on both files, so one store owns a file set: a second store over either file fails with `ErrLocked`. A FIFO or directory is refused without blocking.
 
 Events carry an `integrity` object:
 
@@ -123,7 +123,8 @@ signed bytes = "fd.audit.checkpoint.v1" || 0x0A || canonical JSON of the checkpo
 - `prev_checkpoint_id` names the preceding checkpoint. The first checkpoint has none (unless verification starts at an anchor, section 6.3).
 - `time` is UTC.
 - Events written after a checkpoint carry its `checkpoint_id`, so each event pins the checkpoint history that existed at that moment.
-- A checkpoint is written every `CheckpointEvery` events and on demand. If the signer is unavailable, events are still written and chained; the writer retries on the next append. Past `MaxUnanchored` events without a checkpoint (default 4 times `CheckpointEvery`) the writer fails closed (section 8).
+- A checkpoint is written every `CheckpointEvery` events (default 256), when events have waited `CheckpointInterval` (default 5 minutes, on the injected `Clock`; `Tick` and `Run` check it for a quiet ledger), on `Close`, and on demand. An `audit.checkpoint` event (the record an `OnCheckpoint` callback writes about a checkpoint) does not itself cause a checkpoint. If the signer is unavailable, events are still written and chained; the writer retries on the next append. Past `MaxUnanchored` events without a checkpoint (default `CheckpointEvery`) the writer fails closed (section 8).
+- `OnCheckpoint` runs after the ledger lock is released, once per checkpoint, in order. Calls never nest: a checkpoint stored while a callback runs is delivered after that callback returns, by the goroutine already delivering.
 
 ### 5.3 Keys
 
@@ -165,9 +166,13 @@ Verification is strict about the tail by default. After the cryptographic checks
 
 1. If a trusted head (`SEQ:HASH`) was given, the ledger must hold exactly that event (`trusted_head_missing`, `trusted_head_mismatch`).
 2. If a minimum checkpoint sequence was given, the newest checkpoint must cover at least that (`checkpoint_too_old`).
-3. The number of events beyond the newest checkpoint (or the anchor) must not exceed the allowed tail, which is **zero** unless the operator says otherwise (`unanchored_tail`). A ledger with no checkpoints at all is a tail of every event, so it fails.
+3. The number of events beyond the newest checkpoint (or the anchor) must not exceed the allowed tail, which is **zero** unless the operator says otherwise (`unanchored_tail`). A ledger with no checkpoints at all is a tail of every event, so it fails. A trusted head that the ledger holds anchors the chain up to it, as a signature would, so a head at the tip needs no allowance.
 
-`audit.VerifyOptions` carries `ExpectHead`, `MinCheckpointSeq` and `AllowUnanchored`; `fdirctl` exposes them as `--expect-head SEQ:HASH`, `--min-checkpoint-seq N` and `--allow-unanchored N`. `Ledger.Open` applies the same rules with `Config.TrustedHead` and `Config.MaxUnanchored` as the allowance.
+`audit.VerifyOptions` carries `ExpectHead`, `MinCheckpointSeq` and `AllowUnanchored`; `fdirctl` exposes them as `--expect-head SEQ:HASH`, `--min-checkpoint-seq N` and `--allow-unanchored N`. `Ledger.Open` applies the same rules with `Config.TrustedHead` and `Config.MaxUnanchored` as the allowance, which defaults to one checkpoint interval (`CheckpointEvery`): the service never starts from more unsigned events than it would itself leave behind, so it does not sign over a ledger that was rewritten together with its checkpoints unless that ledger is tiny. A ledger longer than the allowance with no checkpoints is refused (`seq` greater than `CheckpointEvery` and no checkpoint).
+
+`Config.RequireTrustedHead` is for production: `Open` fails with `ErrTrustedHeadRequired` unless `Config.TrustedHead` is set. The head comes from a copy held off the ledger host, for example the newest `audit.checkpoint` event in the SIEM. A head with `Seq` 0 says "this ledger is new"; the store must then be empty. Without a head, whoever can write the ledger files can replace the ledger and its checkpoints within the allowance, and the service then signs over the replacement. `Close` signs a checkpoint over any unsigned events, so a clean shutdown leaves no tail.
+
+**Single bare key.** A PEM `--pubkey` stands for exactly one key ID: `--key-id`, or the key ID of the first checkpoint (the first event if there are no checkpoints). Every checkpoint and event must carry that ID, so an event naming some other key fails (`event_unknown_key`) even though a bare key cannot tell IDs apart by itself.
 
 ### 6.4 Result
 
@@ -205,7 +210,28 @@ The verifier reports the first failure only, with its kind, the zero-based posit
 
 The `minimal` destination profile never emits personal plaintext: every value at a declared personal-data path is dropped unless it is already a pseudonym token. For a third-party analytics destination, pass `Pseudonymize(e)` to the encoder to keep linkable tokens; passing the full event drops those fields.
 
-Secrets are refused or redacted, never recorded. A change to an attribute is redacted outright (values dropped, name and operation kept) when its normalized name (trimmed, lower-cased, `;options` and `oid.` removed, known OIDs such as `1.2.840.113556.1.4.90` mapped to names) is in the secret set or looks like a credential (it contains `passw`, `pwd`, `secret`, `credential`, `recovery`, `token`, `key`, `otp` and similar, with a short list of known metadata attributes excepted); an OID this package cannot name is treated as secret. Every string in the event is scanned, including the free-text fields, actor and target names and user agent, and the event is refused (fail closed) when a pattern matches: JWTs, PEM keys, cloud keys, bearer and `Basic` credentials, URL credentials, `key=value` forms, NTLM and LM hashes, and prose that states a password. The scanner is heuristic; it is a safety net, not a license to put secrets in messages. Control characters, bidirectional controls (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C), U+2028, U+2029 and C1 controls are rejected in text fields.
+Secrets are redacted, never recorded, and never block the action. A change to an attribute is redacted outright (values dropped, name and operation kept) when its normalized name (trimmed, lower-cased, `;options` and `oid.` removed, known OIDs such as `1.2.840.113556.1.4.90` mapped to names) is in the secret set or looks like a credential (it contains `passw`, `pwd`, `secret`, `credential`, `recovery`, `token`, `key`, `otp`, `trustauth`, `initialauth`, `pkcs12` and similar, with a short list of known metadata attributes excepted); an OID this package cannot name is treated as secret. The secret set includes `trustAuthIncoming`/`Outgoing`, `initialAuthIncoming`/`Outgoing`, the LSA secret values `currentValue` and `priorValue`, `userPKCS12` and `temporaryAccessPass`.
+
+For text, `Build` replaces and records; it does not reject:
+
+- **High-confidence patterns** (PEM private keys, JWTs, AWS keys, NTLM and LM hashes, `Basic` and `Bearer` credentials, URL passwords, and `key=value` or `key: value` with a credential word as the key, quoted, bracketed or bare, including values that contain `=`) are replaced in any string of the event, and in the member names and credential-named members of change values. The matched part becomes `[REDACTED:<kind>]`.
+- **Low-confidence phrases** (a message such as: temporary password X issued, or the password is X) apply only to the free-text fields `message`, `status_detail` and `authorization.justification`. Words inside identifiers (such as Password-Reset-Operators or OU=Password-Exempt), host and account names, and anything shaped like an address, URL, GUID, hash, SID or DN are not touched.
+- **Identity-shaped fields** (distinguished names, group names, host names, account names, user principal names, change values) are rewritten only by the high-confidence patterns, never by phrases.
+- **Defense in depth:** `Validate` rejects an event that, after `Build`, still holds a high-confidence pattern (a hand-built event), with `ErrSecretDetected`, a field path and a pattern name, never the value.
+
+Each replacement is recorded in `privacy.redactions`, an array omitted when empty:
+
+```json
+"privacy": { "redactions": [ { "path": "message", "kind": "password-phrase" }, { "path": "changes[2].after", "kind": "jwt" } ] }
+```
+
+`path` is schema fields joined by dots and list positions in brackets (`message`, `targets[0].name`, `authorization.justification`, `changes[2].after`); inside a change's `before` or `after` it stops at that value, so no member name or content reaches the list. `kind` is one of `jwt`, `pem-private-key`, `aws-access-key-id`, `aws-secret-access-key`, `bearer-token`, `github-token`, `slack-token`, `url-credentials`, `secret-json-member`, `secret-assignment`, `ntlm-hash-pair`, `empty-lm-hash`, `named-nt-hash`, `basic-auth`, `password-phrase`, `secret-member-name` or `overflow`. Entries are unique, sorted by path then kind, and at most 1,024; past that the list ends with `{"path":"$","kind":"overflow"}`. A region matched by several patterns is recorded once, under the widest. The list is part of the hashed event.
+
+The scanners are heuristics and a safety net, not a license to put secrets in messages. Control characters, bidirectional controls (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C), U+2028, U+2029, C1 controls and invisible format characters (zero-width characters (`U+200B` to `U+200F`, `U+2060` to `U+2064`), `U+FEFF`, the soft hyphen `U+00AD`, other category Cf characters and tag characters `U+E0000` to `U+E007F`) are rejected in text fields; CEF and LEEF write a space for each of them if a hand-built event carries one.
+
+Approval rules compare identifiers in canonical form (`audit.CanonicalID`: trimmed, GUID braces and `urn:uuid:` removed, letters case-folded), so `U-ADMIN`, `u-admin ` and an upper-case GUID are the same person as the actor, the person acted for (including `delegated_by`), a data subject or another approver.
+
+The secret scan runs in `Build` and in `Validate`, and `Append` runs `Validate` before it takes the ledger lock; the lock covers sequencing, hashing and writing only. Scan cost is linear in event size (about 1 MB per second on a hostile event) and delays only the caller that sent the event.
 
 ### Retention profiles
 
@@ -225,6 +251,7 @@ The ledger fails closed: if it cannot record an event, the caller must not perfo
 |-----------|----------|
 | Event invalid, sealed, pseudonymized, or secret-bearing | `Append` returns `ErrInvalidEvent` (or `ErrAlreadySealed`); nothing is written. Errors name field paths, never values. |
 | Store write fails (disk full, I/O error, short write) | `Append` returns `ErrPersist`; the head does not move. The ledger refuses all later appends (`ErrLedgerFailed`), because the file may now end in a partial line. Recovery is to reopen the ledger, which re-verifies everything. |
+| `Close` | Signs a checkpoint over any unsigned events, delivers the callbacks, closes the store; later appends return `ErrClosed`. |
 | Checkpoint signing fails | The event is already stored and chained. `CheckpointErr` exposes the error; the next append retries. After `MaxUnanchored` events without a checkpoint, `Append` returns `ErrCheckpointOverdue` and writes nothing. |
 | Checkpoint write fails | As a store write failure: the ledger fails closed. |
 | Process crashes mid-write | The file may end in a partial last line. `Open` refuses it (`ErrTruncated`) and refuses any store whose chain does not verify (`ErrChainInvalid`), including bad signatures and unknown checkpoint keys. |
@@ -240,7 +267,7 @@ Each record is written with a single write call followed by `fsync`, and the fil
 
 **Not detected, by design or by the limits of the technique:**
 
-1. **Rewriting after the last anchor by someone who can write the files.** Events after the newest checkpoint are chained but not signed. An attacker with write access can replace or drop them, and recompute the hashes (the hash has no secret). Because that tail proves nothing, verification **fails by default** when any event lies beyond the newest signed checkpoint, and when there are no checkpoints at all (which is what a forger who deletes every checkpoint and recomputes the chain produces). An operator accepts a known short tail explicitly (`--allow-unanchored N`); `Ledger.Open` accepts up to `MaxUnanchored` (four checkpoint intervals by default; the default interval is 256 events). Mitigation for the accepted tail: frequent checkpoints, and shipping checkpoints out of reach of the writer.
+1. **Rewriting after the last anchor by someone who can write the files.** Events after the newest checkpoint are chained but not signed. An attacker with write access can replace or drop them, and recompute the hashes (the hash has no secret). Because that tail proves nothing, verification **fails by default** when any event lies beyond the newest signed checkpoint, and when there are no checkpoints at all (which is what a forger who deletes every checkpoint and recomputes the chain produces). An operator accepts a known short tail explicitly (`--allow-unanchored N`); `Ledger.Open` accepts up to `MaxUnanchored` (one checkpoint interval by default, 256 events), and checkpoints on `Close` and on a timer keep the real tail short. Mitigation for the accepted tail: frequent checkpoints, and shipping checkpoints out of reach of the writer.
 2. **Deleting the tail up to a checkpoint, or rewriting the ledger together with its checkpoints within the allowed tail.** If an attacker removes the newest events and keeps every remaining checkpoint covering a retained event, the shorter ledger verifies on its own, as does a forged ledger that fits the allowance. Only a record held off the ledger host closes this: ship each `audit.checkpoint` event (its `seq` and `hash`) to the SIEM, a write-once archive or an external anchor, and verify with `--expect-head SEQ:HASH` (or `Config.TrustedHead`), and with `--min-checkpoint-seq` when you only know how far the ledger had got. Without such a record these two attacks are undetectable by any offline check of the files alone; the `fdirctl` report prints a warning when no expected head was given.
 3. **An attacker who holds the signing key** can rewrite history and re-sign. This is the stated limit in the threat model (T2). The key is kept apart from the writer (HSM, KMS or key service) so that compromising the application host does not yield it.
 4. **An attacker who holds the pseudonymization key** can confirm guesses of personal values and, on full-form events, forge personal fields consistently. They cannot change anything the verification form covers without the signing key once a checkpoint covers it.
@@ -255,10 +282,10 @@ The ledger does not hide the existence of personal data in the full form; protec
 ```text
 fdirctl audit verify --events events.jsonl --checkpoints checkpoints.jsonl --pubkey keys.txt \
     [--pseudonym-key key.hex --pseudonym-key-id pk1] [--anchor-seq N --anchor-hash HEX] \
-    [--expect-head SEQ:HASH] [--min-checkpoint-seq N] [--allow-unanchored N]
+    [--expect-head SEQ:HASH] [--min-checkpoint-seq N] [--allow-unanchored N] [--key-id ID]
 ```
 
-- `--pubkey` takes a PEM Ed25519 public key (trusted for every key ID in the checkpoints) or a text file of lines `<key_id> <32-byte key as hex or base64>`; `#` starts a comment. Use the list form when you have rotated keys.
+- `--pubkey` takes a PEM Ed25519 public key (trusted for one key ID: `--key-id`, or the first checkpoint's; every record must carry it) or a text file of lines `<key_id> <32-byte key as hex or base64>`; `#` starts a comment. Use the list form when you have rotated keys.
 - `--expect-head` is the newest `seq` and `hash` that a copy held off the ledger host recorded; `--min-checkpoint-seq` requires a checkpoint at least that far; `--allow-unanchored` (default 0) is how many newest events may lie beyond the last checkpoint. See section 6.3a.
 - `--pseudonym-key` is the key as hex or base64 text. It is only needed for full-form events that declare personal data.
 - Exit codes: 0 verified; 1 verification failed (the report names the first problem); 64 usage error (the same code `faithful-directory` uses); 3 an input could not be read or parsed, or the run was interrupted. Any nonzero code means the ledger was not verified; a truncated or corrupt file exits 3.
@@ -314,4 +341,7 @@ The verification form of event 1 (3,079 bytes of canonical JSON; its SHA-256 is 
 8. **Fail by default on an unsigned tail** (section 6.3a). This changes the meaning of "verified": a ledger is verified only when a signature or an off-host head covers its newest events, unless the operator explicitly accepts a tail.
 9. **Event key IDs are checked for membership, not equality with the next checkpoint's key**, so key rotation between an event and its checkpoint does not fail honest ledgers.
 10. **Anonymous callers.** `auth.failure` and `request.rejected` may carry a user actor without an auth block (`Rules.Unauthenticated`). `audit.AnonymousActor()` is the reserved actor (`uid` `fd:anonymous`) for requests that presented no credentials.
-11. **Pending verification.** The compliance control identifiers on each action are from the requirements matrix and are marked pending verification against the framework texts in `internal/audit/compliance_controls.go`.
+11. **Fail-open versus fail-closed text.** Round 2 moved the secret scanner from rejecting to redacting (section 7): an audited action is never blocked by what its description contains. The cost is that a description loses its credential-shaped part; `privacy.redactions` says where.
+12. **Single-key mode** requires one consistent key ID (`--key-id` or the first checkpoint's) instead of deriving an ID from the key, because key IDs are operator labels, not fingerprints.
+13. **Flight actions.** `flight.approve`, `flight.release`, `flight.resume`, `flight.deny`, `flight.step`, `flight.rollback.start`, `flight.rollback.verify` and `flight.gate` are in the catalog (policy and change, change-management controls). They are listed in `extraActionsPendingSpec` until spec section 4 names them.
+14. **Pending verification.** The compliance control identifiers on each action are from the requirements matrix and are marked pending verification against the framework texts in `internal/audit/compliance_controls.go`.

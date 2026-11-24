@@ -20,11 +20,14 @@ const LEEFDelimiter = '\t'
 // not.
 const leefDelimiterField = "x09"
 
-// isBreakRune reports whether r could end or split a log record (shared by the CEF and LEEF encoders): C0 and C1
-// controls (this includes CR, LF, tab and NEL), DEL, and the Unicode line and
-// paragraph separators.
+// isBreakRune reports whether r could end or split a log record, or make two
+// different strings look the same (shared by the CEF and LEEF encoders): C0
+// and C1 controls (this includes CR, LF, tab and NEL), DEL, the Unicode line
+// and paragraph separators, the bidirectional controls, and invisible format
+// characters (zero-width, soft hyphen, byte order mark, tags). The encoders
+// write a space for each.
 func isBreakRune(r rune) bool {
-	return r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == 0x2028 || r == 0x2029
+	return r < 0x20 || (r >= 0x7f && r <= 0x9f) || isSpoofingRune(r) || isInvisibleRune(r)
 }
 
 // LEEFEscapeHeader escapes one LEEF header field. LEEF 2.0 does not define

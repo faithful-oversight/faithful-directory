@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
+	"unicode"
 )
 
 func itoa(i int) string { return strconv.Itoa(i) }
@@ -26,4 +28,26 @@ func toGeneric(v any) (any, error) {
 		return nil, fmt.Errorf("%w: %w", ErrCanonical, err)
 	}
 	return g, nil
+}
+
+// CanonicalID returns the form of an identifier used to compare people:
+// surrounding space removed, a GUID's braces and "urn:uuid:" prefix removed,
+// and letters case-folded (the smallest member of each letter's fold class, so
+// "S" and "ſ" agree). User IDs, GUIDs, SIDs and user principal names do not
+// distinguish case, so this is the comparison approval rules use.
+func CanonicalID(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(strings.ToLower(s), "urn:uuid:")
+	if len(s) > 2 && s[0] == '{' && s[len(s)-1] == '}' {
+		s = s[1 : len(s)-1]
+	}
+	return strings.Map(func(r rune) rune {
+		low := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < low {
+				low = f
+			}
+		}
+		return low
+	}, s)
 }

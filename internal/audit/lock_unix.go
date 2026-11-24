@@ -7,9 +7,36 @@ package audit
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"syscall"
 )
+
+// openFlags are added to every open of a ledger file: never follow a symlink
+// in the last path element, and never block opening a FIFO.
+const openFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+
+// checkStoreFile refuses a ledger file that is not private to this service:
+// anything but a regular file, any group or world permission bit, an owner
+// other than the current user (or root), or a second hard link. The check is
+// made on the opened handle, so the file cannot be swapped after it.
+func checkStoreFile(fi os.FileInfo, path string) error {
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("audit: %s is not a regular file", path)
+	}
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("audit: %s has mode %04o: group and world access must be off (chmod 600)", path, uint32(perm))
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		if uid := uint32(os.Geteuid()); st.Uid != uid && st.Uid != 0 { // #nosec G115 -- uids are small non-negative numbers
+			return fmt.Errorf("audit: %s is owned by uid %d, not by this service", path, st.Uid)
+		}
+		if st.Nlink > 1 {
+			return fmt.Errorf("audit: %s has %d hard links", path, st.Nlink)
+		}
+	}
+	return nil
+}
 
 // lockFile takes an exclusive, non-blocking advisory lock on f.
 func lockFile(f *os.File) error {

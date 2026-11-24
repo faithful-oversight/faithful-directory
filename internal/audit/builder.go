@@ -258,6 +258,13 @@ func (b *Builder) Build(clock Clock) (Event, error) {
 		Privacy:    b.privacyFor(spec, targets),
 		Compliance: dedupSorted(append(append([]string{}, spec.Compliance...), b.extraIDs...)),
 	}
+	// Secrets in any string are replaced, not refused: an audited action is
+	// never blocked by what its description happens to contain. Validate then
+	// rejects whatever a high-confidence pattern still finds (defense in depth).
+	e, err = redactEvent(e)
+	if err != nil {
+		return Event{}, err
+	}
 	if err := cat.Validate(e); err != nil {
 		return Event{}, err
 	}

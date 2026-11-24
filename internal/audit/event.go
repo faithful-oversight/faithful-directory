@@ -405,6 +405,23 @@ type Privacy struct {
 	Pseudonymized  bool     `json:"pseudonymized"`
 	LegalHold      bool     `json:"legal_hold"`
 	HoldID         string   `json:"hold_id,omitempty"`
+	// Redactions lists the values Build replaced with "[REDACTED:<kind>]"
+	// because they matched a secret pattern. See Redaction. Omitted when empty.
+	Redactions []Redaction `json:"redactions,omitempty"`
+}
+
+// Redaction records one secret that Build replaced in place. It never holds
+// the secret, or any part of it.
+type Redaction struct {
+	// Path is where the replacement was made: schema fields joined by dots and
+	// list positions in brackets, for example "message", "targets[0].name" or
+	// "changes[2].after". For a value inside a change's before or after the
+	// path stops at that value; member names below it are never recorded.
+	Path string `json:"path"`
+	// Kind is the pattern that matched, one of RedactionKinds, for example
+	// "jwt", "secret-assignment" or "password-phrase". The replacement text is
+	// "[REDACTED:" followed by the kind and "]".
+	Kind string `json:"kind"`
 }
 
 // MarshalJSON renders the event. Nil slices that the spec requires are emitted
