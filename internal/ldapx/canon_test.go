@@ -190,8 +190,6 @@ func TestFullwidthAndCompatibilityForms(t *testing.T) {
 		"\u00b2",     // superscript two
 		"\u2460",     // circled digit
 		"\ufb01",     // fi ligature
-		"\u00df",     // sharp s
-		"\u0130",     // dotted capital I
 		"\u212b",     // angstrom sign
 		"\u00a0",     // no-break space
 		"\u200b",     // zero width space
@@ -212,5 +210,56 @@ func TestFullwidthAndCompatibilityForms(t *testing.T) {
 	// Ordinary non-ASCII letters remain comparable.
 	if ok, err := EqualStrict(mustDN(t, "CN=Lu\u010di\u0107"), mustDN(t, "CN=LU\u010cI\u0106")); !ok || err != nil {
 		t.Fatalf("plain letters: %v %v", ok, err)
+	}
+}
+
+// TestStrictChecksOnlyComparedComponents covers review finding R3-6.
+func TestStrictChecksOnlyComparedComponents(t *testing.T) {
+	t.Parallel()
+	parent := mustDN(t, "OU=Tier0,DC=corp,DC=example")
+	leaves := []string{
+		"CN=O\u2019Brien", "CN=Wei\u00df", "CN=N\u00ba5", "CN=a\u00b7b", "CN=\u0906\u0936\u093e", "CN=\u0e2a\u0e33\u0e40\u0e23\u0e47\u0e08",
+		"CN=e\u0301x", "CN=\uff71", "CN=\u00a0", "2.5.4.99=x", "CN=" + tlv(0x04, []byte("x")), "CN=\u0130lker",
+	}
+	for _, l := range leaves {
+		child := mustDN(t, l+",OU=Tier0,DC=corp,DC=example")
+		ok, err := IsDescendantOfStrict(child, parent)
+		if err != nil || !ok {
+			t.Errorf("%q: %v %v", l, ok, err)
+		}
+		if ok, err := IsSelfOrDescendantOfStrict(child, parent); err != nil || !ok {
+			t.Errorf("%q self: %v %v", l, ok, err)
+		}
+	}
+	// Ordinary names are comparable inside the compared suffix as well.
+	for _, v := range []string{"O\u2019Brien", "Wei\u00df", "N\u00ba5", "a\u00b7b", "\u0130lker \u0131\u015f\u0131k", "\u0e2a\u0e33", "\u0645\u062d\u0645\u062f", "\u4e2d\u6587"} {
+		if ok, err := EqualStrict(mustDN(t, "CN="+v), mustDN(t, "CN="+v)); !ok || err != nil {
+			t.Errorf("%q: %v %v", v, ok, err)
+		}
+		c := mustDN(t, "CN=x,OU="+v+",DC=corp")
+		if ok, err := IsDescendantOfStrict(c, mustDN(t, "OU="+v+",DC=corp")); !ok || err != nil {
+			t.Errorf("%q suffix: %v %v", v, ok, err)
+		}
+	}
+	// Unsafe characters in the compared suffix still fail closed (combining marks).
+	for _, v := range []string{"e\u0301", "\u0906\u093e", "x\u00b2"} {
+		c := mustDN(t, "CN=x,OU="+v+",DC=corp")
+		if ok, err := IsDescendantOfStrict(c, mustDN(t, "OU=a,DC=corp")); ok || !errors.Is(err, ErrNonCanonical) {
+			t.Errorf("%q: %v %v", v, ok, err)
+		}
+	}
+	// Different lengths are unequal without examining components.
+	if ok, err := EqualStrict(mustDN(t, "CN=e\u0301,DC=a"), mustDN(t, "DC=a")); ok || err != nil {
+		t.Fatalf("length mismatch: %v %v", ok, err)
+	}
+	// Child shorter than parent: false, but a bad parent still errors.
+	if ok, err := IsDescendantOfStrict(mustDN(t, "DC=a"), mustDN(t, "CN=x,DC=a")); ok || err != nil {
+		t.Fatalf("short child: %v %v", ok, err)
+	}
+	if _, err := IsDescendantOfStrict(mustDN(t, "DC=a"), mustDN(t, "CN=e\u0301,DC=a")); !errors.Is(err, ErrNonCanonical) {
+		t.Fatal("bad parent")
+	}
+	if _, err := EqualStrict(mustDN(t, "CN=x,DC=a"), mustDN(t, "CN=e\u0301,DC=a")); !errors.Is(err, ErrNonCanonical) {
+		t.Fatal("bad b")
 	}
 }

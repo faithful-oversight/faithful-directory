@@ -217,15 +217,18 @@ func IsSelfOrDescendantOf(child, parent DN) bool {
 
 // CheckCanonical returns ErrNonCanonical if any component of d cannot be
 // reduced to a canonical form: an attribute type that is a numeric OID this
-// package does not know, or a #hex value that is not a decodable
-// DirectoryString (UTF8String, PrintableString, IA5String, TeletexString
-// limited to ASCII, BMPString), or a string value containing a character whose
-// AD comparison behavior this package cannot reproduce (combining marks,
-// compatibility and width forms, non-printable characters; see foldValue).
-// AD might resolve such a component to the same
-// object as a different spelling, so a comparison involving it is unsafe.
-func (d DN) CheckCanonical() error {
-	for _, r := range d.rdns {
+// package does not know, a #hex value that is not a decodable DirectoryString
+// (UTF8String, PrintableString, IA5String, TeletexString limited to ASCII,
+// BMPString), or a string value containing a character whose AD comparison
+// behavior this package cannot reproduce (combining marks, compatibility and
+// width forms, non-printable characters; see foldValue). AD might resolve such
+// a component to the same object as a different spelling, so a comparison
+// involving it is unsafe. The Strict comparison functions check only the
+// components they actually compare; this method checks the whole DN.
+func (d DN) CheckCanonical() error { return checkRDNs(d.rdns) }
+
+func checkRDNs(rdns []RDN) error {
+	for _, r := range rdns {
 		if _, ok := r.canon(); !ok {
 			return fmt.Errorf("%w: %q", ErrNonCanonical, clip(r.String()))
 		}
@@ -233,42 +236,61 @@ func (d DN) CheckCanonical() error {
 	return nil
 }
 
-func checkBoth(a, b DN) error {
-	if err := a.CheckCanonical(); err != nil {
-		return err
-	}
-	return b.CheckCanonical()
-}
-
-// EqualStrict is Equal for security decisions: it returns ErrNonCanonical if
-// either DN has a component that cannot be canonicalized. Callers must treat
-// an error as "deny".
+// EqualStrict is Equal for security decisions. DNs with different numbers of
+// RDNs are simply unequal; otherwise every component of both is compared, and
+// ErrNonCanonical is returned if any cannot be canonicalized. Callers must
+// treat an error as "deny".
 func EqualStrict(a, b DN) (bool, error) {
-	if err := checkBoth(a, b); err != nil {
+	if len(a.rdns) != len(b.rdns) {
+		return false, nil
+	}
+	if err := checkRDNs(a.rdns); err != nil {
+		return false, err
+	}
+	if err := checkRDNs(b.rdns); err != nil {
 		return false, err
 	}
 	return a.Equal(b), nil
 }
 
-// IsDescendantOfStrict is IsDescendantOf for security decisions such as
-// "never touch objects under this OU". It returns ErrNonCanonical if either
-// DN contains a component that cannot be canonicalized (the whole DNs are
-// checked, not only the compared suffix). Callers must treat an error as
-// "deny"; the boolean is false whenever err is non-nil.
-func IsDescendantOfStrict(child, parent DN) (bool, error) {
-	if err := checkBoth(child, parent); err != nil {
+// strictBelow implements the Strict descendant checks. Only the components
+// that are compared are examined: all of parent and the last len(parent) RDNs
+// of child. Extra leaf RDNs of child are never compared, so unusual characters
+// there (accents, other scripts) cannot cause an error.
+func strictBelow(child, parent DN, orSelf bool) (bool, error) {
+	if err := checkRDNs(parent.rdns); err != nil {
 		return false, err
+	}
+	n := len(parent.rdns)
+	if len(child.rdns) < n {
+		return false, nil
+	}
+	if err := checkRDNs(child.rdns[len(child.rdns)-n:]); err != nil {
+		return false, err
+	}
+	if orSelf {
+		return IsSelfOrDescendantOf(child, parent), nil
 	}
 	return IsDescendantOf(child, parent), nil
 }
 
+// IsDescendantOfStrict is IsDescendantOf for security decisions such as
+// "never touch objects under this OU". It returns ErrNonCanonical if a
+// compared component (any RDN of parent, or the corresponding trailing RDNs
+// of child) cannot be canonicalized. Callers must treat an error as "deny";
+// the boolean is false whenever err is non-nil.
+//
+// Recommended mitigation for names that trigger an error (for example values
+// with combining marks): resolve the object and compare objectGUID, or compare
+// against the DN returned by the server, instead of comparing DN strings.
+func IsDescendantOfStrict(child, parent DN) (bool, error) {
+	return strictBelow(child, parent, false)
+}
+
 // IsSelfOrDescendantOfStrict is IsSelfOrDescendantOf with the same fail-closed
-// behavior as IsDescendantOfStrict.
+// behavior and compared-components rule as IsDescendantOfStrict.
 func IsSelfOrDescendantOfStrict(child, parent DN) (bool, error) {
-	if err := checkBoth(child, parent); err != nil {
-		return false, err
-	}
-	return IsSelfOrDescendantOf(child, parent), nil
+	return strictBelow(child, parent, true)
 }
 
 func hasSuffix(child, parent DN) bool {

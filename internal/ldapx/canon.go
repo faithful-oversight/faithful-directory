@@ -113,27 +113,38 @@ func decodeBMP(body []byte) (string, bool) {
 	return b.String(), true
 }
 
-// unsafeRanges lists characters whose equivalence classes under AD's
-// comparison (case, width and compatibility handling) cannot be reproduced
-// with the standard library, which has no Unicode normalization tables.
-// Strict comparisons fail closed when a value contains any of them. The list
-// is deliberately broad: when in doubt, it errors.
+// unsafeRanges lists characters that AD might compare as equal to a different
+// spelling (compatibility mappings: ligatures, super/subscripts, enclosed and
+// math forms, Hangul compatibility jamo, halfwidth forms) and that this
+// package cannot fold, because the standard library has no Unicode
+// normalization tables. Strict comparisons of compared components fail closed
+// when a value contains any of them.
+//
+// Deliberately NOT listed, because they are ordinary in real names and the
+// residual risk (an NFKC-only equivalence that AD may not apply) is accepted:
+// letters of any script including ß, İ and ı, the apostrophe U+2019, the middle
+// dot U+00B7, the ordinal indicators U+00AA and U+00BA, and Thai/Lao SARA AM.
 var unsafeRanges = [][2]rune{
-	{0x00a0, 0x00bf}, {0x00df, 0x00df}, {0x0130, 0x0131}, {0x0132, 0x0133}, {0x013f, 0x0140},
-	{0x0149, 0x0149}, {0x017f, 0x017f}, {0x01c4, 0x01cc}, {0x01f1, 0x01f3}, {0x02b0, 0x02ff},
-	{0x0e33, 0x0e33}, {0x0eb3, 0x0eb3}, {0x0edc, 0x0edd}, {0x0f0c, 0x0f0c}, {0x1d2c, 0x1dbf},
-	{0x1e9a, 0x1e9b}, {0x1e9e, 0x1e9e}, {0x1fbd, 0x1fc1}, {0x2000, 0x20ff}, {0x2100, 0x218f},
+	{0x00a8, 0x00a8}, {0x00af, 0x00af}, {0x00b2, 0x00b5}, {0x00b8, 0x00b9}, {0x00bc, 0x00be},
+	{0x0132, 0x0133}, {0x013f, 0x0140}, {0x0149, 0x0149}, {0x017f, 0x017f}, {0x01c4, 0x01cc},
+	{0x01f1, 0x01f3}, {0x02b0, 0x02b8}, {0x02d8, 0x02dd}, {0x02e0, 0x02e4},
+	{0x0edc, 0x0edd}, {0x0f0c, 0x0f0c}, {0x1d2c, 0x1dbf}, {0x1e9a, 0x1e9b}, {0x1fbd, 0x1fc1},
+	{0x2024, 0x2026}, {0x2033, 0x2034}, {0x2036, 0x2037}, {0x203c, 0x203c}, {0x203e, 0x203e},
+	{0x2047, 0x2049}, {0x2057, 0x2057}, {0x2070, 0x209f}, {0x20a8, 0x20a8}, {0x2100, 0x218f},
 	{0x2460, 0x24ff}, {0x2a0c, 0x2a0c}, {0x2a74, 0x2a76}, {0x2c7c, 0x2c7d}, {0x2d6f, 0x2d6f},
-	{0x2e80, 0x2fdf}, {0x3000, 0x303f}, {0x3130, 0x33ff}, {0xa69c, 0xa69d}, {0xa770, 0xa770},
-	{0xa7f8, 0xa7f9}, {0xab5c, 0xab5f}, {0xf900, 0xfaff}, {0xfb00, 0xfdff}, {0xfe00, 0xfe6f},
-	{0xfe70, 0xfeff}, {0xff00, 0xffff}, {0x1d400, 0x1d7ff}, {0x1ee00, 0x1eeff}, {0x1f100, 0x1f2ff},
-	{0x2f800, 0x2fa1f}, {0xe0000, 0xe0fff},
+	{0x2e80, 0x2fdf}, {0x3036, 0x3036}, {0x3038, 0x303a}, {0x3131, 0x318e}, {0x3192, 0x319f},
+	{0x3200, 0x33ff}, {0xa69c, 0xa69d}, {0xa770, 0xa770}, {0xa7f8, 0xa7f9}, {0xab5c, 0xab5f},
+	{0xf900, 0xfaff}, {0xfb00, 0xfdff}, {0xfe10, 0xfe6f}, {0xfe70, 0xfeff}, {0xff00, 0xffff},
+	{0x1d400, 0x1d7ff}, {0x1ee00, 0x1eeff}, {0x1f100, 0x1f2ff}, {0x2f800, 0x2fa1f},
 }
 
 // unsafeRune reports whether r (after width mapping) has comparison behavior
 // in AD that this package cannot reproduce. ASCII is always safe. Beyond
-// ASCII a rune must be printable, must not be a combining mark (a value that
-// would differ under NFC or NFKC), and must not be in unsafeRanges.
+// ASCII a rune must be printable (this rejects controls, invisible format
+// characters, non-ASCII spaces including NBSP U+00A0, private-use and
+// unassigned code points), must not be a combining mark (decomposed accents
+// would differ under NFC and we cannot normalize), and must not be in
+// unsafeRanges. Ordinary letters of every script are safe.
 func unsafeRune(r rune) bool {
 	if r < utf8.RuneSelf {
 		return false
