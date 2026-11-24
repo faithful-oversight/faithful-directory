@@ -2,7 +2,7 @@
 
 Read this first when resuming work. Update it before ending any session.
 
-- Updated: 2026-11-23 (Claude, main session)
+- Updated: 2026-11-24 (Claude, main session)
 - Phase: **0—foundation** ([plan](docs/engineering/phase-0-plan.md))
 - Branch: `claude/phase-0-foundation`; pull request target **`integration/v1`** (created from `main` at `c0c074c`).
 - CI: workflows are committed but gated by the repository variable `FD_CI_ENABLED`; they do not run until Filip sets it to `true`.
@@ -19,22 +19,25 @@ Goal: the first merge to `main` is as close to a final, polished product as poss
 
 Contracts and audit schema (revision 3); compliance requirements matrix (10 frameworks); docs and policy files; `internal/ldapx`; `internal/flight`; `internal/intent`; server skeleton (`internal/server`, `config`, `logging`, `version`); audit ledger (`internal/audit`, `cmd/fdirctl`, OCSF, CEF and LEEF encoders); gated pipeline; first cleanup round; shared `internal/correlation`.
 
-## In progress: security review round 1 fixes
+## Review status
 
-[Findings](docs/reviews/2026-11-22-security-review-round-1.md): all accepted. Fix owners:
+- Round 1: [findings](docs/reviews/2026-11-22-security-review-round-1.md); all accepted and fixed (commits through `4442c31`).
+- Round 2: [findings](docs/reviews/2026-11-24-security-review-round-2.md) on the round-1 fixes: 8 complete, 11 partial, 18 new findings (4 High: N1 ledger open accepts a rewritten unsigned prefix; N2 and N3 flight lease and hold races; N4 secret scanner blocks routine operations). All accepted; fixes in progress by owner:
 
 | Findings | Paths |
 |---|---|
-| 1, 2, 4, 5, 7, 12, 13, 17, 18; retention profiles; minimal profile; shared correlation rule | `internal/audit`, `cmd/fdirctl` |
-| 3, 6, 8; actor ID case | `internal/flight`, `internal/intent` |
-| 9, 14, 15, 19 (`/version`, Host allow-list); shared correlation rule | server packages |
-| 10 | `internal/ldapx` |
-| 16, 19 (fdlint bypasses, tool cache, disabled-CI aggregate) | pipeline |
+| N1, N4–N7, N13, N15, N16, N18, round-1 partials 1, 4, 5, 17, 18 | `internal/audit`, `cmd/fdirctl` |
+| N2, N3, N10, N12, N14 (new `internal/flightaudit`), round-1 3 and 8 partials | `internal/flight`, `internal/intent` |
+| N8, N11, `OPTIONS *`, hard links, server clock file | server packages |
+| N9 (fullwidth DN values) | `internal/ldapx` |
+| N17, disabled-CI message, fdlint additions | pipeline |
+
+Then a round 3 review on the round-2 fixes before opening the pull request.
 
 ## Next
 
-1. Commit each fix set; run `scripts/check.sh all`; fill in the dispositions table.
-2. Security review round 2 by a fresh reviewer on the fixes.
+1. Commit each round-2 fix set; run `scripts/check.sh all`; fill in the dispositions table.
+2. Security review round 3 by a fresh reviewer.
 3. Open the pull request `claude/phase-0-foundation` → `integration/v1` with the check summary; hand to ChatGPT.
 4. Phase 1 (directory read core) per the [roadmap](docs/roadmap.md).
 
