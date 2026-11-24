@@ -499,3 +499,105 @@ func TestRedactQueryBadEscape(t *testing.T) {
 		t.Errorf("leak with bad escape: %q", got)
 	}
 }
+
+type credKey struct{ User, Pass string }
+
+type stringerKey struct{ secret string }
+
+func (k stringerKey) String() string { return "k=" + k.secret }
+
+const (
+	jwtKey = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.planted-sig-N8"
+	pemKey = "-----BEGIN PRIVATE KEY-----\nplanted-pem-N8\n-----END PRIVATE KEY-----"
+)
+
+// TestRound2RedactionN8 holds the round-2 review findings: map keys that are
+// themselves secrets, short key names, and message phrasings.
+func TestRound2RedactionN8(t *testing.T) {
+	t.Parallel()
+	const secret = "Hunter2zz"
+	cases := map[string]func(l *slog.Logger){
+		"jwt map key":      func(l *slog.Logger) { l.Info("x", slog.Any("m", map[string]time.Time{jwtKey: {}})) },
+		"bearer map key":   func(l *slog.Logger) { l.Info("x", slog.Any("m", map[string]bool{"Bearer planted-N8": true})) },
+		"pem map key":      func(l *slog.Logger) { l.Info("x", slog.Any("m", map[string]int{pemKey: 1})) },
+		"kv map key":       func(l *slog.Logger) { l.Info("x", slog.Any("m", map[string]int{"password=planted-N8": 1})) },
+		"struct map key":   func(l *slog.Logger) { l.Info("x", slog.Any("m", map[credKey]bool{{"svc", "planted-N8"}: true})) },
+		"stringer map key": func(l *slog.Logger) { l.Info("x", slog.Any("m", map[stringerKey]bool{{"planted-N8"}: true})) },
+		"pointer map key":  func(l *slog.Logger) { l.Info("x", slog.Any("m", map[*credKey]bool{{"svc", "planted-N8"}: true})) },
+		"interface map key": func(l *slog.Logger) {
+			l.Info("x", slog.Any("m", map[any]bool{credKey{"a", "planted-N8"}: true, jwtKey: true}))
+		},
+		"group key":          func(l *slog.Logger) { l.Info("x", slog.Group(jwtKey, slog.Int("n", 1))) },
+		"pw attr":            func(l *slog.Logger) { l.Info("x", slog.String("pw", secret)) },
+		"creds attr":         func(l *slog.Logger) { l.Info("x", slog.String("creds", secret)) },
+		"cred attr":          func(l *slog.Logger) { l.Info("x", slog.String("cred", secret)) },
+		"pin attr":           func(l *slog.Logger) { l.Info("x", slog.String("pin", secret)) },
+		"auth attr":          func(l *slog.Logger) { l.Info("x", slog.String("auth", secret)) },
+		"x-auth attr":        func(l *slog.Logger) { l.Info("x", slog.String("x-auth", secret)) },
+		"dbAuth camel attr":  func(l *slog.Logger) { l.Info("x", slog.String("dbAuth", secret)) },
+		"db_pw attr":         func(l *slog.Logger) { l.Info("x", slog.String("db_pw", secret)) },
+		"nested pw":          func(l *slog.Logger) { l.Info("x", slog.Any("m", map[string]any{"a": map[string]string{"pw": secret}})) },
+		"group creds":        func(l *slog.Logger) { l.Info("x", slog.Group("g", slog.String("creds", secret))) },
+		"group auth":         func(l *slog.Logger) { l.Info("x", slog.Group("g", slog.Group("h", slog.String("Auth", secret)))) },
+		"msg quoted":         func(l *slog.Logger) { l.Info(`password "` + secret + `"`) },
+		"msg single quoted":  func(l *slog.Logger) { l.Info("password '" + secret + "'") },
+		"msg pw":             func(l *slog.Logger) { l.Info("pw " + secret) },
+		"msg for":            func(l *slog.Logger) { l.Info("password for svc-ldap: " + secret) },
+		"msg colon":          func(l *slog.Logger) { l.Info("password: " + secret) },
+		"msg percent":        func(l *slog.Logger) { l.Info("password%3D" + secret) },
+		"msg percent lower":  func(l *slog.Logger) { l.Info("pass%3d" + secret) },
+		"attr percent":       func(l *slog.Logger) { l.Info("x", slog.String("q", "user=a&password%3D"+secret)) },
+		"msg double encoded": func(l *slog.Logger) { l.Info("password%253D" + secret) },
+	}
+	for name, fn := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l, buf := newTest(t, Options{})
+			fn(l)
+			out := buf.String()
+			if strings.Contains(out, secret) || strings.Contains(out, "planted-") {
+				t.Errorf("leaked: %s", out)
+			}
+		})
+	}
+}
+
+func TestWholeWordKeysDoNotOverRedact(t *testing.T) {
+	t.Parallel()
+	for _, k := range []string{"author", "authority", "authors", "pinned", "pinging", "credit", "credits", "spinner", "method", "path"} {
+		if IsSensitiveKey(k) {
+			t.Errorf("%q must not be treated as sensitive", k)
+		}
+	}
+	for _, k := range []string{"auth", "Auth", "x-auth", "db.auth", "dbAuth", "AUTH_TOKEN", "pw", "db_pw", "dbPW", "pin", "user-pin", "cred", "creds", "my_creds"} {
+		if !IsSensitiveKey(k) {
+			t.Errorf("%q must be sensitive", k)
+		}
+	}
+	l, buf := newTest(t, Options{})
+	l.Info("x", slog.String("author", "alice"), slog.String("authority", "ca-1"))
+	if !strings.Contains(buf.String(), "alice") || !strings.Contains(buf.String(), "ca-1") {
+		t.Errorf("author fields were redacted: %s", buf)
+	}
+}
+
+func TestMapKeysRenderBasicKinds(t *testing.T) {
+	t.Parallel()
+	l, buf := newTest(t, Options{})
+	l.Info("x", slog.Any("i", map[int]string{1: "a"}), slog.Any("u", map[uint8]string{2: "b"}),
+		slog.Any("b", map[bool]string{true: "c"}), slog.Any("s", map[namedString]string{"k": "d"}))
+	for _, want := range []string{`"1":"a"`, `"2":"b"`, `"true":"c"`, `"k":"d"`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("missing %s in %s", want, buf)
+		}
+	}
+}
+
+func TestPhraseProseUntouched(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{"password reset requested", "password policy updated", "the pin was removed", "authority unreachable"} {
+		if got := RedactString(in); got != in {
+			t.Errorf("prose changed: %q -> %q", in, got)
+		}
+	}
+}

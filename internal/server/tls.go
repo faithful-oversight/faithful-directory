@@ -88,7 +88,7 @@ type CertReloader struct {
 // be loaded or the key file permissions are unsafe.
 func NewCertReloader(certFile, keyFile string, interval time.Duration, o ReloaderOptions) (*CertReloader, error) {
 	if o.Clock == nil {
-		o.Clock = time.Now
+		o.Clock = defaultClock
 	}
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)

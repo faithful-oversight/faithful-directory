@@ -39,10 +39,10 @@ type bucket struct {
 }
 
 // NewLimiter creates a limiter allowing rate requests per second per key
-// with the given burst. now supplies the clock (time.Now in production).
+// with the given burst. now supplies the clock (defaultClock in production).
 func NewLimiter(rate float64, burst, maxClients int, idleTTL time.Duration, now func() time.Time) *Limiter {
 	if now == nil {
-		now = time.Now
+		now = defaultClock
 	}
 	if refill := time.Duration(math.Ceil(float64(burst)/rate)) * time.Second; idleTTL < refill {
 		idleTTL = refill // evicting earlier would hand out free tokens

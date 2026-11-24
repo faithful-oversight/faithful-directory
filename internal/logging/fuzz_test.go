@@ -15,12 +15,12 @@ import (
 var sensitiveKeys = []string{
 	"password", "Passwd", "SECRET", "token", "Authorization", "cookie", "Set-Cookie", "apikey",
 	"api_key", "private_key", "client_secret", "unicodePwd", "ms-Mcs-AdmPwd", "msLAPS-Password",
-	"msFVE-RecoveryPassword", "x.Access-Token", "recovery_key", "signing_key", "x-api-key", "otp", "tap", "session_id", "Pass", "refresh_token",
+	"msFVE-RecoveryPassword", "x.Access-Token", "recovery_key", "signing_key", "x-api-key", "otp", "tap", "session_id", "Pass", "refresh_token", "pw", "creds", "cred", "pin", "auth", "db_Auth",
 }
 
 // plant wraps secret in one of several recognizable forms.
 func plant(form uint8, secret string) (value string, keyed bool) {
-	switch form % 11 {
+	switch form % 15 {
 	case 0:
 		return secret, true // plain value, protected by a sensitive key
 	case 1:
@@ -41,8 +41,16 @@ func plant(form uint8, secret string) (value string, keyed bool) {
 		return `ldap bind "CN=svc,DC=x" with "` + secret + `" failed`, false
 	case 9:
 		return "set password to " + secret, false
-	default:
+	case 10:
 		return "PGPASSWORD=" + secret, false
+	case 11:
+		return `password "` + secret + `"`, false
+	case 12:
+		return "pw " + secret, false
+	case 13:
+		return "password for svc-ldap: " + secret, false
+	default:
+		return "user=a&password%3D" + secret, false
 	}
 }
 
@@ -69,7 +77,7 @@ func FuzzRedactionNeverLeaks(f *testing.F) {
 
 		var buf bytes.Buffer
 		l := New(Options{Writer: &buf, Service: "s"})
-		switch shape % 8 {
+		switch shape % 9 {
 		case 0:
 			l.Info("msg", slog.String(key, val))
 		case 1:
@@ -90,6 +98,12 @@ func FuzzRedactionNeverLeaks(f *testing.F) {
 			} else {
 				l.Info("msg", slog.Any("slice", []string{val}), slog.Any("smap", map[string]string{key: val}))
 			}
+		case 8:
+			if keyed { // a bare value is only protected by its key
+				l.Info("msg", slog.String(key, val))
+			} else {
+				l.Info("msg", slog.Any("m", map[string]bool{val: true}), slog.Group(val, slog.Int("n", 1)))
+			}
 		case 7:
 			type holder struct {
 				A string
@@ -103,7 +117,7 @@ func FuzzRedactionNeverLeaks(f *testing.F) {
 			l.WithGroup("w").Info("msg", slog.Any("a", map[string]any{"deep": map[string]any{key: val}}))
 		}
 		if strings.Contains(buf.String(), secret) {
-			t.Fatalf("secret leaked (form=%d shape=%d key=%q): %s", form%11, shape%8, key, buf.String())
+			t.Fatalf("secret leaked (form=%d shape=%d key=%q): %s", form%15, shape%9, key, buf.String())
 		}
 	})
 }

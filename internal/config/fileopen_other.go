@@ -8,7 +8,10 @@ package config
 import "os"
 
 // noFollow is zero where O_NOFOLLOW does not exist (Windows).
-const noFollow = 0
+const (
+	noFollow = 0
+	nonBlock = 0
+)
 
 func isSymlinkOpenError(error) bool { return false }
 
@@ -29,3 +32,6 @@ func preOpenCheck(path string) error {
 // checkOwner is not enforced: Windows ownership is expressed as ACLs, which
 // are not inspected.
 func checkOwner(string, os.FileInfo) error { return nil }
+
+// checkLinks is not enforced on this platform.
+func checkLinks(string, os.FileInfo) error { return nil }

@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -74,7 +76,46 @@ func IsSensitiveKey(key string) bool {
 			return true
 		}
 	}
-	return strings.HasSuffix(k, "key")
+	if strings.HasSuffix(k, "key") {
+		return true
+	}
+	return hasWholeWord(key, wholeWordTokens)
+}
+
+// wholeWordTokens are secret-bearing words that are also prefixes of
+// ordinary words ("pin"/"pinned", "auth"/"author", "cred"/"credit"), so they
+// match only as a complete word of the key: split at separators and at
+// camelCase boundaries ("dbAuth" -> db, Auth). "author" and "authority" are
+// therefore not redacted.
+var wholeWordTokens = []string{"pw", "creds", "cred", "pin", "auth"}
+
+// hasWholeWord reports whether any word of key (lower-cased) is in set.
+func hasWholeWord(key string, set []string) bool {
+	var word []rune
+	flush := func() bool {
+		w := strings.ToLower(string(word))
+		word = word[:0]
+		return slices.Contains(set, w)
+	}
+	var prev rune
+	for _, r := range key {
+		alnum := unicode.IsLetter(r) || unicode.IsDigit(r)
+		switch {
+		case !alnum:
+			if flush() {
+				return true
+			}
+		case unicode.IsUpper(r) && unicode.IsLower(prev) && len(word) > 0:
+			if flush() {
+				return true
+			}
+			word = append(word, r)
+		default:
+			word = append(word, r)
+		}
+		prev = r
+	}
+	return flush()
 }
 
 // sensitiveNames matches the names of secret-bearing fields inside free text.
@@ -94,8 +135,15 @@ var (
 	shortKVRe = regexp.MustCompile(`(?i)((?:^|[^\w])["']?(?:otp|tap)["']?\s*[=:]\s*)(\[REDACTED\]|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s&,;"'}\]]+)`)
 	// phraseRe catches prose such as "set password to hunter2".
 	// bindRe covers LDAP bind failures of the form: bind "DN" with "secret" failed.
-	bindRe   = regexp.MustCompile(`(?i)(\bbind\s+"[^"]*"\s+with\s+)"[^"]*"`)
-	phraseRe = regexp.MustCompile(`(?i)(\b(?:pass(?:word|wd|phrase)?|pwd|secret|api[_-]?key)\s+(?:to|is|was)\s+)("[^"]*"|'[^']*'|\S+)`)
+	bindRe = regexp.MustCompile(`(?i)(\bbind\s+"[^"]*"\s+with\s+)"[^"]*"`)
+	// quotedPhraseRe: password "X". A bare word after "password" is prose, a
+	// quoted one is a value.
+	quotedPhraseRe = regexp.MustCompile(`(?i)(\b(?:pass(?:word|wd|phrase)?|pwd|pw|secret)\s+)("[^"]*"|'[^']*')`)
+	// pwRe: "pw X" ("pw" is never an ordinary word).
+	pwRe = regexp.MustCompile(`(?i)(\bpw\s+)([^\s\[]\S*)`)
+	// forPhraseRe: password for svc-ldap: X.
+	forPhraseRe = regexp.MustCompile(`(?i)(\b(?:pass(?:word|wd|phrase)?|pwd|pw)\s+for\s+\S+?\s*[:=]\s*)([^\s\[]\S*)`)
+	phraseRe    = regexp.MustCompile(`(?i)(\b(?:pass(?:word|wd|phrase)?|pwd|secret|api[_-]?key)\s+(?:to|is|was)\s+)("[^"]*"|'[^']*'|\S+)`)
 )
 
 // isBasicCredential distinguishes base64 credentials from prose such as
@@ -106,7 +154,8 @@ func isBasicCredential(tok string) bool {
 }
 
 // RedactString removes secrets recognizable by value pattern from s. A
-// string that is itself a JSON document is parsed and redacted by key.
+// string that is itself a JSON document is parsed and redacted by key, and a
+// percent-encoded string is also checked in its decoded form.
 func RedactString(s string) string {
 	if s == "" {
 		return s
@@ -119,6 +168,25 @@ func RedactString(s string) string {
 			}
 		}
 	}
+	out := redactPatterns(s)
+	// "password%3Dhunter2" hides the delimiter the patterns look for; peel up
+	// to three layers of percent-encoding (password%253D...) and check each.
+	dec := s
+	for range 3 {
+		next := lenientUnescape(dec)
+		if next == dec {
+			break
+		}
+		if red := redactPatterns(next); red != next {
+			return red
+		}
+		dec = next
+	}
+	return out
+}
+
+// redactPatterns applies every value-pattern rule to s as written.
+func redactPatterns(s string) string {
 	s = pemRe.ReplaceAllString(s, Redacted)
 	s = jwtRe.ReplaceAllString(s, Redacted)
 	s = bearerRe.ReplaceAllString(s, "Bearer "+Redacted)
@@ -132,6 +200,9 @@ func RedactString(s string) string {
 	s = kvRe.ReplaceAllString(s, "${1}"+Redacted)
 	s = shortKVRe.ReplaceAllString(s, "${1}"+Redacted)
 	s = phraseRe.ReplaceAllString(s, "${1}"+Redacted)
+	s = quotedPhraseRe.ReplaceAllString(s, "${1}"+Redacted)
+	s = pwRe.ReplaceAllString(s, "${1}"+Redacted)
+	s = forPhraseRe.ReplaceAllString(s, "${1}"+Redacted)
 	s = bindRe.ReplaceAllString(s, "${1}\""+Redacted+"\"")
 	return s
 }
@@ -241,7 +312,7 @@ func redactSlogValue(v slog.Value, depth int) any {
 	}
 	out := map[string]any{}
 	for _, a := range v.Group() {
-		out[a.Key] = redactKeyed(a.Key, slogAny(a.Value), depth)
+		out[RedactString(a.Key)] = redactKeyed(a.Key, slogAny(a.Value), depth)
 	}
 	return out
 }
@@ -252,6 +323,28 @@ func slogAny(v slog.Value) any {
 		return v
 	}
 	return v.Any()
+}
+
+// mapKeyText renders a map key for logging. Keys can themselves be secrets (a
+// JWT used as a key), so string keys pass through RedactString. Only basic
+// kinds are rendered; structs, pointers and Stringers are never formatted,
+// which would defeat the policy that structs are not logged.
+func mapKeyText(k reflect.Value) string {
+	if k.Kind() == reflect.Interface && !k.IsNil() {
+		k = k.Elem()
+	}
+	switch k.Kind() {
+	case reflect.String:
+		return RedactString(k.String())
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return strconv.FormatInt(k.Int(), 10)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return strconv.FormatUint(k.Uint(), 10)
+	case reflect.Bool:
+		return strconv.FormatBool(k.Bool())
+	default:
+		return "[unlogged key type]"
+	}
 }
 
 // redactReflect handles the remaining kinds through reflection.
@@ -286,7 +379,7 @@ func redactReflect(rv reflect.Value, depth int) any {
 		out := map[string]any{}
 		it := rv.MapRange()
 		for n := 0; it.Next() && n < maxItems; n++ {
-			key := fmt.Sprint(it.Key().Interface())
+			key := mapKeyText(it.Key())
 			out[key] = redactKeyed(key, it.Value().Interface(), depth)
 		}
 		return out

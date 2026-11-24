@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 )
 
@@ -25,9 +26,11 @@ func unsafef(format string, a ...any) error { return &unsafeFileError{fmt.Sprint
 const maxSecretBytes = 64 << 10
 
 // openChecked opens path without following a symlink in its final component
-// and verifies the opened handle (not the path), so nothing can be swapped
-// in between the check and the read. strict adds the checks for secrets:
-// no group or world access. Without strict the file must merely not be
+// and without blocking on a FIFO (O_NONBLOCK), then verifies the opened handle
+// (not the path), so nothing can be swapped in between the check and the
+// read; a FIFO, device or directory is rejected before any read. strict adds
+// the checks for secrets: no group or world access, a single hard link and a
+// parent directory that is not world-writable. Without strict the file must merely not be
 // writable by group or others. Ownership must be root or the service user.
 //
 // Windows: O_NOFOLLOW does not exist; a symlink is refused at check time only,
@@ -36,7 +39,7 @@ func openChecked(path string, strict bool) (*os.File, error) {
 	if err := preOpenCheck(path); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0) // #nosec G304 -- operator-supplied path; checked below on the open handle
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow|nonBlock, 0) // #nosec G304 -- operator-supplied path; checked below on the open handle
 	if err != nil {
 		if isSymlinkOpenError(err) {
 			return nil, unsafef("%s is a symbolic link; symlinks are not accepted", path)
@@ -71,6 +74,26 @@ func checkHandle(path string, fi os.FileInfo, strict bool) error {
 	}
 	if err := checkOwner(path, fi); err != nil {
 		return &unsafeFileError{err.Error()}
+	}
+	if !strict {
+		return nil
+	}
+	if err := checkLinks(path, fi); err != nil {
+		return &unsafeFileError{err.Error()}
+	}
+	return checkParentDir(path)
+}
+
+// checkParentDir refuses a secret in a directory that anyone can write to
+// without the sticky bit: they could rename the file away and plant another.
+func checkParentDir(path string) error {
+	dir := filepath.Dir(path)
+	di, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if m := di.Mode(); m.Perm()&0o002 != 0 && m&os.ModeSticky == 0 {
+		return unsafef("directory %s is world-writable without the sticky bit; secret files must not live there", dir)
 	}
 	return nil
 }

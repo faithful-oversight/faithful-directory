@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -723,5 +724,54 @@ func TestRequestHost(t *testing.T) {
 		if got := requestHost(in); got != want {
 			t.Errorf("requestHost(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// OPTIONS * must reach the middleware (Host check, security headers, access
+// log) instead of being answered by net/http before it.
+func TestRound2OptionsStarGoesThroughMiddleware(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	if !f.srv.httpServer().DisableGeneralOptionsHandler {
+		t.Fatal("DisableGeneralOptionsHandler is not set")
+	}
+	ln, err := listenLocal(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := f.srv.httpServer()
+	go func() { _ = hs.Serve(ln) }()
+	t.Cleanup(func() { _ = hs.Close() })
+
+	send := func(host string) (int, http.Header) {
+		t.Helper()
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := fmt.Fprintf(conn, "OPTIONS * HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", host); err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodOptions, "*", http.NoBody)
+		resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode, resp.Header
+	}
+	// Allowed host: the middleware answers, so the hardening headers are there.
+	status, hdr := send("localhost")
+	if hdr.Get("X-Content-Type-Options") != "nosniff" || hdr.Get("X-Request-ID") == "" {
+		t.Errorf("OPTIONS * bypassed the middleware; headers: %v", hdr)
+	}
+	if status == http.StatusOK && hdr.Get("Allow") != "" {
+		t.Errorf("net/http's default OPTIONS answer leaked: %d %v", status, hdr)
+	}
+	// Foreign host: the allow-list rejects it.
+	if status, _ := send("attacker.example"); status != http.StatusMisdirectedRequest {
+		t.Errorf("OPTIONS * with a foreign Host = %d, want 421", status)
 	}
 }

@@ -104,15 +104,19 @@ func (h *handler) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
-	return &handler{inner: h.inner.WithGroup(name), all: h.all || IsSensitiveKey(name)}
+	return &handler{inner: h.inner.WithGroup(RedactString(name)), all: h.all || IsSensitiveKey(name)}
 }
 
 func (h *handler) redactAttr(a slog.Attr) slog.Attr {
 	a.Value = a.Value.Resolve()
-	if h.all || IsSensitiveKey(a.Key) {
+	// A key can itself carry a secret (a token used as a group name), so the
+	// emitted key is redacted too; sensitivity is judged on the original.
+	orig := a.Key
+	a.Key = RedactString(orig)
+	if h.all || IsSensitiveKey(orig) {
 		return slog.String(a.Key, Redacted)
 	}
-	if omittedKeys[normalizeKey(a.Key)] {
+	if omittedKeys[normalizeKey(orig)] {
 		return slog.String(a.Key, Omitted)
 	}
 	switch a.Value.Kind() {

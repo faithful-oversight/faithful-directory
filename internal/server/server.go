@@ -78,7 +78,7 @@ func New(o Options) (*Server, error) {
 	cfg := o.Config
 	s := &Server{cfg: cfg, log: o.Logger, audit: o.Audit, clock: o.Clock}
 	if s.clock == nil {
-		s.clock = time.Now
+		s.clock = defaultClock
 	}
 	if s.log == nil {
 		s.log = logging.New(logging.Options{})
@@ -259,6 +259,9 @@ func (s *Server) httpServer() *http.Server {
 		IdleTimeout:       c.IdleTimeout.D(),
 		MaxHeaderBytes:    c.MaxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+		// Without this, net/http answers "OPTIONS *" itself, before the
+		// middleware: no security headers, access log or Host check.
+		DisableGeneralOptionsHandler: true,
 	}
 	if s.reloader != nil {
 		srv.TLSConfig = NewTLSConfig(s.cfg.TLS, s.reloader)
