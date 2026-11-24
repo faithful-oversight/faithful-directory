@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/faithful-oversight/faithful-directory/internal/correlation"
 )
 
 // Limits that keep one event bounded. Hostile or buggy callers cannot make an
@@ -22,11 +24,19 @@ const (
 	maxStringBytes  = 2048
 	maxMessageBytes = 1024
 	maxJustifyBytes = 1024
+
+	// Count limits for every list in the event. Together with the string
+	// limit and the record size check they bound what one Append can cost.
+	maxListItems     = 64
+	maxApprovals     = 32
+	maxClassifyItems = 16
+	maxComplianceIDs = 128
+	// maxEventBytes leaves room under maxRecordBytes for the integrity block
+	// and the pseudonym tokens that replace personal values.
+	maxEventBytes = maxRecordBytes - 64*1024
 )
 
 var (
-	correlationRe = regexp.MustCompile(`^FD-[A-Za-z0-9._-]{4,128}$`)
-	traceparentRe = regexp.MustCompile(`^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$`)
 	hex64Re       = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	fingerprintRe = regexp.MustCompile(`^hmac-sha256:[A-Za-z0-9._-]{1,64}:[0-9a-f]{64}$`)
 	retentionRe   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -375,9 +385,18 @@ func validateDecision(p *problems, e Event, a Authorization) {
 // validateApprovals checks each approval and returns how many approve.
 func validateApprovals(p *problems, e Event, a Authorization) int {
 	approved := 0
+	seen := map[string]bool{}
 	for i, ap := range a.Approvals {
 		base := "authorization.approvals[" + itoa(i) + "]"
 		p.addf(base+".actor_uid", ap.ActorUID != "", "required")
+		if ap.ActorUID != "" {
+			p.addf(base+".actor_uid", !seen[ap.ActorUID], "the same approver is listed twice")
+			seen[ap.ActorUID] = true
+			p.addf(base+".actor_uid", ap.ActorUID != e.Actor.UID, "the actor cannot approve their own action (self-approval)")
+			if e.Actor.OnBehalfOf != nil {
+				p.addf(base+".actor_uid", ap.ActorUID != e.Actor.OnBehalfOf.UID, "the person the actor acts for cannot approve (self-approval)")
+			}
+		}
 		p.addf(base+".at", !ap.At.IsZero() && isUTC(ap.At), "required, UTC")
 		if ap.Decision != ApprovalApprove && ap.Decision != ApprovalReject {
 			p.add(base+".decision", "must be approve or reject")
@@ -428,11 +447,10 @@ func isDelegated(a Actor) bool {
 
 func (c *Catalog) validateCorrelation(p *problems, e Event, spec ActionSpec) {
 	cr := e.Correlation
-	p.addf("correlation.correlation_uid", correlationRe.MatchString(cr.CorrelationUID), "must look like FD-...")
+	p.addf("correlation.correlation_uid", correlation.ValidID(cr.CorrelationUID), "must be FD- followed by 1 to 12 digits")
 	if cr.Traceparent != "" {
-		m := traceparentRe.FindStringSubmatch(cr.Traceparent)
-		ok := len(m) > 2 && m[1] != strings.Repeat("0", 32) && m[2] != strings.Repeat("0", 16)
-		p.addf("correlation.traceparent", ok, "not a valid W3C traceparent")
+		canon, ok := correlation.Canonical(cr.Traceparent)
+		p.addf("correlation.traceparent", ok && canon == cr.Traceparent, "must be a W3C traceparent of exactly 55 characters (trailing data is dropped before it is stored)")
 	}
 	if cr.ParentEventID != "" {
 		p.addf("correlation.parent_event_id", ValidUUIDv7(cr.ParentEventID) && cr.ParentEventID != e.EventID, "must be the UUIDv7 of another event")
@@ -553,21 +571,64 @@ func (c *Catalog) validateGeneric(p *problems, e Event) {
 	if err := writeCanonical(&canon, g); err != nil {
 		p.add("$", "event cannot be canonicalized (numbers beyond 2^53 must be strings)")
 	}
+	p.addf("$", canon.Len() <= maxEventBytes, "event is too large")
+	validateCounts(p, e)
 	walkStrings(g, "", func(path, s string) {
 		if strings.HasPrefix(path, "changes[") && (strings.Contains(path, ".before") || strings.Contains(path, ".after")) {
+			// Change values may hold line breaks and are length-limited by
+			// truncation, but never characters that reorder or split text.
+			if hasSpoofingRune(s) {
+				p.add(path, "contains a bidirectional control or line separator character")
+			}
 			return
 		}
 		if len(s) > maxStringBytes {
 			p.add(path, "string too long")
 		}
-		for _, r := range s {
-			if unicode.IsControl(r) {
-				p.add(path, "contains a control character")
-				break
-			}
+		if hasControlRune(s) {
+			p.add(path, "contains a control character")
+		} else if hasSpoofingRune(s) {
+			p.add(path, "contains a bidirectional control or line separator character")
 		}
 	})
 	for _, f := range scanGeneric(g, ScanOptions{}) {
 		p.list = append(p.list, FieldError{Path: f.Path, Msg: "matches secret pattern " + f.Pattern, Secret: true})
 	}
+}
+
+// hasControlRune reports C0 and C1 control characters and DEL.
+func hasControlRune(s string) bool {
+	return strings.ContainsFunc(s, unicode.IsControl)
+}
+
+// hasSpoofingRune reports characters that can reorder or visually split
+// logged text: the bidirectional embeddings, overrides, isolates and marks,
+// and the Unicode line and paragraph separators.
+func hasSpoofingRune(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		switch {
+		case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+			return true
+		}
+		return r == 0x2028 || r == 0x2029 || r == 0x200e || r == 0x200f || r == 0x061c
+	})
+}
+
+// validateCounts bounds the length of every list in the event.
+func validateCounts(p *problems, e Event) {
+	limit := func(path string, n, bound int) { p.addf(path, n <= bound, "too many entries") }
+	limit("actor.roles", len(e.Actor.Roles), maxListItems)
+	if e.Actor.Auth != nil {
+		limit("actor.auth.amr", len(e.Actor.Auth.AMR), maxClassifyItems)
+	}
+	for i, t := range e.Targets {
+		limit("targets["+itoa(i)+"].classification", len(t.Classification), maxClassifyItems)
+	}
+	a := e.Authorization
+	limit("authorization.reasons", len(a.Reasons), maxListItems)
+	limit("authorization.policy_ids", len(a.PolicyIDs), maxListItems)
+	limit("authorization.approvals", len(a.Approvals), maxApprovals)
+	limit("privacy.data_subjects", len(e.Privacy.DataSubjects), maxListItems)
+	limit("privacy.personal_data", len(e.Privacy.PersonalData), maxPersonalPaths)
+	limit("compliance", len(e.Compliance), maxComplianceIDs)
 }

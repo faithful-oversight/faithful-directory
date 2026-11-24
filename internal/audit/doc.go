@@ -102,8 +102,12 @@
 //
 // # Limits
 //
-// A ledger written by a process that holds the signing key can be rewritten
-// after the newest externally anchored checkpoint; events after the newest
-// checkpoint are chained but not signed, and VerifyResult.UnanchoredEvents
-// says how many. See the threat model in docs/architecture/audit-ledger.md.
+// Events after the newest checkpoint are chained but not signed, so whoever
+// can write the files can replace them and recompute every hash. Verify
+// therefore fails by default when any event lies beyond the newest signed
+// checkpoint (VerifyOptions.AllowUnanchored is 0), and Ledger.Open accepts at
+// most MaxUnanchored of them. Truncation to a checkpoint, and a rewrite that
+// fits the allowance, are exposed only by a head recorded off the host:
+// VerifyOptions.ExpectHead and Config.TrustedHead. See the threat model in
+// docs/architecture/audit-ledger.md.
 package audit

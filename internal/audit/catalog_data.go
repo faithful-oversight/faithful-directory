@@ -475,11 +475,11 @@ func defaultSpecs() []ActionSpec {
 			Rules{ActorTypes: humanOrAPI, Targets: TargetsOptional, IncidentRequired: true}},
 
 		// Privacy requests.
-		{ActionPrivacyRequestAccess, "privacy", "Data subject access request", clsAPIActivity, actOther("Data Subject Access Request"), SeverityLow, PurposeLegalObligation, retPrivacy,
+		{ActionPrivacyRequestAccess, grpPrivacy, "Data subject access request", clsAPIActivity, actOther("Data Subject Access Request"), SeverityLow, PurposeLegalObligation, retPrivacy,
 			Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesForbidden, DataSubjectsRequired: true, PrivacyRequest: PrivacyAccess, RetentionLocked: true}},
-		{ActionPrivacyRequestDelete, "privacy", "Data subject deletion request", clsAPIActivity, actOther("Data Subject Deletion Request"), SeverityMedium, PurposeLegalObligation, retPrivacy,
+		{ActionPrivacyRequestDelete, grpPrivacy, "Data subject deletion request", clsAPIActivity, actOther("Data Subject Deletion Request"), SeverityMedium, PurposeLegalObligation, retPrivacy,
 			Rules{Targets: TargetsRequired, TargetTypes: userT, DataSubjectsRequired: true, PrivacyRequest: PrivacyDelete, RetentionLocked: true}},
-		{ActionPrivacyRequestResult, "privacy", "Data subject request result", clsAPIActivity, actOther("Data Subject Request Result"), SeverityLow, PurposeLegalObligation, retPrivacy,
+		{ActionPrivacyRequestResult, grpPrivacy, "Data subject request result", clsAPIActivity, actOther("Data Subject Request Result"), SeverityLow, PurposeLegalObligation, retPrivacy,
 			Rules{Targets: TargetsRequired, TargetTypes: userT, DataSubjectsRequired: true, PrivacyRequest: "any", RetentionLocked: true}},
 	}
 	out := make([]ActionSpec, len(in))
@@ -493,7 +493,13 @@ func defaultSpecs() []ActionSpec {
 // Changes to these attributes are always redacted.
 func DefaultSecretAttributes() []string {
 	return []string{
-		"unicodePwd", "userPassword", "ms-Mcs-AdmPwd", "msLAPS-Password",
-		"msLAPS-EncryptedPassword", "msFVE-RecoveryPassword",
+		"unicodePwd", "userPassword", "dBCSPwd", "ntPwdHistory", "lmPwdHistory",
+		"supplementalCredentials", "ms-Mcs-AdmPwd", "msLAPS-Password",
+		"msLAPS-EncryptedPassword", "msLAPS-EncryptedPasswordHistory",
+		"msLAPS-EncryptedDSRMPassword", "msLAPS-EncryptedDSRMPasswordHistory",
+		"msFVE-RecoveryPassword", "msFVE-KeyPackage", "msFVE-RecoveryGuid",
+		"msDS-ManagedPassword", "msDS-ManagedPasswordId", "msDS-ManagedPasswordPreviousId",
+		"msDS-KeyCredentialLink", "msTPM-OwnerInformation", "msTPM-TpmInformationForComputer",
+		"password", "passwordProfile", "credentials",
 	}
 }

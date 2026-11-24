@@ -10,8 +10,8 @@ import (
 )
 
 // CEFEscapeHeader escapes a CEF header field: backslash becomes \\, pipe
-// becomes \|. Carriage returns, line feeds and other control characters
-// become a single space, because a header must stay on one line.
+// becomes \|. Carriage returns, line feeds, other control characters (C0 and
+// C1) and the Unicode line and paragraph separators become a single space, because a header must stay on one line.
 func CEFEscapeHeader(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -21,7 +21,7 @@ func CEFEscapeHeader(s string) string {
 			b.WriteString(`\\`)
 		case r == '|':
 			b.WriteString(`\|`)
-		case r < 0x20 || r == 0x7f:
+		case isBreakRune(r):
 			b.WriteByte(' ')
 		default:
 			b.WriteRune(r)
@@ -47,7 +47,7 @@ func CEFEscapeExtension(s string) string {
 			b.WriteString(`\n`)
 		case r == '\r':
 			b.WriteString(`\r`)
-		case r < 0x20 || r == 0x7f:
+		case isBreakRune(r):
 			b.WriteByte(' ')
 		default:
 			b.WriteRune(r)
@@ -172,6 +172,12 @@ func EncodeCEF(e Event, profile Profile) (string, error) {
 		return "", fmt.Errorf("audit: unknown profile %q", string(profile))
 	}
 	minimal := profile == ProfileMinimal
+	if minimal {
+		var err error
+		if e, err = minimalView(e); err != nil {
+			return "", err
+		}
+	}
 	name := string(e.Action)
 	if spec, ok := DefaultCatalog().Lookup(e.Action); ok {
 		name = spec.Title

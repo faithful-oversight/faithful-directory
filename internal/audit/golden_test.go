@@ -117,7 +117,7 @@ func TestGoldenLedger(t *testing.T) {
 		}
 		events[i] = c
 	}
-	res, _ = Verify(t.Context(), events, cps, VerifyOptions{PublicKeys: verifyOpts(t).PublicKeys})
+	res, _ = Verify(t.Context(), events, cps, VerifyOptions{PublicKeys: verifyOpts(t).PublicKeys, AllowUnanchored: 1 << 20})
 	if !res.OK {
 		t.Fatalf("pseudonymized golden ledger: %v", res.Failure)
 	}

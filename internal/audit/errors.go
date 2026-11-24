@@ -38,6 +38,8 @@ var (
 	ErrCorrupt = errors.New("audit: corrupt record")
 	// ErrLocked means another process holds the ledger files.
 	ErrLocked = errors.New("audit: ledger files are locked by another process")
+	// ErrRecordTooLarge means a record would exceed the size limit for one JSON Lines record.
+	ErrRecordTooLarge = errors.New("audit: record too large")
 	// ErrClosed means the store or ledger has been closed.
 	ErrClosed = errors.New("audit: closed")
 )

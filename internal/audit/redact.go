@@ -9,8 +9,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -71,11 +71,11 @@ func NewRedactor(opts RedactorOptions) (*Redactor, error) {
 	}
 	if !opts.ReplaceDefaults {
 		for _, a := range DefaultSecretAttributes() {
-			r.secret[strings.ToLower(a)] = struct{}{}
+			r.secret[NormalizeAttribute(a)] = struct{}{}
 		}
 	}
 	for _, a := range opts.SecretAttributes {
-		r.secret[strings.ToLower(a)] = struct{}{}
+		r.secret[NormalizeAttribute(a)] = struct{}{}
 	}
 	if len(opts.FingerprintKey) > 0 {
 		if len(opts.FingerprintKey) < minKeyBytes {
@@ -99,8 +99,8 @@ func DefaultRedactor() *Redactor {
 
 // IsSecretAttribute reports whether name is in the secret set.
 func (r *Redactor) IsSecretAttribute(name string) bool {
-	_, ok := r.secret[strings.ToLower(name)]
-	return ok
+	_, ok := r.secret[NormalizeAttribute(name)]
+	return ok || CredentialLikeAttribute(name)
 }
 
 // Apply returns a safe copy of c. When forceSecret is set, or the attribute is
@@ -110,10 +110,10 @@ func (r *Redactor) Apply(c Change, forceSecret bool) (Change, error) {
 		out := Change{Attribute: c.Attribute, Operation: c.Operation, Redacted: true}
 		if r.key != nil {
 			v := c.After
-			if v == nil {
+			if isNilValue(v) {
 				v = c.Before
 			}
-			if v != nil {
+			if !isNilValue(v) {
 				canon, err := CanonicalJSON(v)
 				if err != nil {
 					return Change{}, fmt.Errorf("audit: fingerprinting %q: %w", c.Attribute, err)
@@ -136,11 +136,25 @@ func (r *Redactor) Apply(c Change, forceSecret bool) (Change, error) {
 	return out, nil
 }
 
+// isNilValue reports whether v is nil or a typed nil (a nil pointer, map,
+// slice or interface inside an interface), which JSON writes as null and the
+// strict reader would then read back as absent.
+func isNilValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch rv := reflect.ValueOf(v); rv.Kind() { //nolint:exhaustive // only the nillable kinds matter
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	}
+	return false
+}
+
 // limit truncates v when it exceeds the byte limit. A string is cut on a rune
 // boundary and hashed as raw bytes; any other value is replaced by a prefix of
 // its canonical JSON text, hashed as that canonical text.
 func (r *Redactor) limit(v any) (out any, truncated bool, sum string, err error) {
-	if v == nil {
+	if isNilValue(v) {
 		return nil, false, "", nil
 	}
 	var full string
@@ -152,7 +166,13 @@ func (r *Redactor) limit(v any) (out any, truncated bool, sum string, err error)
 			return nil, false, "", cerr
 		}
 		if len(canon) <= r.max {
-			return v, false, "", nil
+			// An independent copy, in the form a stored value has: a caller
+			// that keeps and changes its map or slice cannot change the event.
+			cp, cerr := toGeneric(v)
+			if cerr != nil {
+				return nil, false, "", cerr
+			}
+			return cp, false, "", nil
 		}
 		full = string(canon)
 	}

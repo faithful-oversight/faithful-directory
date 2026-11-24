@@ -90,6 +90,9 @@ type verifyArgs struct {
 	anchorSeq                   uint64
 	anchorHash                  string
 	anchorSeqSet                bool
+	expectHead                  string
+	minCheckpointSeq            uint64
+	allowUnanchored             uint64
 }
 
 func parseVerifyArgs(args []string, stderr io.Writer) (verifyArgs, int, bool) {
@@ -103,6 +106,9 @@ func parseVerifyArgs(args []string, stderr io.Writer) (verifyArgs, int, bool) {
 	fs.StringVar(&a.pseudonymID, "pseudonym-key-id", "", "key id of the pseudonymization key; required with --pseudonym-key")
 	fs.Uint64Var(&a.anchorSeq, "anchor-seq", 0, "start mid-chain: sequence number of the last trusted event (with --anchor-hash)")
 	fs.StringVar(&a.anchorHash, "anchor-hash", "", "start mid-chain: hash of the last trusted event (with --anchor-seq)")
+	fs.StringVar(&a.expectHead, "expect-head", "", "fail unless the ledger holds this event: 'SEQ:HASH' (64 hex digits), taken from a copy kept off the ledger host such as the SIEM's newest audit.checkpoint")
+	fs.Uint64Var(&a.minCheckpointSeq, "min-checkpoint-seq", 0, "fail unless a signed checkpoint covers at least this sequence number")
+	fs.Uint64Var(&a.allowUnanchored, "allow-unanchored", 0, "accept at most this many newest events beyond the last signed checkpoint; the default 0 fails any unsigned tail, because it cannot be told from a rewritten or truncated one")
 	fs.Usage = func() {
 		say(stderr, "Usage: %s audit verify --events FILE --checkpoints FILE --pubkey FILE [options]\n\nOptions:\n", program)
 		fs.PrintDefaults()

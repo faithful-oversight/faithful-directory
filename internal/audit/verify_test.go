@@ -148,7 +148,7 @@ func TestVerifyDetectsTampering(t *testing.T) {
 		{"modify seq", func(f *chainFixture) { f.events[4].Integrity.Seq = 99 }, FailSeqGap, 4, -1, "integrity.seq"},
 		{"modify prev_hash", func(f *chainFixture) { f.events[4].Integrity.PrevHash = strings.Repeat("a", 64) }, FailPrevHash, 4, -1, "integrity.prev_hash"},
 		{"modify recorded hash", func(f *chainFixture) { f.events[4].Integrity.Hash = strings.Repeat("a", 64) }, FailHash, 4, -1, "integrity.hash"},
-		{"modify key id", func(f *chainFixture) { f.events[4].Integrity.KeyID = "k2" }, FailHash, 4, -1, "integrity.hash"},
+		{"modify key id", func(f *chainFixture) { f.events[4].Integrity.KeyID = "k2" }, FailUnknownEventKey, 4, -1, "integrity.key_id"},
 		{"modify personal list", func(f *chainFixture) { f.events[0].Privacy.PersonalData = f.events[0].Privacy.PersonalData[:1] }, FailHash, 0, -1, "integrity.hash"},
 		{"delete first", func(f *chainFixture) { f.events = f.events[1:] }, FailSeqGap, 0, -1, "integrity.seq"},
 		{"delete middle", func(f *chainFixture) { f.events = append(f.events[:4:4], f.events[5:]...) }, FailSeqGap, 4, -1, "integrity.seq"},
@@ -258,7 +258,17 @@ func TestVerifyUnanchoredTailLimit(t *testing.T) {
 	rehash(t, f.events, 9)
 	res := f.verify(t)
 	if !res.OK || res.UnanchoredEvents != 2 {
-		t.Fatalf("expected the unanchored tail rewrite to verify and be flagged: %+v", res)
+		t.Fatalf("expected the unanchored tail rewrite to verify when allowed, and be flagged: %+v", res)
+	}
+	// By default the same chain FAILS: an unsigned tail proves nothing.
+	strict := verifyOpts(t)
+	strict.AllowUnanchored = 0
+	wantFailure(t, f.verifyWith(t, strict), FailUnanchored, -1, -1)
+	strict.AllowUnanchored = 1
+	wantFailure(t, f.verifyWith(t, strict), FailUnanchored, -1, -1)
+	strict.AllowUnanchored = 2
+	if res := f.verifyWith(t, strict); !res.OK {
+		t.Fatalf("a tail of exactly the allowed size must pass: %s", res.Failure)
 	}
 	f = newChain(t).clone(t)
 	f.events = f.events[:8]
@@ -291,7 +301,7 @@ func TestVerifySwappedCheckpointKey(t *testing.T) {
 	wantFailure(t, g.verify(t), FailCheckpointSignature, -1, 0)
 	// Missing, wrong-length and nil key sets.
 	res = f.verifyWith(t, VerifyOptions{Pseudonymizer: testPseudonymizer(t)})
-	wantFailure(t, res, FailCheckpointUnknownKey, -1, 0)
+	wantFailure(t, res, FailUnknownEventKey, 0, -1)
 	res = f.verifyWith(t, VerifyOptions{PublicKeys: map[string]ed25519.PublicKey{"k1": []byte("short")}, Pseudonymizer: testPseudonymizer(t)})
 	wantFailure(t, res, FailCheckpointSignature, -1, 0)
 }
@@ -300,7 +310,7 @@ func TestVerifyPseudonymization(t *testing.T) {
 	t.Parallel()
 	f := newChain(t)
 	p := testPseudonymizer(t)
-	pub := VerifyOptions{PublicKeys: verifyOpts(t).PublicKeys}
+	pub := VerifyOptions{PublicKeys: verifyOpts(t).PublicKeys, AllowUnanchored: 1 << 20}
 
 	g := f.clone(t)
 	for i := range g.events {

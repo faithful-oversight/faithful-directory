@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/faithful-oversight/faithful-directory/internal/correlation"
 )
 
 func TestBuilderFillsCatalogFields(t *testing.T) {
@@ -32,7 +34,7 @@ func TestBuilderFillsCatalogFields(t *testing.T) {
 		if !e.Time.Equal(clock.Now()) || !e.ObservedTime.Equal(clock.Now()) || e.Time.Location() != time.UTC {
 			t.Errorf("%s: time not stamped from the clock in UTC", a)
 		}
-		if !correlationRe.MatchString(e.Correlation.CorrelationUID) {
+		if !correlation.ValidID(e.Correlation.CorrelationUID) {
 			t.Errorf("%s: correlation uid %q", a, e.Correlation.CorrelationUID)
 		}
 		if len(e.Compliance) == 0 || e.Integrity != (Integrity{}) {

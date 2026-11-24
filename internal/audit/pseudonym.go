@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -58,32 +59,63 @@ func (p *Pseudonymizer) Token(v any) (string, error) {
 	return tokenPrefix + p.keyID + ":" + hmacSHA256Hex(p.key, domainPseudonym, canon), nil
 }
 
-// personalRoots are the only places personal data may be declared. Envelope
-// fields that identify or chain the event (schema, ids, times, action,
-// status, integrity, privacy flags, compliance) are never pseudonymized.
-var personalRoots = []string{
-	"actor", "src_endpoint", "dst_endpoint", "targets", "changes", "authorization",
-	"message", "status_detail", "privacy.data_subjects",
+// maxPersonalPaths bounds privacy.personal_data. A hostile or buggy caller
+// cannot make path checking, hashing or pseudonymization cost more than this
+// many paths, whatever the event holds.
+const maxPersonalPaths = 64
+
+// personalLeaves are the only places personal data may be declared: leaves
+// that hold a string, plus any value under changes.*.before and .after. A "*"
+// segment stands for an array index. Envelope fields that identify or chain
+// the event (schema, ids, times, action, status, integrity, privacy flags,
+// compliance) are never pseudonymized, and neither are typed fields (ports,
+// flags, times) or whole objects, because replacing them with a token would
+// change their type and make the event unreadable.
+// Top-level event field names used in several places.
+const (
+	fieldActor         = "actor"
+	fieldTargets       = "targets"
+	fieldAuthorization = "authorization"
+	fieldPrivacy       = "privacy"
+)
+
+var personalLeaves = [][]string{
+	{fieldActor, "uid"}, {fieldActor, "name"}, {fieldActor, "upn"}, {fieldActor, "domain"}, {fieldActor, "sid"},
+	{fieldActor, "session_uid"}, {fieldActor, "roles", "*"},
+	{fieldActor, "on_behalf_of", "uid"}, {fieldActor, "on_behalf_of", "name"}, {fieldActor, "on_behalf_of", "upn"},
+	{fieldActor, "delegated_by", "uid"}, {fieldActor, "delegated_by", "name"}, {fieldActor, "delegated_by", "upn"},
+	{"src_endpoint", "ip"}, {"src_endpoint", "hostname"}, {"src_endpoint", "user_agent"}, {"src_endpoint", "device_id"},
+	{"dst_endpoint", "ip"}, {"dst_endpoint", "hostname"}, {"dst_endpoint", "tenant"},
+	{fieldTargets, "*", "uid"}, {fieldTargets, "*", "sid"}, {fieldTargets, "*", "dn"}, {fieldTargets, "*", "name"}, {fieldTargets, "*", "domain"},
+	{"changes", "*", "attribute"},
+	{fieldAuthorization, "justification"}, {fieldAuthorization, "ticket"}, {fieldAuthorization, "reasons", "*"},
+	{fieldAuthorization, "approvals", "*", "actor_uid"}, {fieldAuthorization, "approvals", "*", "name"},
+	{"message"}, {"status_detail"}, {fieldPrivacy, "data_subjects", "*"},
 }
 
-// ValidatePersonalPaths checks privacy.personal_data: each path is dotted,
-// well formed, rooted at an allowed field, and no path contains or equals
-// another. A segment is a field name, an array index, or "*" for every
-// array element.
+// personalSubtrees are paths under which any value, at any depth, may be declared.
+var personalSubtrees = [][]string{{"changes", "*", "before"}, {"changes", "*", "after"}}
+
+// ValidatePersonalPaths checks privacy.personal_data: at most maxPersonalPaths
+// paths, each dotted, well formed, resolving to a string field (or a value
+// under a change's before or after), and no path contains or equals another.
+// A segment is a field name, an array index, or "*" for every array element.
+// At most one overlap is reported, so the error stays small.
 func ValidatePersonalPaths(paths []string) error {
+	if len(paths) > maxPersonalPaths {
+		return FieldError{Path: "privacy.personal_data", Msg: "too many entries"}
+	}
 	var errs []error
 	split := make([][]string, len(paths))
 	for i, p := range paths {
 		split[i] = strings.Split(p, ".")
-		if msg := personalPathProblem(p, split[i]); msg != "" {
+		if msg := personalPathProblem(split[i]); msg != "" {
 			errs = append(errs, FieldError{Path: personalDataPath(i), Msg: msg})
 		}
 	}
-	for i := range split {
-		for j := i + 1; j < len(split); j++ {
-			if pathsOverlap(split[i], split[j]) {
-				errs = append(errs, FieldError{Path: personalDataPath(j), Msg: "path overlaps another personal_data path"})
-			}
+	if len(errs) == 0 {
+		if i := firstOverlap(split); i >= 0 {
+			errs = append(errs, FieldError{Path: personalDataPath(i), Msg: "path overlaps another personal_data path"})
 		}
 	}
 	return errors.Join(errs...)
@@ -91,17 +123,88 @@ func ValidatePersonalPaths(paths []string) error {
 
 func personalDataPath(i int) string { return "privacy.personal_data[" + itoa(i) + "]" }
 
+// shapeKey turns every array index (a number or "*") into "#", so paths that
+// can only overlap share a key.
+func shapeKey(segs []string) []string {
+	out := make([]string, len(segs))
+	for i, s := range segs {
+		if _, ok := arrayIndex(s, math.MaxInt); ok || s == "*" {
+			s = "#"
+		}
+		out[i] = s
+	}
+	return out
+}
+
+// firstOverlap returns the index of a path that overlaps an earlier one in
+// sorted order, or -1. Sorting by shape puts every pair that can overlap next
+// to each other (equal shapes, or an ancestor followed by its descendants), so
+// the scan is O(n log n) comparisons of whole paths plus pairwise checks
+// inside runs of equal shape.
+func firstOverlap(split [][]string) int {
+	n := len(split)
+	order := make([]int, n)
+	shapes := make([][]string, n)
+	for i := range split {
+		order[i], shapes[i] = i, shapeKey(split[i])
+	}
+	slices.SortFunc(order, func(a, b int) int { return slices.Compare(shapes[a], shapes[b]) })
+	var open []int // earlier paths whose shape is a prefix of the current one
+	for _, j := range order {
+		for len(open) > 0 && !isSegmentPrefix(shapes[open[len(open)-1]], shapes[j]) {
+			open = open[:len(open)-1]
+		}
+		for _, i := range open {
+			if pathsOverlap(split[i], split[j]) {
+				return max(i, j)
+			}
+		}
+		open = append(open, j)
+	}
+	return -1
+}
+
+func isSegmentPrefix(a, b []string) bool {
+	return len(a) <= len(b) && slices.Equal(a, b[:len(a)])
+}
+
 // personalPathProblem returns what is wrong with one path, or "".
-func personalPathProblem(p string, segs []string) string {
+func personalPathProblem(segs []string) string {
 	if slices.Contains(segs, "") {
 		return "path has an empty segment"
 	}
-	for _, r := range personalRoots {
-		if p == r || strings.HasPrefix(p, r+".") {
+	for _, leaf := range personalLeaves {
+		if matchPattern(leaf, segs, false) {
 			return ""
 		}
 	}
-	return "path is not under a field that may hold personal data"
+	for _, sub := range personalSubtrees {
+		if matchPattern(sub, segs, true) {
+			return ""
+		}
+	}
+	return "path must point to a string field, or to a value under a change's before or after"
+}
+
+// matchPattern reports whether segs matches pattern: field names equal, "*"
+// matching an array index (a number or "*"). With prefix, segs may continue
+// below the pattern.
+func matchPattern(pattern, segs []string, prefix bool) bool {
+	if len(segs) < len(pattern) || (!prefix && len(segs) != len(pattern)) {
+		return false
+	}
+	for i, want := range pattern {
+		if want == "*" {
+			if _, ok := arrayIndex(segs[i], math.MaxInt); !ok && segs[i] != "*" {
+				return false
+			}
+			continue
+		}
+		if segs[i] != want {
+			return false
+		}
+	}
+	return true
 }
 
 func pathsOverlap(a, b []string) bool {

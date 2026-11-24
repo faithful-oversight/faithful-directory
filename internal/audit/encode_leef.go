@@ -20,10 +20,10 @@ const LEEFDelimiter = '\t'
 // not.
 const leefDelimiterField = "x09"
 
-// isLEEFBreak reports whether r could end or split a log record: C0 and C1
+// isBreakRune reports whether r could end or split a log record (shared by the CEF and LEEF encoders): C0 and C1
 // controls (this includes CR, LF, tab and NEL), DEL, and the Unicode line and
 // paragraph separators.
-func isLEEFBreak(r rune) bool {
+func isBreakRune(r rune) bool {
 	return r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == 0x2028 || r == 0x2029
 }
 
@@ -41,7 +41,7 @@ func LEEFEscapeHeader(s string) string {
 			b.WriteString(`\\`)
 		case r == '|':
 			b.WriteString(`\|`)
-		case isLEEFBreak(r):
+		case isBreakRune(r):
 			b.WriteByte(' ')
 		default:
 			b.WriteRune(r)
@@ -61,7 +61,7 @@ func LEEFSanitizeValue(s string, delim rune) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if r == delim || isLEEFBreak(r) {
+		if r == delim || isBreakRune(r) {
 			b.WriteByte(' ')
 			continue
 		}
@@ -174,6 +174,12 @@ func EncodeLEEF(e Event, profile Profile) (string, error) {
 		return "", fmt.Errorf("audit: unknown profile %q", string(profile))
 	}
 	minimal := profile == ProfileMinimal
+	if minimal {
+		var err error
+		if e, err = minimalView(e); err != nil {
+			return "", err
+		}
+	}
 	var x leefExts
 	x.add("sev", strconv.Itoa(cefSeverity(e.SeverityID)))
 	if spec, ok := DefaultCatalog().Lookup(e.Action); ok {

@@ -185,7 +185,7 @@ func TestPatternGatesAreNecessary(t *testing.T) {
 		}
 		s := b.String()
 		for _, p := range secretPatterns {
-			if p.re.MatchString(s) {
+			if p.re != nil && p.re.MatchString(s) {
 				matches++
 				if !p.gate(s) {
 					t.Fatalf("pattern %s matches %q but its gate is false", p.name, s)

@@ -261,12 +261,12 @@ func TestLEEFMinimalOmitsPersonalData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"eventUid", "action", "outcome", "actorUid", "targetUid", "compliance", "sev", "devTime"} {
+	for _, k := range []string{"eventUid", "action", "outcome", "targetUid", "compliance", "sev", "devTime"} {
 		if attrs[k] == "" {
 			t.Errorf("minimal LEEF lacks %s", k)
 		}
 	}
-	for _, k := range []string{"msg", "reason", "usrName", "targetName", "srcHost", "userAgent", "dstHost"} {
+	for _, k := range []string{"msg", "reason", "usrName", "actorUid", "targetName", "srcHost", "userAgent", "dstHost", "src"} {
 		if _, ok := attrs[k]; ok {
 			t.Errorf("minimal LEEF has %s", k)
 		}
@@ -311,7 +311,7 @@ func FuzzLEEFEscape(f *testing.F) {
 	f.Fuzz(func(t *testing.T, s string) {
 		var model strings.Builder // what s should read back as, header or value
 		for _, r := range s {
-			if isLEEFBreak(r) {
+			if isBreakRune(r) {
 				model.WriteByte(' ')
 			} else {
 				model.WriteRune(r)

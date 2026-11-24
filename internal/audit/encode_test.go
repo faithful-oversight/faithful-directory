@@ -341,12 +341,12 @@ func TestOCSFMinimalOmitsPersonalData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"externalId", "act", "outcome", "suid", "duid", "cs3"} {
+	for _, k := range []string{"externalId", "act", "outcome", "duid", "cs3"} {
 		if ext[k] == "" {
 			t.Errorf("minimal CEF lacks %s", k)
 		}
 	}
-	for _, k := range []string{"msg", "reason", "suser", "duser", "shost", "requestClientApplication"} {
+	for _, k := range []string{"msg", "reason", "suser", "suid", "duser", "shost", "requestClientApplication", "src"} {
 		if _, ok := ext[k]; ok {
 			t.Errorf("minimal CEF has %s", k)
 		}
@@ -443,7 +443,7 @@ func FuzzCEFEscape(f *testing.F) {
 		norm := func(keep func(rune) bool) string {
 			var b strings.Builder
 			for _, r := range s {
-				if (r < 0x20 || r == 0x7f) && !keep(r) {
+				if isBreakRune(r) && !keep(r) {
 					b.WriteByte(' ')
 				} else {
 					b.WriteRune(r)

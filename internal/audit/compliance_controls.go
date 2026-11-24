@@ -44,6 +44,7 @@ const (
 	grpAudit       = "audit"
 	grpPlatform    = "platform"
 	grpRequest     = "request"
+	grpPrivacy     = "privacy"
 )
 
 // Control describes one framework requirement that audit events can support.
@@ -231,7 +232,7 @@ var groupControls = map[string][]string{
 	grpPlatform: {ctlSOC2CC81, ctlSOXITGC},
 	grpRequest:  {"PCI-DSS-4.0.1:10.2.1.4", ctlSOC2CC61},
 	"time":      {"PCI-DSS-4.0.1:10.6.1", "NIST-800-53r5:AU-8", "NIST-800-171r3:03.03.07", "ISO-27001-2022:A.8.17", "CJIS-6.1:AU-8"},
-	"privacy":   {"CPPA-REGS-2026:7101", "GDPR-2016-679:Art.30"},
+	grpPrivacy:  {"CPPA-REGS-2026:7101", "GDPR-2016-679:Art.30"},
 	"review":    {ctlSOXITGC, ctlSOC2CC63},
 }
 

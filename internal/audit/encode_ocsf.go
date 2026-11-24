@@ -85,6 +85,12 @@ func EncodeOCSF(e Event, profile Profile) ([]byte, error) {
 	catUID, catName := ocsfCategory(e.ClassUID)
 	statusID, statusName := ocsfStatus(e.Status)
 	minimal := profile == ProfileMinimal
+	if minimal {
+		var err error
+		if e, err = minimalView(e); err != nil {
+			return nil, err
+		}
+	}
 
 	meta := map[string]any{
 		"version": OCSFVersion,
@@ -112,40 +118,8 @@ func EncodeOCSF(e Event, profile Profile) ([]byte, error) {
 	}
 	putIf(out, "status_code", e.StatusCode)
 
-	user := map[string]any{"type": string(e.Actor.Type)}
-	putIf(user, "uid", e.Actor.UID)
-	if !minimal {
-		putIf(user, "name", e.Actor.Name)
-		putIf(user, "domain", e.Actor.Domain)
-	}
-	actor := map[string]any{"user": user}
-	if !minimal {
-		if e.Actor.SessionUID != "" {
-			actor["session"] = map[string]any{"uid": e.Actor.SessionUID}
-		}
-	}
-	out["actor"] = actor
-
-	if s := e.SrcEndpoint; s != nil {
-		src := map[string]any{}
-		putIf(src, "ip", s.IP)
-		putIf(src, "port", s.Port)
-		if !minimal {
-			putIf(src, "hostname", s.Hostname)
-			putIf(src, "uid", s.DeviceID)
-		}
-		out["src_endpoint"] = src
-	}
-
-	if d := e.DstEndpoint; d != nil {
-		dst := map[string]any{}
-		putIf(dst, "ip", d.IP)
-		putIf(dst, "svc_name", d.Service)
-		if !minimal {
-			putIf(dst, "hostname", d.Hostname)
-		}
-		out["dst_endpoint"] = dst
-	}
+	out["actor"] = ocsfActor(e, minimal)
+	ocsfEndpoints(out, e, minimal)
 	if e.DurationMS != nil {
 		out["duration"] = *e.DurationMS
 	}
@@ -179,6 +153,43 @@ func EncodeOCSF(e Event, profile Profile) ([]byte, error) {
 	return raw, nil
 }
 
+func ocsfActor(e Event, minimal bool) map[string]any {
+	user := map[string]any{"type": string(e.Actor.Type)}
+	putIf(user, "uid", e.Actor.UID)
+	if !minimal {
+		putIf(user, "name", e.Actor.Name)
+		putIf(user, "domain", e.Actor.Domain)
+	}
+	actor := map[string]any{"user": user}
+	if !minimal && e.Actor.SessionUID != "" {
+		actor["session"] = map[string]any{"uid": e.Actor.SessionUID}
+	}
+	return actor
+}
+
+// ocsfEndpoints adds src_endpoint and dst_endpoint when the event has them.
+func ocsfEndpoints(out map[string]any, e Event, minimal bool) {
+	if s := e.SrcEndpoint; s != nil {
+		src := map[string]any{}
+		putIf(src, "ip", s.IP)
+		putIf(src, "port", s.Port)
+		if !minimal {
+			putIf(src, "hostname", s.Hostname)
+			putIf(src, "uid", s.DeviceID)
+		}
+		out["src_endpoint"] = src
+	}
+	if d := e.DstEndpoint; d != nil {
+		dst := map[string]any{}
+		putIf(dst, "ip", d.IP)
+		putIf(dst, "svc_name", d.Service)
+		if !minimal {
+			putIf(dst, "hostname", d.Hostname)
+		}
+		out["dst_endpoint"] = dst
+	}
+}
+
 func ocsfMinimalExtension(e Event) map[string]any {
 	targets := make([]any, 0, len(e.Targets))
 	for _, t := range e.Targets {
@@ -202,7 +213,7 @@ func ocsfMinimalExtension(e Event) map[string]any {
 		"event_id":      e.EventID,
 		"action":        string(e.Action),
 		"decision":      string(e.Authorization.Decision),
-		"targets":       targets,
+		fieldTargets:    targets,
 		"compliance":    ids,
 		"integrity":     map[string]any{"seq": e.Integrity.Seq, "hash": e.Integrity.Hash},
 		"pseudonymized": e.Privacy.Pseudonymized,

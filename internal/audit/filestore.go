@@ -5,7 +5,6 @@ package audit
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -145,11 +144,14 @@ func (s *FileStore) appendRecord(ctx context.Context, f *os.File, rec any) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(rec)
+	raw, err := marshalRecord(rec)
 	if err != nil {
 		return fmt.Errorf("audit: encoding record: %w", err)
 	}
 	raw = append(raw, '\n')
+	if len(raw) > maxRecordBytes {
+		return fmt.Errorf("%w: %d bytes, the limit is %d", ErrRecordTooLarge, len(raw), maxRecordBytes)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {

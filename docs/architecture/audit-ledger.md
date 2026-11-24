@@ -23,6 +23,8 @@ The default store is two append-only JSON Lines files: `events.jsonl` and `check
 
 - A record is a JSON object exactly as `internal/audit` writes it. The parser requires the record to equal its own re-serialization: unknown fields, duplicate keys, a key spelled in another case, a missing field and a redundant empty field are all errors. Whitespace and key order do not matter. This means what is stored, what is parsed and what is hashed are the same content.
 - A line longer than 4 MiB, a blank line, and a final line without a terminator are errors (`ErrCorrupt`, `ErrTruncated`).
+- `Append` serializes an event exactly once, with no HTML escaping (`<` costs one byte). It parses that text back with the strict reader, hashes what it parsed, and the store writes the serialization of that parsed event. An event that does not survive the round trip, or whose record would exceed 4 MiB, is refused before anything is written (`ErrInvalidEvent`, `ErrRecordTooLarge`); the ledger stays usable. `Build` returns an independent copy, so a caller that keeps and changes a map or slice cannot change the event afterwards. Typed nils in change values become absent values.
+- Every list in an event is bounded (64 roles, reasons, policy IDs and data subjects; 32 approvals; 16 classifications and AMR values; 128 compliance IDs; 64 personal-data paths), each string is at most 2,048 bytes, and the canonical event is at most about 4 MiB.
 - Files are created with mode 0600. The file store takes an exclusive advisory lock on the events file on Unix.
 
 Events carry an `integrity` object:
@@ -33,7 +35,7 @@ Events carry an `integrity` object:
 | `prev_hash` | `hash` of the previous event; 64 zeros for the first. |
 | `hash` | Hash of this event (section 4), 64 lower-case hex digits. |
 | `checkpoint_id` | The newest checkpoint that existed when this event was written (the one with the highest `seq` below this event's `seq`), or empty if none. |
-| `key_id` | The checkpoint signing key in use. |
+| `key_id` | The signing key in use. The verifier requires it to name a trusted key. |
 
 ## 3. Canonical JSON
 
@@ -136,7 +138,7 @@ The writer talks to a `Signer` interface (`KeyID`, `PublicKey`, `Sign`), so the 
 For each checkpoint, in order:
 
 1. `schema` is `fd.audit.checkpoint.v1`; `checkpoint_id` is a UUIDv7 not seen before; `seq` is at least 1; `hash` is 64 lower-case hex digits; `time` is present and UTC.
-2. A public key exists for `key_id`, and the Ed25519 signature over the signed bytes verifies.
+2. A public key exists for `key_id` (or one bare key was supplied for every ID), and the Ed25519 signature over the signed bytes verifies.
 3. If there is a previous checkpoint: `seq` is greater, `time` is not earlier, and `prev_checkpoint_id` names it. If there is none: `prev_checkpoint_id` is empty (unless an anchor is given).
 
 ### 6.2 Events
@@ -146,7 +148,7 @@ For each event, with `expected` starting at 1 and `prev` at 64 zeros:
 1. Shape: `schema` is `fd.audit.v1`; `seq` at least 1; `prev_hash` and `hash` are 64 lower-case hex.
 2. `seq == expected`. Otherwise: equal to the previous `seq` is `seq_duplicate`; lower is `seq_order` (replayed or reordered); higher is `seq_gap` (events missing).
 3. `prev_hash == prev`.
-4. Recompute the hash from the verification form. If personal data must be tokenized and no key was given, fail `pseudonym_key_required`. If the result differs from `hash`, fail `hash_mismatch`.
+4. `integrity.key_id` names a trusted key (it is not required to equal the next checkpoint's key, because a key may rotate between an event and the next checkpoint). Recompute the hash from the verification form. If personal data must be tokenized and no key was given, fail `pseudonym_key_required`. If the result differs from `hash`, fail `hash_mismatch`.
 5. `privacy.pseudonymized` equals the derived value (section 4.4).
 6. `checkpoint_id` equals the ID of the newest checkpoint whose `seq` is lower than this event's `seq` (or empty if none).
 7. Set `expected = seq + 1`, `prev = hash`.
@@ -156,6 +158,16 @@ For each event, with `expected` starting at 1 and `prev` at 64 zeros:
 For each checkpoint: `seq` must not exceed the last event's `seq` (otherwise events were removed from the end: `checkpoint_beyond_end`), and `hash` must equal the verified hash of the event at that `seq` (`checkpoint_hash_mismatch`).
 
 With an anchor `(seq, hash)` verification starts mid-chain: the first event must have `seq` one greater and `prev_hash` equal to the anchor hash. Use it for archives split into parts; the anchor must come from a trusted source such as an earlier checkpoint.
+
+### 6.3a Anchoring policy
+
+Verification is strict about the tail by default. After the cryptographic checks pass:
+
+1. If a trusted head (`SEQ:HASH`) was given, the ledger must hold exactly that event (`trusted_head_missing`, `trusted_head_mismatch`).
+2. If a minimum checkpoint sequence was given, the newest checkpoint must cover at least that (`checkpoint_too_old`).
+3. The number of events beyond the newest checkpoint (or the anchor) must not exceed the allowed tail, which is **zero** unless the operator says otherwise (`unanchored_tail`). A ledger with no checkpoints at all is a tail of every event, so it fails.
+
+`audit.VerifyOptions` carries `ExpectHead`, `MinCheckpointSeq` and `AllowUnanchored`; `fdirctl` exposes them as `--expect-head SEQ:HASH`, `--min-checkpoint-seq N` and `--allow-unanchored N`. `Ledger.Open` applies the same rules with `Config.TrustedHead` and `Config.MaxUnanchored` as the allowance.
 
 ### 6.4 Result
 
@@ -178,10 +190,26 @@ The verifier reports the first failure only, with its kind, the zero-based posit
 | `checkpoint_beyond_end` | A checkpoint covers an event that is not in the ledger. |
 | `checkpoint_hash_mismatch` | A checkpoint's hash differs from the event hash at its `seq`. |
 | `checkpoint_unknown_event` | A checkpoint covers an event outside the verified range (anchor mode). |
+| `event_unknown_key` | An event's `integrity.key_id` is not a trusted key. |
+| `unanchored_tail` | More events lie beyond the newest checkpoint than the allowed tail (default 0), including a ledger with no checkpoints. |
+| `checkpoint_too_old` | The newest checkpoint covers less than `--min-checkpoint-seq`. |
+| `trusted_head_missing`, `trusted_head_mismatch` | The ledger lacks, or holds a different event at, the trusted head. |
 
 ## 7. Pseudonymized exports
 
 `audit.Pseudonymize(event, pseudonymizer)` returns a copy with the declared personal values replaced by tokens and `privacy.pseudonymized` true; integrity fields are untouched. Applying it again changes nothing. An event with no declared personal data comes back unchanged. A pseudonymized copy verifies with public keys only (`fdirctl audit verify` without `--pseudonym-key`); the report says how many events were verified in pseudonymized form.
+
+### Personal data, secrets and the minimal profile
+
+`privacy.personal_data` paths must point at string fields (or at any value under a change's `before` or `after`): replacing a port, a flag or a whole object by a token would change its type. The builder derives paths for the identifiers and names of people (actor `uid`, `sid`, `name`, `upn`, `domain`; `on_behalf_of` and `delegated_by`; approvers; user targets; data subjects), the source `ip`, `hostname`, `user_agent` and `device_id`, and the free-text fields `message`, `status_detail` and `authorization.justification`, which are pseudonymized as whole fields. System and service actor IDs and the reserved anonymous actor are not personal data. A list is limited to 64 paths and checked for overlap in O(n log n) with one reported error.
+
+The `minimal` destination profile never emits personal plaintext: every value at a declared personal-data path is dropped unless it is already a pseudonym token. For a third-party analytics destination, pass `Pseudonymize(e)` to the encoder to keep linkable tokens; passing the full event drops those fields.
+
+Secrets are refused or redacted, never recorded. A change to an attribute is redacted outright (values dropped, name and operation kept) when its normalized name (trimmed, lower-cased, `;options` and `oid.` removed, known OIDs such as `1.2.840.113556.1.4.90` mapped to names) is in the secret set or looks like a credential (it contains `passw`, `pwd`, `secret`, `credential`, `recovery`, `token`, `key`, `otp` and similar, with a short list of known metadata attributes excepted); an OID this package cannot name is treated as secret. Every string in the event is scanned, including the free-text fields, actor and target names and user agent, and the event is refused (fail closed) when a pattern matches: JWTs, PEM keys, cloud keys, bearer and `Basic` credentials, URL credentials, `key=value` forms, NTLM and LM hashes, and prose that states a password. The scanner is heuristic; it is a safety net, not a license to put secrets in messages. Control characters, bidirectional controls (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C), U+2028, U+2029 and C1 controls are rejected in text fields.
+
+### Retention profiles
+
+`audit.LookupRetention` and `RetentionSchedule.Resolve` implement the profiles of [audit events](audit-events.md) section 5 as data (`internal/audit/retention.go`): `max` (default; 93 days online, 13 months online or nearline, 7 years archive, pseudonymize after 13 months), `pci` (12 months), `hipaa` (6 years), `nydfs` (5 years), `cjis` (1 year) and `gdpr-minimal` (12 months, pseudonymize after 93 days). A privacy request event is kept at least 24 months under every profile, and an event under legal hold has no purge date and is never purged. The periods are working defaults pending confirmation by the customer's compliance owner. The code resolves dates; it does not purge anything.
 
 ### SIEM encodings
 
@@ -212,8 +240,8 @@ Each record is written with a single write call followed by `fsync`, and the fil
 
 **Not detected, by design or by the limits of the technique:**
 
-1. **Rewriting after the last anchor by someone who can write the files.** Events after the newest checkpoint are chained but not signed. An attacker with write access can replace or drop them, and recompute the hashes (the hash has no secret). `VerifyResult.UnanchoredEvents` and the `fdirctl` note say how many events are in that window. Mitigation: frequent checkpoints, and shipping checkpoints out of reach of the writer (the SIEM, a write-once archive, or an external transparency anchor).
-2. **Deleting the tail up to a checkpoint.** If an attacker removes the newest events and keeps every remaining checkpoint covering a retained event, the shorter ledger verifies. Mitigation: an independent record of the newest checkpoint (the `audit.checkpoint` event delivered to the SIEM, or an external anchor); compare it with the ledger head.
+1. **Rewriting after the last anchor by someone who can write the files.** Events after the newest checkpoint are chained but not signed. An attacker with write access can replace or drop them, and recompute the hashes (the hash has no secret). Because that tail proves nothing, verification **fails by default** when any event lies beyond the newest signed checkpoint, and when there are no checkpoints at all (which is what a forger who deletes every checkpoint and recomputes the chain produces). An operator accepts a known short tail explicitly (`--allow-unanchored N`); `Ledger.Open` accepts up to `MaxUnanchored` (four checkpoint intervals by default; the default interval is 256 events). Mitigation for the accepted tail: frequent checkpoints, and shipping checkpoints out of reach of the writer.
+2. **Deleting the tail up to a checkpoint, or rewriting the ledger together with its checkpoints within the allowed tail.** If an attacker removes the newest events and keeps every remaining checkpoint covering a retained event, the shorter ledger verifies on its own, as does a forged ledger that fits the allowance. Only a record held off the ledger host closes this: ship each `audit.checkpoint` event (its `seq` and `hash`) to the SIEM, a write-once archive or an external anchor, and verify with `--expect-head SEQ:HASH` (or `Config.TrustedHead`), and with `--min-checkpoint-seq` when you only know how far the ledger had got. Without such a record these two attacks are undetectable by any offline check of the files alone; the `fdirctl` report prints a warning when no expected head was given.
 3. **An attacker who holds the signing key** can rewrite history and re-sign. This is the stated limit in the threat model (T2). The key is kept apart from the writer (HSM, KMS or key service) so that compromising the application host does not yield it.
 4. **An attacker who holds the pseudonymization key** can confirm guesses of personal values and, on full-form events, forge personal fields consistently. They cannot change anything the verification form covers without the signing key once a checkpoint covers it.
 5. **Omission.** Nothing detects an action that was never logged. Fail-closed writes make a skipped log a skipped action, but only for code paths that call `Append`.
@@ -226,10 +254,12 @@ The ledger does not hide the existence of personal data in the full form; protec
 
 ```text
 fdirctl audit verify --events events.jsonl --checkpoints checkpoints.jsonl --pubkey keys.txt \
-    [--pseudonym-key key.hex --pseudonym-key-id pk1] [--anchor-seq N --anchor-hash HEX]
+    [--pseudonym-key key.hex --pseudonym-key-id pk1] [--anchor-seq N --anchor-hash HEX] \
+    [--expect-head SEQ:HASH] [--min-checkpoint-seq N] [--allow-unanchored N]
 ```
 
 - `--pubkey` takes a PEM Ed25519 public key (trusted for every key ID in the checkpoints) or a text file of lines `<key_id> <32-byte key as hex or base64>`; `#` starts a comment. Use the list form when you have rotated keys.
+- `--expect-head` is the newest `seq` and `hash` that a copy held off the ledger host recorded; `--min-checkpoint-seq` requires a checkpoint at least that far; `--allow-unanchored` (default 0) is how many newest events may lie beyond the last checkpoint. See section 6.3a.
 - `--pseudonym-key` is the key as hex or base64 text. It is only needed for full-form events that declare personal data.
 - Exit codes: 0 verified; 1 verification failed (the report names the first problem); 64 usage error (the same code `faithful-directory` uses); 3 an input could not be read or parsed, or the run was interrupted. Any nonzero code means the ledger was not verified; a truncated or corrupt file exits 3.
 - An export with no events and no checkpoints is an input error, not a pass.
@@ -243,17 +273,17 @@ fdirctl audit verify --events events.jsonl --checkpoints checkpoints.jsonl --pub
 fdirctl audit verify --events internal/audit/testdata/golden/events.jsonl \
     --checkpoints internal/audit/testdata/golden/checkpoints.jsonl \
     --pubkey internal/audit/testdata/golden/public-key.txt \
-    --pseudonym-key key.hex --pseudonym-key-id pk1
+    --pseudonym-key key.hex --pseudonym-key-id pk1 --allow-unanchored 1
 ```
 
-Expected: `OK`, 3 events, 1 checkpoint covering `seq` 2, head hash `04a301443da421978d2b996e8035603328b71590b797760a62e5f17aca87d4b2`, one event after the newest checkpoint.
+Expected: `OK`, 3 events, 1 checkpoint covering `seq` 2, head hash `84f2167e529428c3ad5563fb26e6e73a1a24b0c31ad3bb7bb81428fe114a06f2`, one event after the newest checkpoint (accepted only because of `--allow-unanchored 1`; without the flag the command fails with `unanchored_tail`).
 
 Selected values:
 
 | Item | Value |
 |------|-------|
-| Event 1 `hash` | `f78c5d9a1e452c107f2e7b581a13feac85da0ab3b031c3a6860381e205571adc` |
-| Event 2 `hash` | `8ad7ea14b053bba0c62911a4a6f05ced0d507f259d010f439908cfda1e475aed` (also the checkpoint's `hash`) |
+| Event 1 `hash` | `5b71aaa073a448271e287eef808f5938aaaa35725485a37c3cf6bcc33fa623e4` |
+| Event 2 `hash` | `ad9191fa5975ac167110cdf58c02676ba698b40d66f0d3597afd2e4907a95ace` (also the checkpoint's `hash`) |
 | Token of the string `"Ada Admin"`, key ID `pk1` | `fdpseud1:pk1:3d974a717af16471738683b0fba19c17e9aee6e39af5862285278ec08588cdab` |
 | Checkpoint public key `k1` (hex) | `00d05a1d1ea251396d557afbd4588b3c6d99dbeb972fed10a32562ea26dcdcfa` |
 
@@ -261,15 +291,15 @@ The signed bytes of the checkpoint (a line feed follows the tag):
 
 ```text
 fd.audit.checkpoint.v1
-{"alg":"Ed25519","checkpoint_id":"01a20320-a9d0-7676-ade3-9c5f16ca833d","hash":"8ad7ea14b053bba0c62911a4a6f05ced0d507f259d010f439908cfda1e475aed","key_id":"k1","schema":"fd.audit.checkpoint.v1","seq":2,"time":"2026-11-22T12:00:02Z"}
+{"alg":"Ed25519","checkpoint_id":"01a20320-a9d0-7676-ade3-9c5f16ca833d","hash":"ad9191fa5975ac167110cdf58c02676ba698b40d66f0d3597afd2e4907a95ace","key_id":"k1","schema":"fd.audit.checkpoint.v1","seq":2,"time":"2026-11-22T12:00:02Z"}
 ```
 
-The signature in `checkpoints.jsonl` is `RmHumoem7kUQxQRJnyEo1dM-_e1a-QOCAKa-UH4QhzxYppltBnWke_H0Pw-fETMVxTuvJuYqWjXa0SRzLS2SDw`.
+The signature in `checkpoints.jsonl` is `Qz8KgKGQyEgHw5mzcBPF-fBnK5K1a2_Oe1OJWAtdJmCAXvH40sSY83EgkxQC9cIQGyOmqwkrk0uVQn5v-0AdDw`.
 
-The verification form of event 1 (2,538 bytes of canonical JSON; its SHA-256 is event 1's `hash`). The six tokens replace `actor.name`, `actor.upn`, `message`, `src_endpoint.ip`, `targets.0.dn` and `targets.0.name`; `integrity.hash` is empty and `privacy.pseudonymized` is false:
+The verification form of event 1 (3,079 bytes of canonical JSON; its SHA-256 is event 1's `hash`). The twelve tokens replace the values at `actor.name`, `actor.uid`, `actor.upn`, `message`, `privacy.data_subjects.*` (one value), `src_endpoint.device_id`, `.hostname`, `.ip` and `.user_agent`, `targets.0.dn`, `.name` and `.uid`; `integrity.hash` is empty and `privacy.pseudonymized` is false:
 
 ```json
-{"action":"user.create","activity_id":1,"activity_name":"Create","actor":{"auth":{"amr":["pwd","otp"],"assurance":"aal2","method":"password+totp","mfa":true},"name":"fdpseud1:pk1:3d974a717af16471738683b0fba19c17e9aee6e39af5862285278ec08588cdab","session_uid":"sess-1","tier":"0","type":"user","uid":"u-admin","upn":"fdpseud1:pk1:651f6ce7c67f4cc6b3bad25ccf72388e194dff8c9e84dae1b626454a803e4f32"},"authorization":{"break_glass":false,"decision":"allow","policy_ids":["pol-1"],"reasons":["policy permits"],"self_approval":false,"sod_checked":true},"changes":[{"after":"New Name","attribute":"displayName","before":"Old Name","operation":"replace"}],"class_name":"Account Change","class_uid":3001,"compliance":["CJIS-6.1:AU-3","CJIS-6.1:AU-3(1)","HIPAA-SR:164.312(b)","ISO-27001-2022:A.8.15","NIST-800-171r3:03.03.02","NIST-800-53r5:AU-2","NIST-800-53r5:AU-3","NIST-800-53r5:AU-3(1)","NYDFS-500-2023:500.6(a)","PCI-DSS-4.0.1:10.2.1.2","PCI-DSS-4.0.1:10.2.1.5","PCI-DSS-4.0.1:10.2.2","SOC2-TSC-2017r2022:CC6.1","SOC2-TSC-2017r2022:CC6.2","SOC2-TSC-2017r2022:CC7.2","SOX-PCAOB-AS2201:B28"],"correlation":{"correlation_uid":"FD-FEB26B21DC90550AC17F"},"dst_endpoint":{"hostname":"dc1.corp.example","ip":"192.0.2.53","service":"ldaps","tenant":"corp"},"duration_ms":42,"event_id":"01a20320-a5e8-7d73-aae6-9f5d10cc813f","integrity":{"hash":"","key_id":"k1","prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","seq":1},"message":"fdpseud1:pk1:a2961ed379f26df8987c665f264ee47b4195cd2c8117cb09af873eb10c3ee5fb","observed_time":"2026-11-22T12:00:01Z","observer":{"deployment_id":"dep-1","location":"site-a","node_id":"node-1","product":"Faithful Directory","version":"0.0.0-test"},"privacy":{"data_subjects":["t-1"],"legal_hold":false,"personal_data":["actor.name","actor.upn","message","src_endpoint.ip","targets.0.dn","targets.0.name"],"pseudonymized":false,"purpose":"access_management","retention_class":"standard"},"schema":"fd.audit.v1","severity":"Low","severity_id":2,"src_endpoint":{"device_compliant":true,"device_id":"dev-1","hostname":"ws1.corp.example","ip":"fdpseud1:pk1:9cc9cead3b232ab641292faa0849b0817a9a9299956c9ac617bd3da694326c21","port":44321,"user_agent":"test/1.0"},"status":"success","targets":[{"directory":"ad","dn":"fdpseud1:pk1:56615301e37a775301bd7f29e03cdee1ad37604a80b8b2dcf65f69f72c508dfc","name":"fdpseud1:pk1:708b0d76137040b2f01725cc0ffd2a9bce7204445e7067929af1f0e078561e7a","type":"user","uid":"t-1"}],"time":"2026-11-22T12:00:01Z","time_sync":{"offset_ms":2,"source":"ntp","synced":true}}
+{"action":"user.create","activity_id":1,"activity_name":"Create","actor":{"auth":{"amr":["pwd","otp"],"assurance":"aal2","method":"password+totp","mfa":true},"name":"fdpseud1:pk1:3d974a717af16471738683b0fba19c17e9aee6e39af5862285278ec08588cdab","session_uid":"sess-1","tier":"0","type":"user","uid":"fdpseud1:pk1:3d3b0a8e66a1a3234f6d0ed803b014ea46b32b9fb49ee1ca34855bc9e60316de","upn":"fdpseud1:pk1:651f6ce7c67f4cc6b3bad25ccf72388e194dff8c9e84dae1b626454a803e4f32"},"authorization":{"break_glass":false,"decision":"allow","policy_ids":["pol-1"],"reasons":["policy permits"],"self_approval":false,"sod_checked":true},"changes":[{"after":"New Name","attribute":"displayName","before":"Old Name","operation":"replace"}],"class_name":"Account Change","class_uid":3001,"compliance":["CJIS-6.1:AU-3","CJIS-6.1:AU-3(1)","HIPAA-SR:164.312(b)","ISO-27001-2022:A.8.15","NIST-800-171r3:03.03.02","NIST-800-53r5:AU-2","NIST-800-53r5:AU-3","NIST-800-53r5:AU-3(1)","NYDFS-500-2023:500.6(a)","PCI-DSS-4.0.1:10.2.1.2","PCI-DSS-4.0.1:10.2.1.5","PCI-DSS-4.0.1:10.2.2","SOC2-TSC-2017r2022:CC6.1","SOC2-TSC-2017r2022:CC6.2","SOC2-TSC-2017r2022:CC7.2","SOX-PCAOB-AS2201:B28"],"correlation":{"correlation_uid":"FD-224666731786"},"dst_endpoint":{"hostname":"dc1.corp.example","ip":"192.0.2.53","service":"ldaps","tenant":"corp"},"duration_ms":42,"event_id":"01a20320-a5e8-7d73-aae6-9f5d10cc813f","integrity":{"hash":"","key_id":"k1","prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","seq":1},"message":"fdpseud1:pk1:a2961ed379f26df8987c665f264ee47b4195cd2c8117cb09af873eb10c3ee5fb","observed_time":"2026-11-22T12:00:01Z","observer":{"deployment_id":"dep-1","location":"site-a","node_id":"node-1","product":"Faithful Directory","version":"0.0.0-test"},"privacy":{"data_subjects":["fdpseud1:pk1:afd20af94ab5814b5575037142b4a7d7a52ed0ad45ef8af179c867f4bea61e65"],"legal_hold":false,"personal_data":["actor.name","actor.uid","actor.upn","message","privacy.data_subjects.*","src_endpoint.device_id","src_endpoint.hostname","src_endpoint.ip","src_endpoint.user_agent","targets.0.dn","targets.0.name","targets.0.uid"],"pseudonymized":false,"purpose":"access_management","retention_class":"standard"},"schema":"fd.audit.v1","severity":"Low","severity_id":2,"src_endpoint":{"device_compliant":true,"device_id":"fdpseud1:pk1:dd43908e1ad5caef579173a13c5fe3c4a2abca8f2a6430598bb518df174d5006","hostname":"fdpseud1:pk1:dd8d7143ecff6a3dbf130a733fff5b89096ec95eb73f6e130f31f1f1f21fa012","ip":"fdpseud1:pk1:9cc9cead3b232ab641292faa0849b0817a9a9299956c9ac617bd3da694326c21","port":44321,"user_agent":"fdpseud1:pk1:b7c103fdb78d57eae297414481fa4ddd91473b7242e8ec321992335c7c56b40c"},"status":"success","targets":[{"directory":"ad","dn":"fdpseud1:pk1:56615301e37a775301bd7f29e03cdee1ad37604a80b8b2dcf65f69f72c508dfc","name":"fdpseud1:pk1:708b0d76137040b2f01725cc0ffd2a9bce7204445e7067929af1f0e078561e7a","type":"user","uid":"fdpseud1:pk1:afd20af94ab5814b5575037142b4a7d7a52ed0ad45ef8af179c867f4bea61e65"}],"time":"2026-11-22T12:00:01Z","time_sync":{"offset_ms":2,"source":"ntp","synced":true}}
 ```
 
 ## 12. Decisions for review
@@ -280,6 +310,8 @@ The verification form of event 1 (2,538 bytes of canonical JSON; its SHA-256 is 
 4. **Strict records** (section 2). Rejecting any record that is not exactly what the writer produces removes ambiguity at the cost of tolerance for hand-edited or third-party files, which are not a supported input.
 5. **Numbers above 2^53 are rejected** (section 3), which departs from RFC 8785. Identifiers and byte counts above that must be strings.
 6. **Checkpoint cadence and `MaxUnanchored`** trade write availability against the size of the unsigned window. The defaults are a starting point for the operations owner.
-7. **Server actions are ahead of the spec.** `server.config.load`, `server.start`, `server.stop`, `server.panic`, `server.tls.reload` and `request.rejected` are in the catalog because `internal/server` emits them, but spec section 4 does not list them yet. `TestCatalogMatchesSpecDocument` allows exactly those six until the spec catches up, then fails if they stay on the allowlist.
-8. **Anonymous callers.** `auth.failure` and `request.rejected` may carry a user actor without an auth block (`Rules.Unauthenticated`). `audit.AnonymousActor()` is the reserved actor (`uid` `fd:anonymous`) for requests that presented no credentials.
-9. **Pending verification.** The compliance control identifiers on each action are from the requirements matrix and are marked pending verification against the framework texts in `internal/audit/compliance_controls.go`.
+7. **Server actions** (`server.config.load`, `server.start`, `server.stop`, `server.panic`, `server.tls.reload`, `request.rejected`) are in spec section 4 (revision 3) and in the catalog; `TestCatalogMatchesSpecDocument` keeps the two equal, and its `extraActionsPendingSpec` allowlist is empty.
+8. **Fail by default on an unsigned tail** (section 6.3a). This changes the meaning of "verified": a ledger is verified only when a signature or an off-host head covers its newest events, unless the operator explicitly accepts a tail.
+9. **Event key IDs are checked for membership, not equality with the next checkpoint's key**, so key rotation between an event and its checkpoint does not fail honest ledgers.
+10. **Anonymous callers.** `auth.failure` and `request.rejected` may carry a user actor without an auth block (`Rules.Unauthenticated`). `audit.AnonymousActor()` is the reserved actor (`uid` `fd:anonymous`) for requests that presented no credentials.
+11. **Pending verification.** The compliance control identifiers on each action are from the requirements matrix and are marked pending verification against the framework texts in `internal/audit/compliance_controls.go`.

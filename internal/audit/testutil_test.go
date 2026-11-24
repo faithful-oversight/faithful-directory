@@ -253,5 +253,7 @@ func mustCheckpoints(tb testing.TB, s Store) []Checkpoint {
 func verifyOpts(tb testing.TB) VerifyOptions {
 	tb.Helper()
 	s := testSigner(tb, "k1")
-	return VerifyOptions{PublicKeys: map[string]ed25519.PublicKey{"k1": s.PublicKey()}, Pseudonymizer: testPseudonymizer(tb)}
+	// Most tests build chains with an unsigned tail on purpose; the strict
+	// default has its own tests.
+	return VerifyOptions{PublicKeys: map[string]ed25519.PublicKey{"k1": s.PublicKey()}, Pseudonymizer: testPseudonymizer(tb), AllowUnanchored: 1 << 20}
 }

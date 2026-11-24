@@ -75,14 +75,7 @@ func TestCatalogComplete(t *testing.T) {
 // section 4 does not name yet. The spec file is owned elsewhere; when it gains
 // these actions, the test below fails until they are removed from this list,
 // so the list cannot rot.
-var extraActionsPendingSpec = map[Action]bool{
-	ActionServerConfigLoad: true,
-	ActionServerStart:      true,
-	ActionServerStop:       true,
-	ActionServerPanic:      true,
-	ActionServerTLSReload:  true,
-	ActionRequestRejected:  true,
-}
+var extraActionsPendingSpec = map[Action]bool{}
 
 func TestCatalogMatchesSpecDocument(t *testing.T) {
 	t.Parallel()
@@ -323,8 +316,8 @@ func TestCatalogExtension(t *testing.T) {
 	if err := c.AddCompliance(ActionUserCreate, "bad id"); err == nil {
 		t.Error("malformed control accepted")
 	}
-	c.AddSecretAttributes("customSecret")
-	if !c.IsSecretAttribute("CUSTOMSECRET") || DefaultCatalog().IsSecretAttribute("customSecret") {
+	c.AddSecretAttributes("customThing")
+	if !c.IsSecretAttribute("CUSTOMTHING") || DefaultCatalog().IsSecretAttribute("customThing") {
 		t.Error("secret attribute set not independent or not case-insensitive")
 	}
 

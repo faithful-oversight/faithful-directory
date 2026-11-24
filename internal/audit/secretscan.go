@@ -4,9 +4,12 @@
 package audit
 
 import (
+	"bytes"
+	"encoding/base64"
 	"math"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Finding is one secret-pattern match. It names the pattern and never carries
@@ -25,6 +28,9 @@ type secretPattern struct {
 	// skip the regular expression for the great majority of strings (UUIDs,
 	// timestamps, names). A test checks that gate is never false when re matches.
 	gate func(string) bool
+	// check, when set, replaces the regular expression: it is for patterns
+	// that need more than a regexp can say (decoding, a second test).
+	check func(string) bool
 }
 
 func contains(sub string) func(string) bool {
@@ -44,19 +50,119 @@ const credWords = `passw(?:or)?d|pwd|secret|api[_-]?key|token|credential|private
 
 // secretPatterns are the strong, low-false-positive patterns. Validate rejects
 // any event string that matches one of them.
-var secretPatterns = []secretPattern{
-	{"jwt", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), contains("eyJ")},
-	{"pem-private-key", regexp.MustCompile(`-{5}BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-{5}`), contains("-----BEGIN ")},
-	{"aws-access-key-id", regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z0-9]{16}\b`), minLen(20)},
-	{"aws-secret-access-key", regexp.MustCompile(`(?i)aws.{0,30}?(?:secret|sk).{0,30}?[A-Za-z0-9/+=]{40}`), minLen(45)},
-	{"bearer-token", regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}`), minLen(23)},
-	{"github-token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})`), contains("_")},
-	{"slack-token", regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`), contains("xox")},
-	{"url-credentials", regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@`), contains("://")},
+var secretPatterns = append(basePatterns, extraPatterns...)
+
+var basePatterns = []secretPattern{
+	{"jwt", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), contains("eyJ"), nil},
+	{"pem-private-key", regexp.MustCompile(`-{5}BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-{5}`), contains("-----BEGIN "), nil},
+	{"aws-access-key-id", regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z0-9]{16}\b`), minLen(20), nil},
+	{"aws-secret-access-key", regexp.MustCompile(`(?i)aws.{0,30}?(?:secret|sk).{0,30}?[A-Za-z0-9/+=]{40}`), minLen(45), nil},
+	{"bearer-token", regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}`), minLen(23), nil},
+	{"github-token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})`), contains("_"), nil},
+	{"slack-token", regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`), contains("xox"), nil},
+	{"url-credentials", regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@`), contains("://"), nil},
 	// "unicodePwd":"value" and friends: a quoted key that ends in a credential word.
-	{"secret-json-member", regexp.MustCompile(`(?i)` + q + `[a-z0-9_.-]*(?:` + credWords + `)` + q + `\s*:\s*` + q + `[^"\\]{4,}`), contains(`"`)},
+	{"secret-json-member", regexp.MustCompile(`(?i)` + q + `[a-z0-9_.-]*(?:` + credWords + `)` + q + `\s*:\s*` + q + `[^"\\]{4,}`), contains(`"`), nil},
 	// password=value, access_token=value.
-	{"secret-assignment", regexp.MustCompile(`(?i)\b(?:passw(?:or)?d|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)=[^\s&"']{6,}`), contains("=")},
+	{"secret-assignment", regexp.MustCompile(`(?i)(?:passw(?:or)?d|pwd|passphrase|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)\s*=\s*[^\s&"']{6,}`), contains("="), nil},
+}
+
+var extraPatterns = []secretPattern{
+	{name: "ntlm-hash-pair", re: regexp.MustCompile(`(?i)(?:^|[^0-9a-f])[0-9a-f]{32}:[0-9a-f]{32}(?:[^0-9a-f]|$)`), gate: contains(":")},
+	{name: "empty-lm-hash", re: regexp.MustCompile(`(?i)aad3b435b51404eeaad3b435b51404ee`), gate: minLen(32)},
+	{name: "named-nt-hash", re: regexp.MustCompile(`(?i)\b(?:ntlm|nthash|lmhash|nt|lm)\b[ _-]{0,2}(?:hash\b)?[^0-9a-f]{0,4}[0-9a-f]{32}\b`), gate: minLen(36)},
+	{name: "basic-auth", gate: minLen(18), check: hasBasicAuth},
+	{name: "password-phrase", gate: minLen(14), check: hasPasswordPhrase},
+}
+
+var (
+	basicAuthRe   = regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/_-]{12,}={0,2})`)
+	passwordWordR = regexp.MustCompile(`(?i)\b(?:passw(?:or)?d|pwd|passcode|pw|pass)\b`)
+)
+
+// maxPhraseMatches bounds the work done on one string.
+const maxPhraseMatches = 64
+
+// phraseWindowTokens is how many words after "password" are examined.
+const phraseWindowTokens = 5
+
+// hasBasicAuth finds "Basic <base64>" where the base64 decodes to user:password.
+func hasBasicAuth(s string) bool {
+	for _, m := range basicAuthRe.FindAllStringSubmatch(s, maxPhraseMatches) {
+		tok := strings.TrimRight(m[1], "=")
+		for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+			if raw, err := enc.DecodeString(tok); err == nil && bytes.IndexByte(raw, ':') > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isLinkWord introduces a value in prose: "password is X", "password set to X".
+func isLinkWord(w string) bool {
+	switch strings.ToLower(w) {
+	case "is", "was", "to", "equals", "=", ":", "=>", "->":
+		return true
+	}
+	return false
+}
+
+// hasPasswordPhrase finds prose that gives a password: the word "password"
+// (or pwd, passcode, pw) followed within a few words by a value. A value
+// that looks like a password counts wherever it is in that window. A value
+// introduced by "is", "to" or "=" counts when it is at least 8 characters
+// with a digit or symbol and does not have the shape of an identifier (an
+// address, URL, GUID, hash, SID or DN). The window ends at structural
+// characters and at the next key=value, so serialized JSON and CEF text do
+// not run into neighboring fields.
+func hasPasswordPhrase(s string) bool {
+	for _, loc := range passwordWordR.FindAllStringIndex(s, maxPhraseMatches) {
+		rest := s[loc[1]:]
+		if i := strings.IndexAny(rest, "\"{}[]|\r\n"); i >= 0 {
+			rest = rest[:i]
+		}
+		if windowHoldsPassword(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// windowHoldsPassword examines the words that follow the word "password".
+func windowHoldsPassword(rest string) bool {
+	linked := false
+	for n, tok := range strings.Fields(rest) {
+		if n >= phraseWindowTokens || (n > 0 && strings.Contains(tok, "=")) {
+			return false
+		}
+		if isLinkWord(tok) {
+			linked = true
+			continue
+		}
+		trimmed := strings.TrimRight(strings.Trim(tok, "'()"), ".,;:!?")
+		if n == 0 && !linked {
+			linked = strings.HasPrefix(tok, "=") || strings.HasPrefix(tok, ":")
+		}
+		if isPasswordCandidate(tok, trimmed, linked) {
+			return true
+		}
+		linked = false
+	}
+	return false
+}
+
+func isPasswordCandidate(raw, trimmed string, linked bool) bool {
+	raw = strings.Trim(raw, "'(")
+	for _, re := range notPasswordRes {
+		if re.MatchString(trimmed) {
+			return false
+		}
+	}
+	if LooksLikePassword(raw) || LooksLikePassword(trimmed) {
+		return true
+	}
+	return linked && len(trimmed) >= 8 && strings.ContainsFunc(trimmed, func(r rune) bool { return !unicode.IsLetter(r) })
 }
 
 // ScanSecrets runs the strong secret patterns over text, for example a
@@ -64,7 +170,16 @@ var secretPatterns = []secretPattern{
 func ScanSecrets(text string) []Finding {
 	var out []Finding
 	for _, p := range secretPatterns {
-		if p.gate(text) && p.re.MatchString(text) {
+		if !p.gate(text) {
+			continue
+		}
+		var hit bool
+		if p.check != nil {
+			hit = p.check(text)
+		} else {
+			hit = p.re.MatchString(text)
+		}
+		if hit {
 			out = append(out, Finding{Pattern: p.name})
 		}
 	}
@@ -95,15 +210,15 @@ func LooksLikePassword(s string) bool {
 			return false
 		}
 	}
-	return characterClasses(s) >= 3 && shannonEntropy(s) >= 2.8
+	return charClassCount(s) >= 3 && shannonEntropy(s) >= 2.8
 }
 
 // notPasswordRes match strings that look like identifiers rather than passwords.
 var notPasswordRes = []*regexp.Regexp{uuidAnyRe, hexOnlyRe, sidRe, dnLikeRe, emailLikeR, urlLikeRe}
 
-// characterClasses counts how many of upper case, lower case, digits and
+// charClassCount counts how many of upper case, lower case, digits and
 // everything else appear in s.
-func characterClasses(s string) int {
+func charClassCount(s string) int {
 	var upper, lower, digit, symbol bool
 	for _, r := range s {
 		switch {
@@ -141,23 +256,63 @@ func shannonEntropy(s string) float64 {
 	return h
 }
 
-// credentialAttrRe flags attribute names that probably hold credentials.
-var credentialAttrRe = regexp.MustCompile(`(?i)passw|pwd|passphrase|secret|credential|recoverykey|\botp\b|(?:^|[-_.])pin$`)
+// credentialAttrRe flags attribute names that probably hold credentials. It is
+// deliberately broad: a change to a credential-like attribute is redacted
+// outright (names and operation kept, values dropped), so a false positive
+// costs an audit record some detail and a false negative leaks a secret.
+var credentialAttrRe = regexp.MustCompile(`(?i)passw|pwd|passphrase|passcode|secret|credential|recovery|token|key|\botp\b|pin$`)
 
-// nonSecretCredentialAttrs are directory attributes that mention passwords but
-// hold metadata (timestamps, counters, policy numbers).
+// nonSecretCredentialAttrs are attributes that mention passwords or keys but
+// hold metadata (timestamps, counters, policy numbers) or public material.
 var nonSecretCredentialAttrs = map[string]struct{}{
 	"pwdlastset": {}, "badpwdcount": {}, "badpasswordtime": {}, "pwdproperties": {},
 	"minpwdlength": {}, "minpwdage": {}, "maxpwdage": {}, "pwdhistorylength": {},
 	"msds-userpasswordexpirytimecomputed": {}, "msds-passwordsettings": {},
+	"msds-keyversionnumber": {}, "sshpublickey": {}, "keywords": {}, "keyusage": {},
+	"msds-managedpasswordinterval": {}, "msds-managedpasswordpreviousid": {},
 }
 
-// CredentialLikeAttribute reports whether an attribute name suggests a credential.
+// attributeOIDs maps the object identifiers of credential attributes to their
+// names, so an LDAP client that sends the OID form cannot slip a secret past
+// the name check.
+var attributeOIDs = map[string]string{
+	"1.2.840.113556.1.4.90":   "unicodepwd",
+	"1.2.840.113556.1.4.55":   "dbcspwd",
+	"1.2.840.113556.1.4.94":   "ntpwdhistory",
+	"1.2.840.113556.1.4.160":  "lmpwdhistory",
+	"1.2.840.113556.1.4.125":  "supplementalcredentials",
+	"1.2.840.113556.1.4.2276": "msds-managedpassword",
+	"1.2.840.113556.1.4.2278": "msds-managedpasswordid",
+	"1.2.840.113556.1.4.2328": "msds-keycredentiallink",
+	"2.5.4.35":                "userpassword",
+}
+
+var oidRe = regexp.MustCompile(`^\d+(?:\.\d+)+$`)
+
+// NormalizeAttribute returns the form of an attribute name used for secret
+// checks: trimmed, lower-cased, with any ";option" suffix (";binary",
+// ";range=0-1499") removed and a known object identifier replaced by the
+// attribute name. Whether the result is secret is a separate question.
+func NormalizeAttribute(name string) string {
+	n, _, _ := strings.Cut(name, ";")
+	n = strings.ToLower(strings.TrimSpace(n))
+	n = strings.TrimPrefix(n, "oid.")
+	if mapped, ok := attributeOIDs[n]; ok {
+		return mapped
+	}
+	return n
+}
+
+// CredentialLikeAttribute reports whether an attribute name suggests a
+// credential: after normalization, its name matches a credential word, or it
+// is an object identifier this package cannot name (which is treated as
+// secret, because it could be any attribute).
 func CredentialLikeAttribute(name string) bool {
-	if _, ok := nonSecretCredentialAttrs[strings.ToLower(name)]; ok {
+	n := NormalizeAttribute(name)
+	if _, ok := nonSecretCredentialAttrs[n]; ok {
 		return false
 	}
-	return credentialAttrRe.MatchString(name)
+	return credentialAttrRe.MatchString(n) || oidRe.MatchString(n)
 }
 
 // ScanOptions tunes ScanEvent.
@@ -205,7 +360,9 @@ func scanGeneric(g any, opts ScanOptions) []Finding {
 			continue
 		}
 		for _, side := range []string{"before", "after"} {
-			if s, ok := cm[side].(string); ok && LooksLikePassword(s) {
+			found := false
+			walkStrings(cm[side], "", func(_, s string) { found = found || LooksLikePassword(s) })
+			if found {
 				out = append(out, Finding{Pattern: "password-like-value", Path: indexPath("changes", i) + "." + side})
 			}
 		}

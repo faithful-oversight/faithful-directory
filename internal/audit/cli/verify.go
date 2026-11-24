@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/faithful-oversight/faithful-directory/internal/audit"
@@ -66,7 +67,7 @@ func verifyFiles(ctx context.Context, a verifyArgs) (audit.VerifyResult, runStat
 	if err != nil {
 		return audit.VerifyResult{}, stats, err
 	}
-	keys, err := loadPublicKeys(a.pubkey, cps)
+	keys, single, err := loadPublicKeys(a.pubkey)
 	if err != nil {
 		return audit.VerifyResult{}, stats, err
 	}
@@ -74,6 +75,7 @@ func verifyFiles(ctx context.Context, a verifyArgs) (audit.VerifyResult, runStat
 	if err != nil {
 		return audit.VerifyResult{}, stats, err
 	}
+	opts.SingleKey = single
 
 	f, err := os.Open(a.events) // #nosec G304 -- the operator names the file to verify
 	if err != nil {
@@ -115,7 +117,15 @@ var errStop = errors.New("stop at first failure")
 
 // verifyOptions adds the optional pseudonymization key and anchor to the keys.
 func verifyOptions(a verifyArgs, keys map[string]ed25519.PublicKey) (audit.VerifyOptions, error) {
-	opts := audit.VerifyOptions{PublicKeys: keys}
+	opts := audit.VerifyOptions{PublicKeys: keys, AllowUnanchored: a.allowUnanchored, MinCheckpointSeq: a.minCheckpointSeq}
+	if a.expectHead != "" {
+		seq, hash, ok := strings.Cut(a.expectHead, ":")
+		n, perr := strconv.ParseUint(seq, 10, 64)
+		if !ok || perr != nil || n == 0 || !hash64.MatchString(hash) {
+			return opts, inputErr("--expect-head", errors.New("must be SEQ:HASH, with a sequence number of at least 1 and 64 lower-case hex digits"))
+		}
+		opts.ExpectHead = &audit.TrustedHead{Seq: n, Hash: hash}
+	}
 	if a.pseudonymKey != "" {
 		p, err := loadPseudonymizer(a.pseudonymKey, a.pseudonymID)
 		if err != nil {
@@ -145,29 +155,26 @@ func readCheckpoints(path string) ([]audit.Checkpoint, error) {
 	return cps, nil
 }
 
-// loadPublicKeys reads --pubkey. A PEM public key is trusted for every key id
-// named by the checkpoints; a key list names each id explicitly.
-func loadPublicKeys(path string, cps []audit.Checkpoint) (map[string]ed25519.PublicKey, error) {
+// loadPublicKeys reads --pubkey. A PEM public key is returned as the single
+// key, trusted for every key id on checkpoints and events; a key list names
+// each id explicitly.
+func loadPublicKeys(path string) (keys map[string]ed25519.PublicKey, single ed25519.PublicKey, err error) {
 	data, err := os.ReadFile(path) // #nosec G304 -- the operator names the key file
 	if err != nil {
-		return nil, inputErr("public key file", err)
+		return nil, nil, inputErr("public key file", err)
 	}
 	if strings.Contains(string(data), "-----BEGIN") {
 		key, err := parsePEMKey(data)
 		if err != nil {
-			return nil, inputErr("public key file", err)
+			return nil, nil, inputErr("public key file", err)
 		}
-		keys := map[string]ed25519.PublicKey{}
-		for _, c := range cps {
-			keys[c.KeyID] = key
-		}
-		return keys, nil
+		return nil, key, nil
 	}
-	keys, err := parseKeyList(string(data))
+	keys, err = parseKeyList(string(data))
 	if err != nil {
-		return nil, inputErr("public key file", err)
+		return nil, nil, inputErr("public key file", err)
 	}
-	return keys, nil
+	return keys, nil, nil
 }
 
 func parsePEMKey(data []byte) (ed25519.PublicKey, error) {
@@ -246,6 +253,17 @@ func loadPseudonymizer(path, id string) (*audit.Pseudonymizer, error) {
 	return p, nil
 }
 
+const mismatchHint = "the ledger does not match the head or checkpoint you expected: it may have been truncated or rewritten"
+
+// failureHints tell the operator what to do about the failures that have a usual remedy.
+var failureHints = map[audit.FailureKind]string{
+	audit.FailUnanchored:           "supply the complete checkpoints file; if a short unsigned tail is expected (events written since the last checkpoint), allow it with --allow-unanchored N",
+	audit.FailHeadMissing:          mismatchHint,
+	audit.FailHeadMismatch:         mismatchHint,
+	audit.FailCheckpointTooOld:     mismatchHint,
+	audit.FailPseudonymKeyRequired: "pass --pseudonym-key and --pseudonym-key-id to verify full-form events",
+}
+
 // report prints the outcome and returns the exit code.
 func report(w io.Writer, a verifyArgs, res audit.VerifyResult, stats runStats) int {
 	if !res.OK {
@@ -253,8 +271,8 @@ func report(w io.Writer, a verifyArgs, res audit.VerifyResult, stats runStats) i
 		say(w, "  first problem: %s\n", res.Failure)
 		say(w, "  kind:          %s\n", res.Failure.Kind)
 		say(w, "  events read:   %d\n", res.Events)
-		if res.Failure.Kind == audit.FailPseudonymKeyRequired {
-			say(w, "  hint:          pass --pseudonym-key and --pseudonym-key-id to verify full-form events\n")
+		if h, ok := failureHints[res.Failure.Kind]; ok {
+			say(w, "  hint:          %s\n", h)
 		}
 		say(w, "Nothing after the first problem can be trusted.\n")
 		return ExitVerifyFailed
@@ -279,7 +297,12 @@ func report(w io.Writer, a verifyArgs, res audit.VerifyResult, stats runStats) i
 		say(w, "  anchor:        started after seq %d; earlier events were not checked\n", a.anchorSeq)
 	}
 	if res.UnanchoredEvents > 0 {
-		say(w, "  note:          %d events after the newest checkpoint are chained but not signed\n", res.UnanchoredEvents)
+		say(w, "  note:          %d events after the newest checkpoint are chained but not signed; they were accepted only because of --allow-unanchored\n", res.UnanchoredEvents)
+	}
+	if a.expectHead != "" {
+		say(w, "  trusted head:  the ledger holds the expected event %s\n", a.expectHead[:strings.IndexByte(a.expectHead, ':')+9])
+	} else {
+		say(w, "  warning:       no --expect-head was given, so a ledger truncated or rewritten together with its checkpoints would still verify; compare the head hash with a copy kept off this host\n")
 	}
 	return ExitOK
 }

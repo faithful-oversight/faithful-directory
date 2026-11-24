@@ -17,6 +17,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -229,18 +230,97 @@ func TestVerifyKeyFormats(t *testing.T) {
 	}
 }
 
-func TestVerifyUnanchoredNote(t *testing.T) {
+func TestVerifyUnanchoredTail(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	// Drop the second checkpoint and the events it covers beyond seq 3.
 	writeJSONL(t, f.cps, f.rawCPs[:1])
 	writeJSONL(t, f.events, f.rawEvents[:5])
-	code, out, errs := run(t, f.args()...)
+	// By default an unsigned tail is a failure (review finding 1).
+	code, out, _ := run(t, f.args()...)
+	if code != ExitVerifyFailed || !strings.Contains(out, "unanchored_tail") || !strings.Contains(out, "--allow-unanchored") {
+		t.Fatalf("default must fail with a hint: exit %d\n%s", code, out)
+	}
+	// Allowing fewer events than the tail still fails; allowing it passes, with a note.
+	if code, _, _ = run(t, f.args("--allow-unanchored", "1")...); code != ExitVerifyFailed {
+		t.Errorf("a tail of 2 with --allow-unanchored 1: exit %d", code)
+	}
+	code, out, errs := run(t, f.args("--allow-unanchored", "2")...)
 	if code != ExitOK {
 		t.Fatalf("exit %d %s %s", code, out, errs)
 	}
-	if !strings.Contains(out, "2 events after the newest checkpoint are chained but not signed") {
-		t.Errorf("no unanchored note:\n%s", out)
+	if !strings.Contains(out, "2 events after the newest checkpoint are chained but not signed") || !strings.Contains(out, "no --expect-head") {
+		t.Errorf("missing note or head warning:\n%s", out)
+	}
+}
+
+// TestVerifyNoCheckpointsFails is the attack of review finding 1: every
+// checkpoint deleted and the chain recomputed must not read as success.
+func TestVerifyNoCheckpointsFails(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	// The forger needs no key: no personal data declared, no checkpoint
+	// references, every hash recomputed.
+	prev := strings.Repeat("0", 64)
+	forged := make([]audit.Event, len(f.rawEvents))
+	for i, e := range f.rawEvents {
+		e.Message = "FORGED: nothing happened here."
+		e.Privacy.PersonalData, e.Privacy.Pseudonymized = []string{}, false
+		e.Integrity.PrevHash, e.Integrity.CheckpointID, e.Integrity.Hash = prev, "", ""
+		h, err := audit.ComputeHash(e, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Integrity.Hash, prev = h, h
+		forged[i] = e
+	}
+	writeJSONL(t, f.events, forged)
+	writeFile(t, f.cps, "")
+	code, out, _ := run(t, f.args()...)
+	if code != ExitVerifyFailed || !strings.Contains(out, "unanchored_tail") {
+		t.Fatalf("a ledger with no checkpoints must fail: exit %d\n%s", code, out)
+	}
+	// An operator who accepts the whole ledger as unsigned can say so.
+	if code, out, _ = run(t, f.args("--allow-unanchored", "6")...); code != ExitOK {
+		t.Fatalf("explicit allowance: exit %d\n%s", code, out)
+	}
+}
+
+func TestVerifyExpectHead(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	last := f.rawEvents[5]
+	head := strconv.FormatUint(last.Integrity.Seq, 10) + ":" + last.Integrity.Hash
+	code, out, errs := run(t, f.args("--expect-head", head)...)
+	if code != ExitOK || !strings.Contains(out, "trusted head:") || strings.Contains(out, "no --expect-head") {
+		t.Fatalf("matching head: exit %d\n%s%s", code, out, errs)
+	}
+	// Truncation back to an earlier checkpoint verifies on its own but not against the head.
+	writeJSONL(t, f.cps, f.rawCPs[:1])
+	writeJSONL(t, f.events, f.rawEvents[:3])
+	if code, _, _ = run(t, f.args()...); code != ExitOK {
+		t.Fatalf("truncation to a checkpoint is invisible without an anchor, exit %d", code)
+	}
+	code, out, _ = run(t, f.args("--expect-head", head)...)
+	if code != ExitVerifyFailed || !strings.Contains(out, "trusted_head_missing") {
+		t.Fatalf("truncated ledger against the head: exit %d\n%s", code, out)
+	}
+	if code, out, _ = run(t, f.args("--min-checkpoint-seq", "6")...); code != ExitVerifyFailed || !strings.Contains(out, "checkpoint_too_old") {
+		t.Fatalf("min checkpoint: exit %d\n%s", code, out)
+	}
+	if code, _, _ = run(t, f.args("--min-checkpoint-seq", "3")...); code != ExitOK {
+		t.Fatalf("min checkpoint satisfied: exit %d", code)
+	}
+	// A different hash at the same sequence number is a rewrite.
+	f2 := newFixture(t)
+	bad := "6:" + strings.Repeat("a", 64)
+	if code, out, _ = run(t, f2.args("--expect-head", bad)...); code != ExitVerifyFailed || !strings.Contains(out, "trusted_head_mismatch") {
+		t.Fatalf("wrong head hash: exit %d\n%s", code, out)
+	}
+	for _, malformed := range []string{"6", "x:" + strings.Repeat("a", 64), "0:" + strings.Repeat("a", 64), "6:abc", "6:" + strings.Repeat("A", 64)} {
+		if code, _, errs = run(t, f2.args("--expect-head", malformed)...); code != ExitInput || !strings.Contains(errs, "--expect-head") {
+			t.Errorf("malformed head %q: exit %d %s", malformed, code, errs)
+		}
 	}
 }
 

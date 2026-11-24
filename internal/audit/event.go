@@ -424,7 +424,9 @@ func (e Event) MarshalJSON() ([]byte, error) {
 	if p.Privacy.DataSubjects == nil {
 		p.Privacy.DataSubjects = []string{}
 	}
-	return json.Marshal(p)
+	// Not json.Marshal: it would HTML-escape "<" to six bytes inside the text
+	// that marshalRecord means to write unescaped.
+	return marshalRecord(p)
 }
 
 // decodeStrict parses one JSON value into v, rejecting unknown fields,

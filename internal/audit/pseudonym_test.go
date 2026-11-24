@@ -126,8 +126,11 @@ func TestPseudonymizeReplacesPersonalData(t *testing.T) {
 		t.Errorf("fields not tokenized: %q %q %q", ps.Actor.Name, ps.Message, ps.SrcEndpoint.IP)
 	}
 	// Non-personal fields survive untouched.
-	if ps.Action != e.Action || ps.EventID != e.EventID || ps.Actor.UID != e.Actor.UID || ps.Targets[0].UID != e.Targets[0].UID {
-		t.Error("identifying non-personal fields changed")
+	if ps.Action != e.Action || ps.EventID != e.EventID || ps.Actor.Type != e.Actor.Type || ps.Targets[0].Type != e.Targets[0].Type {
+		t.Error("non-personal fields changed")
+	}
+	if !IsPseudonymToken(ps.Actor.UID) {
+		t.Error("the actor uid is personal data and must be tokenized")
 	}
 	if !reflect.DeepEqual(ps.Privacy.PersonalData, e.Privacy.PersonalData) {
 		t.Error("personal_data list must be preserved")
@@ -274,7 +277,7 @@ func TestPseudonymizedCopyVerifies(t *testing.T) {
 		}
 	}
 	// The whole pseudonymized chain verifies with public keys only.
-	noKey := VerifyOptions{PublicKeys: verifyOpts(t).PublicKeys}
+	noKey := VerifyOptions{PublicKeys: verifyOpts(t).PublicKeys, AllowUnanchored: 1 << 20}
 	res, err := Verify(t.Context(), copies, cps, noKey)
 	if err != nil || !res.OK {
 		t.Fatalf("pseudonymized chain: %v %+v", err, res.Failure)
@@ -333,4 +336,41 @@ func TestHashDetectsPersonalDataTampering(t *testing.T) {
 	if _, err := ComputeHash(e7, p); err == nil {
 		t.Error("illegal path hashed")
 	}
+}
+
+// FuzzValidatePersonalPaths checks the sorted overlap scan against a plain
+// pairwise comparison, and that arbitrary input stays bounded and panic free.
+func FuzzValidatePersonalPaths(f *testing.F) {
+	f.Add("actor.name\nactor.upn")
+	f.Add("targets.*.name\ntargets.1.name")
+	f.Add("changes.0.after\nchanges.0.after.x\nmessage")
+	f.Add("")
+	f.Fuzz(func(t *testing.T, in string) {
+		paths := strings.Split(in, "\n")
+		err := ValidatePersonalPaths(paths)
+		if len(paths) > maxPersonalPaths || err == nil && len(paths) == 0 {
+			return
+		}
+		valid := true
+		split := make([][]string, len(paths))
+		for i, p := range paths {
+			split[i] = strings.Split(p, ".")
+			valid = valid && personalPathProblem(split[i]) == ""
+		}
+		if !valid {
+			if err == nil {
+				t.Fatalf("invalid paths accepted: %q", paths)
+			}
+			return
+		}
+		brute := false
+		for i := range split {
+			for j := i + 1; j < len(split); j++ {
+				brute = brute || pathsOverlap(split[i], split[j])
+			}
+		}
+		if brute != (err != nil) {
+			t.Fatalf("pairwise says overlap=%v, scan error=%v for %q", brute, err, paths)
+		}
+	})
 }

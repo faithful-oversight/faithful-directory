@@ -36,6 +36,11 @@ const (
 	FailCheckpointBeyondEnd    FailureKind = "checkpoint_beyond_end"
 	FailCheckpointHash         FailureKind = "checkpoint_hash_mismatch"
 	FailCheckpointUnknownEvent FailureKind = "checkpoint_unknown_event"
+	FailUnknownEventKey        FailureKind = "event_unknown_key"
+	FailUnanchored             FailureKind = "unanchored_tail"
+	FailCheckpointTooOld       FailureKind = "checkpoint_too_old"
+	FailHeadMissing            FailureKind = "trusted_head_missing"
+	FailHeadMismatch           FailureKind = "trusted_head_mismatch"
 )
 
 // VerifyFailure pinpoints the first problem found.
@@ -86,10 +91,39 @@ type Anchor struct {
 	Hash string
 }
 
+// TrustedHead names an event the verifier must find: the ledger tip as an outside
+// party (a SIEM copy of an audit.checkpoint event, a printed record, another
+// host) last saw it.
+type TrustedHead struct {
+	Seq  uint64
+	Hash string
+}
+
 // VerifyOptions configures verification.
+//
+// By default verification is strict about the tail: a chain with events that
+// no signed checkpoint covers (including a chain with no checkpoints at all)
+// FAILS, because without a signature or an outside anchor nobody can tell an
+// intact tail from a rewritten or truncated one. Operators relax this
+// explicitly with AllowUnanchored.
 type VerifyOptions struct {
-	// PublicKeys maps checkpoint key IDs to Ed25519 verification keys.
+	// PublicKeys maps key IDs to Ed25519 verification keys. Checkpoints and
+	// events must name a key listed here (or covered by SingleKey).
 	PublicKeys map[string]ed25519.PublicKey
+	// SingleKey, when set, is trusted for every key ID not in PublicKeys. Use
+	// it when an operator supplies one bare key without naming its ID.
+	SingleKey ed25519.PublicKey
+	// AllowUnanchored is the number of newest events that may lie beyond the
+	// last checkpoint (or the anchor). The zero value allows none.
+	AllowUnanchored uint64
+	// MinCheckpointSeq fails verification unless a checkpoint covers at least
+	// this sequence number. It defeats truncation back to an older checkpoint
+	// when the operator knows how far the ledger had got.
+	MinCheckpointSeq uint64
+	// ExpectHead fails verification unless the ledger holds an event with
+	// exactly this sequence number and hash. It is the check against a copy
+	// held off the ledger host.
+	ExpectHead *TrustedHead
 	// Pseudonymizer is needed only to verify full-form events that declare
 	// personal data. Pseudonymized copies verify without it.
 	Pseudonymizer *Pseudonymizer
@@ -156,6 +190,9 @@ func NewVerifier(opts VerifyOptions, checkpoints []Checkpoint) *Verifier {
 	for _, c := range checkpoints {
 		v.needSeq[c.Seq] = struct{}{}
 	}
+	if opts.ExpectHead != nil {
+		v.needSeq[opts.ExpectHead.Seq] = struct{}{}
+	}
 	return v
 }
 
@@ -199,7 +236,7 @@ func (v *Verifier) checkOneCheckpoint(c Checkpoint, duplicate bool, fail failFun
 	case c.Time.IsZero() || !isUTC(c.Time):
 		return fail(FailCheckpointStructure, "time", "required, UTC")
 	}
-	pub, ok := v.opts.PublicKeys[c.KeyID]
+	pub, ok := v.key(c.KeyID)
 	if !ok {
 		return fail(FailCheckpointUnknownKey, "key_id", "no public key supplied for this key id")
 	}
@@ -207,6 +244,17 @@ func (v *Verifier) checkOneCheckpoint(c Checkpoint, duplicate bool, fail failFun
 		return fail(FailCheckpointSignature, "signature", err.Error())
 	}
 	return nil
+}
+
+// key returns the trusted public key for a key ID.
+func (v *Verifier) key(id string) (ed25519.PublicKey, bool) {
+	if k, ok := v.opts.PublicKeys[id]; ok {
+		return k, true
+	}
+	if v.opts.SingleKey != nil {
+		return v.opts.SingleKey, true
+	}
+	return nil, false
 }
 
 // checkCheckpointLink checks that c follows prev: higher seq, no earlier
@@ -242,6 +290,9 @@ func (v *Verifier) Event(e Event) *VerifyFailure {
 	}
 	if f := v.checkLink(in, fail); f != nil {
 		return f
+	}
+	if _, ok := v.key(in.KeyID); !ok {
+		return fail(FailUnknownEventKey, "integrity.key_id", "names a key that is not among the trusted keys")
 	}
 	info, f := v.checkContent(e, fail)
 	if f != nil {
@@ -375,8 +426,39 @@ func (v *Verifier) Finish() VerifyResult {
 	if v.last > base {
 		res.UnanchoredEvents = v.last - base
 	}
+	if f := v.checkPolicy(res); f != nil {
+		res.Failure = f
+		return res
+	}
 	res.OK = true
 	return res
+}
+
+// checkPolicy applies the operator's anchoring requirements to a chain whose
+// cryptographic checks have all passed.
+func (v *Verifier) checkPolicy(res VerifyResult) *VerifyFailure {
+	fail := func(kind FailureKind, seq uint64, field, detail string) *VerifyFailure {
+		return &VerifyFailure{Kind: kind, EventIndex: -1, CheckpointIndex: -1, Seq: seq, Field: field, Detail: detail}
+	}
+	if h := v.opts.ExpectHead; h != nil {
+		got, ok := v.hashAt[h.Seq]
+		switch {
+		case !ok:
+			return fail(FailHeadMissing, h.Seq, "head", "the trusted head is not in the ledger (events removed from the end, or the head is outside the verified range)")
+		case got != h.Hash:
+			return fail(FailHeadMismatch, h.Seq, "head", "the ledger holds a different event at the trusted head's sequence number (the ledger was rewritten)")
+		}
+	}
+	if need := v.opts.MinCheckpointSeq; res.LastCheckpointSeq < need {
+		return fail(FailCheckpointTooOld, res.LastCheckpointSeq, "checkpoint",
+			fmt.Sprintf("the newest checkpoint covers seq %d but at least seq %d is required (the ledger may have been truncated)", res.LastCheckpointSeq, need))
+	}
+	if res.UnanchoredEvents > v.opts.AllowUnanchored {
+		return fail(FailUnanchored, res.LastSeq, "checkpoint",
+			fmt.Sprintf("%d events lie beyond the newest signed checkpoint (seq %d) and only %d are allowed: without a signature or an outside anchor a rewritten or truncated tail cannot be detected; provide the checkpoints, an expected head, or allow the tail explicitly",
+				res.UnanchoredEvents, res.LastCheckpointSeq, v.opts.AllowUnanchored))
+	}
+	return nil
 }
 
 func firstLine(err error) string {

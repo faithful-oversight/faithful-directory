@@ -265,7 +265,7 @@ func mutations() []mutation {
 		{"purpose", always, func(e *Event, _ ActionSpec) { e.Privacy.Purpose = "marketing" }, "privacy.purpose"},
 		{"retention", always, func(e *Event, _ ActionSpec) { e.Privacy.RetentionClass = "Forever!" }, "privacy.retention_class"},
 		{"personal data path root", always, func(e *Event, _ ActionSpec) { e.Privacy.PersonalData = []string{"integrity.seq"} }, "privacy.personal_data[0]"},
-		{"personal data overlap", always, func(e *Event, _ ActionSpec) { e.Privacy.PersonalData = []string{"actor", "actor.name"} }, "privacy.personal_data[1]"},
+		{"personal data overlap", always, func(e *Event, _ ActionSpec) { e.Privacy.PersonalData = []string{"actor.name", "actor.name"} }, "privacy.personal_data[1]"},
 		{"personal data empty segment", always, func(e *Event, _ ActionSpec) { e.Privacy.PersonalData = []string{"actor..name"} }, "privacy.personal_data[0]"},
 		{"data subject empty", always, func(e *Event, _ ActionSpec) { e.Privacy.DataSubjects = []string{""} }, "privacy.data_subjects[0]"},
 		{"data subjects required", func(s ActionSpec, _ Event) bool { return s.Rules.DataSubjectsRequired }, func(e *Event, _ ActionSpec) { e.Privacy.DataSubjects = nil }, "privacy.data_subjects"},

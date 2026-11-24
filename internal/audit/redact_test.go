@@ -119,8 +119,13 @@ func TestRedactorOptions(t *testing.T) {
 		t.Error("bad key id accepted")
 	}
 	r := mustRedactor(t, RedactorOptions{SecretAttributes: []string{"Custom"}, ReplaceDefaults: true})
-	if r.IsSecretAttribute("unicodePwd") || !r.IsSecretAttribute("custom") {
+	// The explicit defaults are gone; the credential-name heuristic is a
+	// separate safety net that ReplaceDefaults does not remove.
+	if _, kept := r.secret["unicodepwd"]; kept || !r.IsSecretAttribute("custom") {
 		t.Error("ReplaceDefaults ignored")
+	}
+	if !r.IsSecretAttribute("unicodePwd") {
+		t.Error("the credential-name safety net must survive ReplaceDefaults")
 	}
 	r = mustRedactor(t, RedactorOptions{SecretAttributes: []string{"Custom"}})
 	if !r.IsSecretAttribute("unicodePwd") || !r.IsSecretAttribute("CUSTOM") {

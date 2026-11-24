@@ -188,7 +188,7 @@ func DefaultCatalog() *Catalog {
 func NewCatalog(specs []ActionSpec, secretAttrs []string) (*Catalog, error) {
 	c := &Catalog{specs: make(map[Action]ActionSpec, len(specs)), secretAttrs: map[string]struct{}{}}
 	for _, a := range secretAttrs {
-		c.secretAttrs[strings.ToLower(a)] = struct{}{}
+		c.secretAttrs[NormalizeAttribute(a)] = struct{}{}
 	}
 	for _, s := range specs {
 		if err := c.Set(s); err != nil {
@@ -238,14 +238,14 @@ func (c *Catalog) AddCompliance(a Action, ids ...string) error {
 // AddSecretAttributes extends the attribute names Validate requires to be redacted.
 func (c *Catalog) AddSecretAttributes(names ...string) {
 	for _, n := range names {
-		c.secretAttrs[strings.ToLower(n)] = struct{}{}
+		c.secretAttrs[NormalizeAttribute(n)] = struct{}{}
 	}
 }
 
 // IsSecretAttribute reports whether name (case-insensitive) is in the secret set.
 func (c *Catalog) IsSecretAttribute(name string) bool {
-	_, ok := c.secretAttrs[strings.ToLower(name)]
-	return ok
+	_, ok := c.secretAttrs[NormalizeAttribute(name)]
+	return ok || CredentialLikeAttribute(name)
 }
 
 // Clone returns an independent copy.

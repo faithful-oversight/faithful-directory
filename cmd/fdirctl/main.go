@@ -31,8 +31,11 @@ import (
 	"github.com/faithful-oversight/faithful-directory/internal/version"
 )
 
+// exit is os.Exit, replaceable so a test can run main.
+var exit = os.Exit
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 // run is the testable body of main. It never calls os.Exit.

@@ -6,6 +6,7 @@ package audit
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,20 @@ import (
 // maxRecordBytes bounds one JSON Lines record so a corrupt or hostile file
 // cannot exhaust memory.
 const maxRecordBytes = 4 << 20
+
+// marshalRecord is the one way this package serializes a record: compact JSON
+// without HTML escaping (so "<" costs one byte, not six) and without a
+// trailing newline. The ledger hashes what it parses back from this text, and
+// FileStore writes exactly this text.
+func marshalRecord(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
 
 // scanJSONL calls fn for every complete line. A final line without a newline
 // is ErrTruncated: every record this package writes ends with one, so a

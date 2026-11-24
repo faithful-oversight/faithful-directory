@@ -5,13 +5,15 @@ package audit
 
 import (
 	"crypto/rand"
-	"encoding/hex"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"sort"
-	"strings"
+	"strconv"
 	"time"
+
+	"github.com/faithful-oversight/faithful-directory/internal/correlation"
 )
 
 // Defaults carries the per-process values every event shares, so call sites
@@ -223,6 +225,9 @@ func (b *Builder) Build(clock Clock) (Event, error) {
 		return Event{}, err
 	}
 	corr := b.corr
+	if tp, ok := correlation.Canonical(corr.Traceparent); ok {
+		corr.Traceparent = tp // only the 55-character prefix is kept
+	}
 	if corr.CorrelationUID == "" {
 		if corr.CorrelationUID, err = b.newCorrelationUID(); err != nil {
 			return Event{}, err
@@ -256,7 +261,23 @@ func (b *Builder) Build(clock Clock) (Event, error) {
 	if err := cat.Validate(e); err != nil {
 		return Event{}, err
 	}
-	return e, nil
+	return normalizeEvent(e)
+}
+
+// normalizeEvent returns an independent copy of e that went through its own
+// serialization and the strict reader. The copy shares no slices, maps or
+// pointers with the caller's values (so later mutation of those cannot change
+// the event), and typed nils and empty values take the form a stored event has.
+func normalizeEvent(e Event) (Event, error) {
+	raw, err := marshalRecord(e)
+	if err != nil {
+		return Event{}, fmt.Errorf("%w: %w", ErrInvalidEvent, err)
+	}
+	n, err := ParseEvent(raw)
+	if err != nil {
+		return Event{}, fmt.Errorf("%w: the event does not survive a write and read: %w", ErrInvalidEvent, err)
+	}
+	return n, nil
 }
 
 // severityFor starts from the catalog default, raises it for failures and
@@ -286,9 +307,12 @@ func (b *Builder) privacyFor(spec ActionSpec, targets []Target) Privacy {
 	subjects := append([]string{}, b.subjects...)
 	pd := append([]string{}, b.extraPD...)
 	if !b.noAutoPD {
-		auto, autoSubjects := derivePersonalData(b.actor, b.src, targets, b.message)
+		auto, autoSubjects := derivePersonalData(b, targets)
 		pd = append(pd, auto...)
 		subjects = append(subjects, autoSubjects...)
+		if len(subjects) > 0 {
+			pd = append(pd, "privacy.data_subjects.*")
+		}
 	}
 	return Privacy{
 		PersonalData: dedupSorted(pd), DataSubjects: dedupSorted(subjects),
@@ -308,11 +332,12 @@ func (b *Builder) newCorrelationUID() (string, error) {
 	if r == nil {
 		r = rand.Reader
 	}
-	var raw [10]byte
+	var raw [8]byte
 	if _, err := io.ReadFull(r, raw[:]); err != nil {
 		return "", fmt.Errorf("audit: reading entropy: %w", err)
 	}
-	return "FD-" + strings.ToUpper(hex.EncodeToString(raw[:])), nil
+	// FD- and up to 12 digits: the shape internal/correlation accepts.
+	return correlation.Prefix + strconv.FormatUint(binary.BigEndian.Uint64(raw[:])%1_000_000_000_000, 10), nil
 }
 
 func (b *Builder) redactChanges(red *Redactor, spec ActionSpec) ([]Change, error) {
@@ -335,35 +360,62 @@ func (b *Builder) redactChanges(red *Redactor, spec ActionSpec) ([]Change, error
 	return out, nil
 }
 
-// derivePersonalData lists the paths that hold personal data by default:
-// the actor's and user targets' names, the source IP, and the message (which
-// names people). It also returns the UIDs of person targets as data subjects.
-func derivePersonalData(a Actor, src *Endpoint, targets []Target, message string) (paths, subjects []string) {
-	if a.Name != "" {
-		paths = append(paths, "actor.name")
+// derivePersonalData lists the paths that hold personal data by default: the
+// identifiers and names of people (the actor, the people the actor acts for,
+// approvers, user targets, data subjects), the source address, host name,
+// user agent and device, and the free-text fields (message, status detail,
+// justification), which name people often enough that whole fields are
+// pseudonymized. It also returns the UIDs of person targets as data subjects.
+func derivePersonalData(b *Builder, targets []Target) (paths, subjects []string) {
+	add := func(ok bool, path string) {
+		if ok {
+			paths = append(paths, path)
+		}
 	}
-	if a.UPN != "" {
-		paths = append(paths, "actor.upn")
+	a := b.actor
+	person := a.Type == ActorUser && a.UID != AnonymousActorUID
+	add(person && a.UID != "", "actor.uid")
+	add(person && a.SID != "", "actor.sid")
+	add(a.Name != "", "actor.name")
+	add(a.UPN != "", "actor.upn")
+	add(person && a.Domain != "", "actor.domain")
+	for _, pr := range []struct {
+		name string
+		p    *Principal
+	}{{"on_behalf_of", a.OnBehalfOf}, {"delegated_by", a.DelegatedBy}} {
+		if pr.p != nil {
+			base := "actor." + pr.name + "."
+			add(pr.p.UID != "", base+"uid")
+			add(pr.p.Name != "", base+"name")
+			add(pr.p.UPN != "", base+"upn")
+		}
 	}
-	if src != nil && src.IP != "" {
-		paths = append(paths, "src_endpoint.ip")
+	if s := b.src; s != nil {
+		add(s.IP != "", "src_endpoint.ip")
+		add(s.Hostname != "", "src_endpoint.hostname")
+		add(s.UserAgent != "", "src_endpoint.user_agent")
+		add(s.DeviceID != "", "src_endpoint.device_id")
 	}
-	if message != "" {
-		paths = append(paths, "message")
+	add(b.message != "", "message")
+	add(b.detail != "", "status_detail")
+	add(b.authz.Justification != "", "authorization.justification")
+	for i, ap := range b.authz.Approvals {
+		add(ap.ActorUID != "", "authorization.approvals."+itoa(i)+".actor_uid")
+		add(ap.Name != "", "authorization.approvals."+itoa(i)+".name")
 	}
 	for i, t := range targets {
 		if t.Type != TargetUser && !t.HasClassification(ClassPersonalData) {
 			continue
 		}
 		base := "targets." + itoa(i) + "."
-		if t.Name != "" {
-			paths = append(paths, base+"name")
-		}
-		if t.DN != "" {
-			paths = append(paths, base+"dn")
-		}
-		if t.Type == TargetUser && t.UID != "" {
-			subjects = append(subjects, t.UID)
+		add(t.Name != "", base+"name")
+		add(t.DN != "", base+"dn")
+		if t.Type == TargetUser {
+			add(t.UID != "", base+"uid")
+			add(t.SID != "", base+"sid")
+			if t.UID != "" {
+				subjects = append(subjects, t.UID)
+			}
 		}
 	}
 	return paths, subjects
