@@ -143,6 +143,7 @@ func serve(h http.Handler, method, target string, hdr map[string]string, body io
 	}
 	r := httptest.NewRequestWithContext(context.Background(), method, target, body)
 	r.RemoteAddr = "192.0.2.10:4321"
+	r.Host = "localhost" // an allowed dev-mode host
 	for k, v := range hdr {
 		r.Header.Set(k, v)
 	}

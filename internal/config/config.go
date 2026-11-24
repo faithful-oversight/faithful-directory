@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 	"time"
 )
 
@@ -97,6 +99,13 @@ type ServerConfig struct {
 	// ShutdownTimeout is the graceful shutdown deadline.
 	ShutdownTimeout Duration `json:"shutdown_timeout"`
 
+	// AllowedHosts lists the Host header values (names or IP literals, no
+	// port) the server answers; anything else gets 421. This blocks DNS
+	// rebinding. When empty it defaults to the host part of Listen, plus
+	// localhost, 127.0.0.1 and ::1 in dev mode. Probes on /healthz and /readyz
+	// are exempt so orchestrators that probe by pod IP keep working.
+	AllowedHosts []string `json:"allowed_hosts"`
+
 	MaxHeaderBytes int   `json:"max_header_bytes"`
 	MaxBodyBytes   int64 `json:"max_body_bytes"`
 }
@@ -185,4 +194,33 @@ func (c *Config) Redacted() Config {
 	out.Secrets.DatabasePasswordFile = mask(c.Secrets.DatabasePasswordFile)
 	out.Meta.Warnings = append([]string(nil), c.Meta.Warnings...)
 	return out
+}
+
+// EffectiveAllowedHosts returns the lower-cased Host values the server
+// accepts: AllowedHosts when set, otherwise the listen host (unless it is a
+// wildcard) and, in dev mode, the loopback names.
+func (c *Config) EffectiveAllowedHosts() []string {
+	var out []string
+	if len(c.Server.AllowedHosts) > 0 {
+		for _, h := range c.Server.AllowedHosts {
+			out = append(out, strings.ToLower(strings.Trim(strings.TrimSuffix(h, "."), "[]")))
+		}
+		return out
+	}
+	if host, _, err := net.SplitHostPort(c.Server.Listen); err == nil && !isWildcardHost(host) {
+		out = append(out, strings.ToLower(host))
+	}
+	if c.Server.DevMode {
+		out = append(out, "localhost", "127.0.0.1", "::1")
+	}
+	return out
+}
+
+// isWildcardHost reports whether host listens on every interface.
+func isWildcardHost(host string) bool {
+	if host == "" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
 }

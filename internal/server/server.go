@@ -150,6 +150,7 @@ func (s *Server) buildHandler(ids *idSource) http.Handler {
 		accessLog(s.log, s.clock),
 		recoverer(s.log, s.rej),
 		securityHeaders(),
+		hostAllowList(s.cfg.EffectiveAllowedHosts(), s.rej),
 		bodyLimit(cfg.MaxBodyBytes, s.rej),
 	)
 }
@@ -158,10 +159,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// handleVersion tells unauthenticated callers only the product version.
+// Commit, build date and Go version help an attacker pick exploits, so they
+// are shown only in dev mode; authenticated operators will get them from the
+// API later.
 func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{
-		"version": version.Version, "commit": version.Commit, "date": version.Date, "go": runtime.Version(),
-	})
+	body := map[string]string{"version": version.Version}
+	if s.cfg.Server.DevMode {
+		body["commit"], body["date"], body["go"] = version.Commit, version.Date, runtime.Version()
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // handleAPIPlaceholder answers 401 until authentication exists, and records

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -227,7 +228,7 @@ func TestRedactsAnyValues(t *testing.T) {
 	if strings.Contains(out, "planted-") {
 		t.Fatalf("leak: %s", out)
 	}
-	for _, want := range []string{"bob", "fine", "[13 bytes]"} {
+	for _, want := range []string{"unlogged logging.creds", "fine", "[13 bytes]"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lost non-secret %q: %s", want, out)
 		}
@@ -317,5 +318,184 @@ func TestEnabledDelegates(t *testing.T) {
 	l, _ := newTest(t, Options{Level: slog.LevelError})
 	if l.Enabled(t.Context(), slog.LevelWarn) {
 		t.Error("warn should be disabled at error level")
+	}
+}
+
+// safeCreds opts in to logging by saying exactly what is safe.
+type safeCreds struct{ User, Pass string }
+
+func (c safeCreds) LogValue() slog.Value { return slog.GroupValue(slog.String("user", c.User)) }
+
+func TestLogValuerStructsAreLogged(t *testing.T) {
+	t.Parallel()
+	l, buf := newTest(t, Options{})
+	l.Info("m", slog.Any("who", safeCreds{User: "bob", Pass: "planted-lv"}),
+		slog.Any("nested", map[string]any{"c": safeCreds{User: "amy", Pass: "planted-lv2"}}))
+	out := buf.String()
+	if strings.Contains(out, "planted-lv") || !strings.Contains(out, "bob") || !strings.Contains(out, "amy") {
+		t.Errorf("LogValuer handling: %s", out)
+	}
+}
+
+// TestReviewRedactionBypasses holds every bypass found by the independent
+// review (finding 9): each secret must be absent from the output.
+func TestReviewRedactionBypasses(t *testing.T) {
+	t.Parallel()
+	const secret = "Hunter2zz"
+	type tagged struct {
+		User string
+		Data []byte
+		Pass string `json:"p"`
+	}
+	type embedded struct{ Inner tagged }
+	cases := map[string]func(l *slog.Logger){
+		"json-in-string": func(l *slog.Logger) {
+			l.Info("upstream", slog.String("error", `upstream said: {"password":"`+secret+`"}`))
+		},
+		"json-document": func(l *slog.Logger) {
+			l.Info("x", slog.String("body2", `{"user":"a","nested":{"password":{"a":"`+secret+`"}}}`))
+		},
+		"json-array":            func(l *slog.Logger) { l.Info("x", slog.String("v", `[{"token":"`+secret+`"}]`)) },
+		"basic-auth":            func(l *slog.Logger) { l.Info("req", slog.String("hdr", "Basic dXNlcjpIdW50ZXIyenoh"+secret)) },
+		"dbpassword=":           func(l *slog.Logger) { l.Info("dsn", slog.String("dsn", "host=db dbpassword="+secret)) },
+		"PGPASSWORD=":           func(l *slog.Logger) { l.Info("env", slog.String("e", "PGPASSWORD="+secret)) },
+		"DB_PASSWORD=":          func(l *slog.Logger) { l.Info("env", slog.String("e", "DB_PASSWORD='"+secret+"'")) },
+		"pass=":                 func(l *slog.Logger) { l.Info("x", slog.String("q", "user=a pass="+secret)) },
+		"otp=":                  func(l *slog.Logger) { l.Info("x", slog.String("q", "user=a otp="+secret)) },
+		"recovery_key attr":     func(l *slog.Logger) { l.Info("x", slog.String("recovery_key", secret)) },
+		"signing_key attr":      func(l *slog.Logger) { l.Info("x", slog.String("signing_key", secret)) },
+		"x-api-key attr":        func(l *slog.Logger) { l.Info("x", slog.String("x-api-key", secret)) },
+		"tap attr":              func(l *slog.Logger) { l.Info("x", slog.String("tap", secret)) },
+		"otp attr":              func(l *slog.Logger) { l.Info("x", slog.String("otp", secret)) },
+		"session_id attr":       func(l *slog.Logger) { l.Info("x", slog.String("session_id", secret)) },
+		"sessionid attr":        func(l *slog.Logger) { l.Info("x", slog.String("sessionid", secret)) },
+		"set-cookie attr":       func(l *slog.Logger) { l.Info("x", slog.String("set-cookie", secret)) },
+		"refresh_token attr":    func(l *slog.Logger) { l.Info("x", slog.String("refresh_token", secret)) },
+		"id_token attr":         func(l *slog.Logger) { l.Info("x", slog.String("id_token", secret)) },
+		"client_secret attr":    func(l *slog.Logger) { l.Info("x", slog.String("client_secret", secret)) },
+		"pass attr":             func(l *slog.Logger) { l.Info("x", slog.String("pass", secret)) },
+		"struct json-tag":       func(l *slog.Logger) { l.Info("x", slog.Any("c", tagged{User: "u", Pass: secret})) },
+		"struct bytes":          func(l *slog.Logger) { l.Info("x", slog.Any("c", tagged{User: "u", Data: []byte(secret)})) },
+		"struct pointer":        func(l *slog.Logger) { l.Info("x", slog.Any("c", &tagged{Pass: secret})) },
+		"struct in map":         func(l *slog.Logger) { l.Info("x", slog.Any("m", map[string]any{"c": tagged{Pass: secret}})) },
+		"struct in slice":       func(l *slog.Logger) { l.Info("x", slog.Any("m", []any{embedded{Inner: tagged{Pass: secret}}})) },
+		"typed slice of struct": func(l *slog.Logger) { l.Info("x", slog.Any("m", []tagged{{Pass: secret}})) },
+		"bytes direct":          func(l *slog.Logger) { l.Info("x", slog.Any("b", []byte(secret))) },
+		"bytes in map":          func(l *slog.Logger) { l.Info("x", slog.Any("m", map[string][]byte{"b": []byte(secret)})) },
+		"error wrap": func(l *slog.Logger) {
+			l.Error("x", slog.Any("err", errors.New(`ldap bind "CN=svc" with "`+secret+`" failed`)))
+		},
+		"wrapped error": func(l *slog.Logger) {
+			l.Error("x", slog.Any("err", fmt.Errorf("outer: %w", errors.New("password="+secret))))
+		},
+		"message text":      func(l *slog.Logger) { l.Info("set password to " + secret) },
+		"key=value in msg":  func(l *slog.Logger) { l.Info("password: " + secret) },
+		"slog.Group nested": func(l *slog.Logger) { l.Info("x", slog.Group("db", slog.String("pass", secret))) },
+		"deep group":        func(l *slog.Logger) { l.Info("x", slog.Group("a", slog.Group("b", slog.String("Pass", secret)))) },
+		"nested map": func(l *slog.Logger) {
+			l.Info("x", slog.Any("m", map[string]any{"cfg": map[string]string{"Pass": secret}}))
+		},
+		"With attr":          func(l *slog.Logger) { l.With(slog.String("pass", secret)).Info("x") },
+		"WithGroup":          func(l *slog.Logger) { l.WithGroup("secrets").Info("x", slog.String("a", secret)) },
+		"map non-string key": func(l *slog.Logger) { l.Info("x", slog.Any("m", map[int]string{1: "token=" + secret})) },
+	}
+	for name, fn := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l, buf := newTest(t, Options{})
+			fn(l)
+			if strings.Contains(buf.String(), secret) || strings.Contains(buf.String(), "aHVudGVy") {
+				t.Errorf("leaked: %s", buf)
+			}
+		})
+	}
+}
+
+func TestBasicAuthProseNotRedacted(t *testing.T) {
+	t.Parallel()
+	if got := RedactString("basic configuration is fine"); got != "basic configuration is fine" {
+		t.Errorf("prose changed: %q", got)
+	}
+}
+
+func TestRedactStringIsIdempotent(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		"access_token=[REDACTED]&code=[REDACTED]", "password=hunter2", `{"password":"x"}`, "Bearer abc",
+		"Basic dXNlcjpIdW50ZXIy", "set password to hunter2", "host=db dbpassword=x otp=123456",
+	} {
+		once := RedactString(in)
+		if twice := RedactString(once); twice != once {
+			t.Errorf("not idempotent: %q -> %q -> %q", in, once, twice)
+		}
+	}
+}
+
+type (
+	namedInt    int32
+	namedUint   uint16
+	namedFloat  float32
+	namedBool   bool
+	namedString string
+)
+
+func TestRedactValueKinds(t *testing.T) {
+	t.Parallel()
+	var nilPtr *int
+	num := 7
+	big := make([]int, maxItems+50)
+	bigMap := map[int]int{}
+	for i := range maxItems + 50 {
+		bigMap[i] = i
+	}
+	l, buf := newTest(t, Options{})
+	l.Info("m",
+		slog.Any("int", namedInt(-3)), slog.Any("uint", namedUint(9)), slog.Any("float", namedFloat(1.5)),
+		slog.Any("bool", namedBool(true)), slog.Any("str", namedString("password=planted-kind")),
+		slog.Any("nilptr", nilPtr), slog.Any("ptr", &num), slog.Any("array", [2]string{"a", "token=planted-arr"}),
+		slog.Any("ints", []int{1, 2}), slog.Any("bytearray", [3]byte{1, 2, 3}),
+		slog.Any("chan", make(chan int)), slog.Any("times", []any{1500 * time.Millisecond, time.Unix(0, 0)}), slog.Any("sv", slog.StringValue("x")),
+		slog.Any("big", big), slog.Any("bigmap", bigMap),
+		slog.Any("val", slog.GroupValue(slog.String("pass", "planted-val"), slog.Int("n", 1))),
+		slog.Any("lv", valuer{}),
+		slog.Bool("password", true), // sensitive key with a non-string kind
+	)
+	out := buf.String()
+	if strings.Contains(out, "planted-") {
+		t.Fatal("leak in output")
+	}
+	for _, want := range []string{"[unlogged chan int]", "1.5s", "1970-01-01T00:00:00Z", "[3 bytes]"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	m := decodeLine(t, buf)
+	if arr, ok := m["big"].([]any); !ok || len(arr) != maxItems {
+		t.Errorf("large slice not bounded: %d", len(arr))
+	}
+	if mp, ok := m["bigmap"].(map[string]any); !ok || len(mp) != maxItems {
+		t.Errorf("large map not bounded: %d", len(mp))
+	}
+}
+
+func TestHandlerWithEmptyGroupAndOmittedKeys(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	h := NewHandler(Options{Writer: &buf})
+	if h.WithGroup("") != h {
+		t.Error("empty group name must return the same handler")
+	}
+	if got := redactKeyed("Body", "x", 0); got != Omitted {
+		t.Errorf("body not omitted: %v", got)
+	}
+}
+
+func TestRedactQueryBadEscape(t *testing.T) {
+	t.Parallel()
+	if got := RedactQuery("a=%zz%20Bearer%20abc123"); strings.Contains(got, "abc123") {
+		t.Errorf("leak: %q", got)
+	}
+	if got := RedactQuery("x=%zzBearer abc123"); strings.Contains(got, "abc123") {
+		t.Errorf("leak with bad escape: %q", got)
 	}
 }

@@ -85,6 +85,15 @@ func boolVar(name string, p func(*Config) *bool) envVar {
 var envVars = []envVar{
 	strVar("FD_NODE_ID", func(c *Config) *string { return &c.NodeID }),
 	strVar("FD_SERVER_LISTEN", func(c *Config) *string { return &c.Server.Listen }),
+	{"FD_SERVER_ALLOWED_HOSTS", func(c *Config, v string) error {
+		c.Server.AllowedHosts = nil
+		for h := range strings.SplitSeq(v, ",") {
+			if h = strings.TrimSpace(h); h != "" {
+				c.Server.AllowedHosts = append(c.Server.AllowedHosts, h)
+			}
+		}
+		return nil
+	}},
 	boolVar("FD_SERVER_DEV_MODE", func(c *Config) *bool { return &c.Server.DevMode }),
 	durVar("FD_SERVER_READ_HEADER_TIMEOUT", func(c *Config) *Duration { return &c.Server.ReadHeaderTimeout }),
 	durVar("FD_SERVER_READ_TIMEOUT", func(c *Config) *Duration { return &c.Server.ReadTimeout }),

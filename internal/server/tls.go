@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"sync"
@@ -109,9 +110,6 @@ func NewCertReloader(certFile, keyFile string, interval time.Duration, o Reloade
 // load reads and installs the pair. On success it returns the audit event
 // to emit once the lock is released.
 func (r *CertReloader) load() (AuditEvent, error) {
-	if err := config.CheckSecretFilePerms(r.keyFile); err != nil {
-		return AuditEvent{}, fmt.Errorf("tls key file: %w", err)
-	}
 	certInfo, err := os.Stat(r.certFile)
 	if err != nil {
 		return AuditEvent{}, fmt.Errorf("stat certificate: %w", err)
@@ -120,7 +118,18 @@ func (r *CertReloader) load() (AuditEvent, error) {
 	if err != nil {
 		return AuditEvent{}, fmt.Errorf("stat key: %w", err)
 	}
-	pair, err := tls.LoadX509KeyPair(r.certFile, r.keyFile)
+	// The key is read through the checked handle (no symlink, mode and owner
+	// verified on the descriptor that is read), then parsed from memory, so a
+	// file swap cannot slip an unchecked key past the permission check.
+	keyPEM, err := config.ReadSecretFile(r.keyFile)
+	if err != nil {
+		return AuditEvent{}, fmt.Errorf("tls key file: %w", err)
+	}
+	certPEM, err := readCertFile(r.certFile)
+	if err != nil {
+		return AuditEvent{}, fmt.Errorf("read certificate: %w", err)
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return AuditEvent{}, fmt.Errorf("load certificate pair: %w", err)
 	}
@@ -138,6 +147,19 @@ func (r *CertReloader) load() (AuditEvent, error) {
 		}
 	}
 	return AuditEvent{Action: ActionTLSReload, Status: StatusSuccess, Detail: "certificate loaded", Attrs: attrs}, nil
+}
+
+// maxCertBytes bounds the certificate chain file.
+const maxCertBytes = 1 << 20
+
+// readCertFile reads a (public) certificate chain, bounded in size.
+func readCertFile(path string) ([]byte, error) {
+	f, err := os.Open(path) // #nosec G304 -- operator-supplied path; the certificate is public
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, maxCertBytes))
 }
 
 // GetCertificate implements tls.Config.GetCertificate.

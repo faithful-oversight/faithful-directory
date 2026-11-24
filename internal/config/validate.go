@@ -132,6 +132,14 @@ func (c *Config) validateListen(p *problems) {
 	if host != "" && net.ParseIP(host) == nil && !hostnameRe.MatchString(host) {
 		p.addf("server.listen host %q is not an IP address or host name", host)
 	}
+	for _, h := range c.Server.AllowedHosts {
+		if net.ParseIP(strings.Trim(h, "[]")) == nil && !hostnameRe.MatchString(strings.TrimSuffix(h, ".")) {
+			p.addf("server.allowed_hosts entry %q is not a host name or IP address (omit the port)", h)
+		}
+	}
+	if len(c.EffectiveAllowedHosts()) == 0 {
+		p.addf("server.allowed_hosts is required when listening on a wildcard address (it lists the names clients use to reach this server)")
+	}
 	if c.Server.DevMode && !isLoopbackHost(host) {
 		p.addf("server.dev_mode=true is only allowed on a loopback listen address (got %q)", c.Server.Listen)
 	}

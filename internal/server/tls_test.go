@@ -233,3 +233,42 @@ func TestTLSConfigIsModern(t *testing.T) {
 		t.Error("cipher suite list aliased")
 	}
 }
+
+// TestReviewCertReloaderRefusesSymlinkedKey covers review finding 15 for the
+// TLS private key, both at start-up and on reload.
+func TestReviewCertReloaderRefusesSymlinkedKey(t *testing.T) {
+	skipWindows(t)
+	dir := t.TempDir()
+	cert, key, _ := writeCertPair(t, dir, 1, time.Now().Add(time.Hour))
+	realKey := filepath.Join(dir, "real.key")
+	if err := os.Rename(key, realKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realKey, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewCertReloader(cert, key, time.Second, ReloaderOptions{}); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("symlinked key accepted: %v", err)
+	}
+
+	// On reload: a regular key is swapped for a symlink; the old cert stays.
+	dir2 := t.TempDir()
+	writeCertPair(t, dir2, 1, time.Now().Add(90*24*time.Hour))
+	clk := newClock()
+	rl, _ := newReloader(t, dir2, clk, nil)
+	_, key2, _ := writeCertPair(t, t.TempDir(), 2, time.Now().Add(90*24*time.Hour))
+	target := filepath.Join(dir2, "target.key")
+	if err := os.Rename(key2, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir2, "key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir2, "key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Minute)
+	if got := serialOf(t, rl); got != "1" {
+		t.Errorf("symlinked key replaced the certificate: serial %s", got)
+	}
+}

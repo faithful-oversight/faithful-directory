@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -626,6 +627,101 @@ func TestPlainHTTPClientRefusedOnTLSListener(t *testing.T) {
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode == http.StatusOK {
 			t.Error("plain HTTP served on a TLS listener")
+		}
+	}
+}
+
+// TestReviewVersionMinimalOutsideDevMode covers review finding 19 (/version).
+func TestReviewVersionMinimalOutsideDevMode(t *testing.T) {
+	oldV, oldC, oldD := version.Version, version.Commit, version.Date
+	t.Cleanup(func() { version.Version, version.Commit, version.Date = oldV, oldC, oldD })
+	version.Version, version.Commit, version.Date = "v1.0.0", "deadbeefcafe", "2026-01-01T00:00:00Z"
+
+	f := newFixture(t, func(c *config.Config) { c.Server.DevMode = false; c.Server.Listen = "127.0.0.1:8443" })
+	// Outside dev mode the loopback names are not accepted; use the listen host.
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/version", http.NoBody)
+	r.Host = "127.0.0.1:8443"
+	w := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(w, r)
+	m := decodeJSON(t, w)
+	if len(m) != 1 || m["version"] != "v1.0.0" {
+		t.Errorf("production /version = %v, want only the version", m)
+	}
+	for _, leak := range []string{"deadbeef", "2026-01-01", "go1"} {
+		if strings.Contains(w.Body.String(), leak) {
+			t.Errorf("/version leaks %q", leak)
+		}
+	}
+}
+
+// TestReviewHostAllowList covers review finding 19 (DNS rebinding).
+func TestReviewHostAllowList(t *testing.T) {
+	t.Parallel()
+	prod := func(c *config.Config) {
+		c.Server.DevMode = false
+		c.Server.Listen = "10.1.2.3:8443"
+		c.Server.AllowedHosts = []string{"fd.example.com", "FD-Alt.example.com."}
+	}
+	hostCases := []struct {
+		name, host string
+		mutate     func(*config.Config)
+		path       string
+		want       int
+	}{
+		{"configured name", "fd.example.com", prod, "/api/v1/x", 401},
+		{"configured name with port", "fd.example.com:8443", prod, "/api/v1/x", 401},
+		{"case and trailing dot", "FD.Example.COM.", prod, "/api/v1/x", 401},
+		{"second name normalised", "fd-alt.example.com", prod, "/api/v1/x", 401},
+		{"rebinding host", "evil.example.net", prod, "/api/v1/x", 421},
+		{"rebinding host with port", "evil.example.net:8443", prod, "/api/v1/x", 421},
+		{"listen IP not auto-allowed when names set", "10.1.2.3", prod, "/api/v1/x", 421},
+		{"suffix trick", "fd.example.com.evil.net", prod, "/api/v1/x", 421},
+		{"prefix trick", "evilfd.example.com", prod, "/api/v1/x", 421},
+		{"empty host", "", prod, "/api/v1/x", 421},
+		{"userinfo trick", "fd.example.com@evil.net", prod, "/api/v1/x", 421},
+		{"rejected on version too", "evil.example.net", prod, "/version", 421},
+		{"rejected on 404 path", "evil.example.net", prod, "/nope", 421},
+		{"health probe by pod IP exempt", "10.9.9.9", prod, "/healthz", 200},
+		{"readyz exempt", "10.9.9.9", prod, "/readyz", 200},
+		{"default: listen host", "10.1.2.3:8443", func(c *config.Config) { c.Server.DevMode = false; c.Server.Listen = "10.1.2.3:8443" }, "/api/v1/x", 401},
+		{"default: localhost denied outside dev", "localhost", func(c *config.Config) { c.Server.DevMode = false; c.Server.Listen = "10.1.2.3:8443" }, "/api/v1/x", 421},
+		{"dev: localhost", "localhost:8080", nil, "/api/v1/x", 401},
+		{"dev: 127.0.0.1", "127.0.0.1:8080", nil, "/api/v1/x", 401},
+		{"dev: ipv6 loopback", "[::1]:8080", nil, "/api/v1/x", 401},
+		{"dev: foreign name", "attacker.example", nil, "/api/v1/x", 421},
+		{"dev: foreign ip", "192.0.2.50", nil, "/api/v1/x", 421},
+	}
+	for _, tc := range hostCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, tc.mutate)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, http.NoBody)
+			r.Host = tc.host
+			r.RemoteAddr = "192.0.2.10:1"
+			w := httptest.NewRecorder()
+			f.srv.Handler().ServeHTTP(w, r)
+			if w.Code != tc.want {
+				t.Fatalf("host %q: code %d, want %d (%s)", tc.host, w.Code, tc.want, w.Body)
+			}
+			if tc.want == 421 {
+				if decodeJSON(t, w)["error"] != "host_not_allowed" {
+					t.Errorf("body %s", w.Body)
+				}
+				if ev := f.sink.byAction(ActionRequestRejected); len(ev) != 1 || ev[0].StatusCode != "host_not_allowed" {
+					t.Errorf("audit = %+v", ev)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestHost(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"a.com": "a.com", "A.com:80": "a.com", "[::1]:80": "::1", "[::1]": "::1", "a.com.": "a.com", "": "",
+	} {
+		if got := requestHost(in); got != want {
+			t.Errorf("requestHost(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

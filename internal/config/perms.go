@@ -4,56 +4,95 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
 )
 
+// unsafeFileError reports a file whose type, mode, owner or symlink status is
+// unsafe. It matches ErrInvalid, so a config that points at such a file maps
+// to the "invalid" exit code.
+type unsafeFileError struct{ msg string }
+
+func (e *unsafeFileError) Error() string        { return e.msg }
+func (e *unsafeFileError) Is(target error) bool { return target == ErrInvalid }
+
+func unsafef(format string, a ...any) error { return &unsafeFileError{fmt.Sprintf(format, a...)} }
+
 // maxSecretBytes bounds ReadSecretFile.
 const maxSecretBytes = 64 << 10
 
-// CheckSecretFilePerms verifies that path is a regular file that is not
-// accessible by group or others. On Windows it does nothing: file ACLs are
-// not inspected, so deployments must restrict them separately.
-func CheckSecretFilePerms(path string) error {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("stat secret file: %w", err)
+// openChecked opens path without following a symlink in its final component
+// and verifies the opened handle (not the path), so nothing can be swapped
+// in between the check and the read. strict adds the checks for secrets:
+// no group or world access. Without strict the file must merely not be
+// writable by group or others. Ownership must be root or the service user.
+//
+// Windows: O_NOFOLLOW does not exist; a symlink is refused at check time only,
+// and neither ownership nor ACLs are inspected, so restrict ACLs separately.
+func openChecked(path string, strict bool) (*os.File, error) {
+	if err := preOpenCheck(path); err != nil {
+		return nil, err
 	}
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0) // #nosec G304 -- operator-supplied path; checked below on the open handle
+	if err != nil {
+		if isSymlinkOpenError(err) {
+			return nil, unsafef("%s is a symbolic link; symlinks are not accepted", path)
+		}
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if cerr := checkHandle(path, fi, strict); cerr != nil {
+		_ = f.Close()
+		return nil, cerr
+	}
+	return f, nil
+}
+
+func checkHandle(path string, fi os.FileInfo, strict bool) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", path)
 	}
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-		return fmt.Errorf("%s has mode %04o; group and world access must be removed (chmod 0600)", path, perm)
+	perm := fi.Mode().Perm()
+	if strict && perm&0o077 != 0 {
+		return unsafef("%s has mode %04o; group and world access must be removed (chmod 0600)", path, perm)
+	}
+	if !strict && perm&0o022 != 0 {
+		return unsafef("%s has mode %04o; it must not be writable by group or others", path, perm)
+	}
+	if err := checkOwner(path, fi); err != nil {
+		return &unsafeFileError{err.Error()}
 	}
 	return nil
 }
 
-// checkNotWritableByOthers rejects files that group or others can modify.
-func checkNotWritableByOthers(path string, fi os.FileInfo) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	if perm := fi.Mode().Perm(); perm&0o022 != 0 {
-		return fmt.Errorf("%s has mode %04o; it must not be writable by group or others", path, perm)
-	}
-	return nil
-}
-
-// ReadSecretFile reads a secret from a file after checking its permissions.
-// Trailing newlines are trimmed. The caller owns the returned slice and
-// should avoid logging it.
-func ReadSecretFile(path string) ([]byte, error) {
-	if err := CheckSecretFilePerms(path); err != nil {
-		return nil, err
-	}
-	f, err := os.Open(path) // #nosec G304 -- operator-supplied path, permissions verified above
+// CheckSecretFilePerms verifies that path is a regular file, not a symlink,
+// owned by root or the service user and inaccessible to group and others.
+func CheckSecretFilePerms(path string) error {
+	f, err := openChecked(path, true)
 	if err != nil {
-		return nil, fmt.Errorf("open secret file: %w", err)
+		return fmt.Errorf("secret file: %w", err)
+	}
+	return f.Close()
+}
+
+// ReadSecretFile reads a secret from a file. The checks of
+// CheckSecretFilePerms are applied to the handle that is read, so there is no
+// window between check and use. Trailing newlines are trimmed. The caller
+// owns the returned slice and should avoid logging it.
+func ReadSecretFile(path string) ([]byte, error) {
+	f, err := openChecked(path, true)
+	if err != nil {
+		return nil, fmt.Errorf("secret file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, maxSecretBytes+1))
@@ -61,7 +100,7 @@ func ReadSecretFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("read secret file: %w", err)
 	}
 	if len(b) > maxSecretBytes {
-		return nil, fmt.Errorf("secret file %s exceeds %d bytes", path, maxSecretBytes)
+		return nil, errors.New("secret file " + path + " is too large")
 	}
 	for len(b) > 0 && (b[len(b)-1] == '\n' || b[len(b)-1] == '\r') {
 		b = b[:len(b)-1]

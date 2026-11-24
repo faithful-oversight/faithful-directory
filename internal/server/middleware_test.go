@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/faithful-oversight/faithful-directory/internal/correlation"
 	"github.com/faithful-oversight/faithful-directory/internal/logging"
 )
 
@@ -31,68 +32,6 @@ func testRejector(t *testing.T) (*rejector, *recSink, *syncBuffer) {
 	return &rejector{logger: lg, audit: sink, clock: clk.Now, throttle: newAuditThrottle(10, 50, clk.Now)}, sink, logs
 }
 
-func TestValidCorrelationID(t *testing.T) {
-	t.Parallel()
-	valid := []string{"FD-0", "FD-1", "FD-123456789012", "FD-000000000001"}
-	invalid := []string{
-		"", "FD-", "fd-1", "FD1", "FD-1234567890123", "FD--1", "FD-1a", "FD- 1", " FD-1", "FD-1 ",
-		"FD-1\n", "FD-1\r\n", "FD-1\r\nX-Evil: 1", "FD-١", "XFD-1", "FD-1;", "FD-١", "FD-1\x00",
-	}
-	for _, s := range valid {
-		if !ValidCorrelationID(s) {
-			t.Errorf("%q should be valid", s)
-		}
-	}
-	for _, s := range invalid {
-		if ValidCorrelationID(s) {
-			t.Errorf("%q should be invalid", s)
-		}
-	}
-}
-
-func TestValidTraceparent(t *testing.T) {
-	t.Parallel()
-	const good = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-	valid := []string{
-		good,
-		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00",
-		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra",
-		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-	}
-	invalid := []string{
-		"", "short",
-		good + "-extra",        // version 00 must be exact
-		good + "\r\nX-Evil: 1", // injection
-		good + " ",             // trailing space
-		"ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-		"00-00000000000000000000000000000000-00f067aa0ba902b7-01", // zero trace id
-		"00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01", // zero parent id
-		"00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01", // uppercase
-		"00-4bf92f3577b34da6a3ce929d0e0e473-00f067aa0ba902b7-011", // wrong lengths
-		"00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-		"00-4bf92f3577b34da6a3ce929d0e0e4736_00f067aa0ba902b7-01",
-		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7_01",
-		"0g-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-		"00-4bf92f3577b34da6a3ce929d0e0e47zz-00f067aa0ba902b7-01",
-		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902zz-01",
-		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-zz",
-		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01x",         // later version must separate with '-'
-		"10-00000000000000000000000000000001-0000000000000001-00- ",        // found by fuzzing: space in the tail
-		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-a\tb",     // control character in the tail
-		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-\xc3\xa9", // non-ASCII in the tail
-	}
-	for _, s := range valid {
-		if !ValidTraceparent(s) {
-			t.Errorf("%q should be valid", s)
-		}
-	}
-	for _, s := range invalid {
-		if ValidTraceparent(s) {
-			t.Errorf("%q should be invalid", s)
-		}
-	}
-}
-
 func TestRequestContextGeneratesIDs(t *testing.T) {
 	t.Parallel()
 	ids := newIDSource(strings.NewReader(strings.Repeat("\x01", 1024)))
@@ -105,7 +44,7 @@ func TestRequestContextGeneratesIDs(t *testing.T) {
 	if gotReq == "client-chosen" || len(gotReq) != 32 {
 		t.Errorf("request ID must be server generated, got %q", gotReq)
 	}
-	if !ValidCorrelationID(gotCorr) || w.Header().Get(HeaderCorrelationID) != gotCorr {
+	if !correlation.ValidID(gotCorr) || w.Header().Get(HeaderCorrelationID) != gotCorr {
 		t.Errorf("correlation = %q, header = %q", gotCorr, w.Header().Get(HeaderCorrelationID))
 	}
 	if w.Header().Get(HeaderRequestID) != gotReq {
@@ -146,7 +85,7 @@ func TestRequestContextRejectsInjection(t *testing.T) {
 		r.Header["X-Correlation-Id"] = []string{attack} // bypass Header.Set canonicalization checks
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
-		if cid == attack || !ValidCorrelationID(cid) {
+		if cid == attack || !correlation.ValidID(cid) {
 			t.Errorf("attack %q produced correlation ID %q", attack, cid)
 		}
 		for k, vs := range w.Header() {
@@ -171,7 +110,7 @@ func TestRequestContextRejectsDuplicateAndBadHeaders(t *testing.T) {
 	r.Header.Add("Traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
 	r.Header.Add("Traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
 	h.ServeHTTP(httptest.NewRecorder(), r)
-	if cid == "FD-1" || cid == "FD-2" || !ValidCorrelationID(cid) {
+	if cid == "FD-1" || cid == "FD-2" || !correlation.ValidID(cid) {
 		t.Errorf("ambiguous duplicate correlation header accepted: %q", cid)
 	}
 	if tp != "" {
@@ -197,7 +136,7 @@ func TestIDFallbackWhenEntropyFails(t *testing.T) {
 	if a == b || !strings.HasPrefix(a, "fallback-") {
 		t.Errorf("fallback IDs: %q %q", a, b)
 	}
-	if c := ids.correlationID(); !ValidCorrelationID(c) {
+	if c := ids.correlationID(); !correlation.ValidID(c) {
 		t.Errorf("fallback correlation ID invalid: %q", c)
 	}
 }
@@ -206,7 +145,7 @@ func TestCorrelationIDAlwaysValid(t *testing.T) {
 	t.Parallel()
 	ids := newIDSource(strings.NewReader(strings.Repeat("\xff", 8*50)))
 	for range 50 {
-		if c := ids.correlationID(); !ValidCorrelationID(c) {
+		if c := ids.correlationID(); !correlation.ValidID(c) {
 			t.Fatalf("generated invalid ID %q", c)
 		}
 	}
@@ -719,5 +658,17 @@ func TestRemoteIP(t *testing.T) {
 	}
 	if truncate("abcdef", 3) != "abc" || truncate("ab", 3) != "ab" {
 		t.Error("truncate")
+	}
+}
+
+func TestTraceparentForwardedInCanonicalFormOnly(t *testing.T) {
+	t.Parallel()
+	const base = "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	var got string
+	h := chain(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = TraceparentFrom(r.Context()) }),
+		requestContext(newIDSource(strings.NewReader(strings.Repeat("\x05", 4096)))))
+	serve(h, "GET", "/", map[string]string{HeaderTraceparent: base + "-vendor-extension"}, nil)
+	if got != base {
+		t.Errorf("stored %q, want canonical %q", got, base)
 	}
 }

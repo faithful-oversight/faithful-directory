@@ -538,3 +538,134 @@ func TestDecodeDoesNotMutateInputOrLeakOnTrailingNull(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestReviewCaseSmuggling covers review finding 14: encoding/json matches keys
+// case-insensitively, so a second spelling could silently override the first.
+func TestReviewCaseSmuggling(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"duplicate by case":     `{"server":{"listen":"127.0.0.1:8080","dev_mode":true,"Listen":"127.0.0.2:8080"}}`,
+		"rate_limit by case":    `{"server":{"dev_mode":true},"rate_limit":{"enabled":true,"ENABLED":false}}`,
+		"tls min_version":       `{"server":{"dev_mode":true},"tls":{"min_version":"1.3","Min_Version":"1.2"}}`,
+		"top-level by case":     `{"node_id":"a","NODE_ID":"b","server":{"dev_mode":true}}`,
+		"wrong case alone":      `{"server":{"dev_mode":true,"Listen":"127.0.0.1:9999"}}`,
+		"wrong case section":    `{"Server":{"dev_mode":true}}`,
+		"wrong case nested":     `{"server":{"dev_mode":true},"TLS":{"min_version":"1.2"}}`,
+		"wrong case single key": `{"server":{"DEV_MODE":true}}`,
+		"wrong case rate_limit": `{"server":{"dev_mode":true},"rate_limit":{"Burst":1}}`,
+	}
+	for name, doc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := decode(t, doc)
+			if err == nil || cfg != nil || !errors.Is(err, ErrMalformed) {
+				t.Fatalf("want ErrMalformed, got cfg=%v err=%v", cfg, err)
+			}
+		})
+	}
+	if _, err := decode(t, `{"server":{"listen":"127.0.0.1:8080","dev_mode":true}}`); err != nil {
+		t.Errorf("exact case must still work: %v", err)
+	}
+}
+
+// TestReviewSymlinksAndOwnership covers review finding 15.
+func TestReviewSymlinksAndOwnership(t *testing.T) {
+	skipOnWindows(t)
+	dir := t.TempDir()
+	secret := writeFile(t, dir, "secret", "s3cret\n", 0o600)
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CheckSecretFilePerms(link); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("symlinked secret accepted: %v", err)
+	}
+	if _, err := ReadSecretFile(link); err == nil {
+		t.Error("symlinked secret read")
+	}
+	if _, err := decode(t, `{"server":{"dev_mode":true},"secrets":{"session_key_file":`+quote(link)+`}}`); err == nil || !errors.Is(err, ErrInvalid) {
+		t.Errorf("config naming a symlinked secret: %v", err)
+	}
+
+	cfgReal := writeFile(t, dir, "real.json", `{"server":{"dev_mode":true}}`, 0o600)
+	cfgLink := filepath.Join(dir, "cfg.json")
+	if err := os.Symlink(cfgReal, cfgLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(cfgLink, nil); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("symlinked config file accepted: %v", err)
+	}
+	// A symlinked directory component is the operator's business; only the
+	// final component is refused.
+	parent := filepath.Join(dir, "parentlink")
+	if err := os.Symlink(dir, parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSecretFile(filepath.Join(parent, "secret")); err != nil {
+		t.Errorf("symlinked parent directory rejected: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "does-not-exist"), filepath.Join(dir, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSecretFilePerms(filepath.Join(dir, "dangling")); err == nil {
+		t.Error("dangling symlink accepted")
+	}
+}
+
+func TestReviewOwnerCheck(t *testing.T) {
+	skipOnWindows(t)
+	if os.Geteuid() != 0 {
+		t.Skip("changing file ownership needs root")
+	}
+	dir := t.TempDir()
+	p := writeFile(t, dir, "s", "x", 0o600)
+	if err := os.Chown(p, 54321, 54321); err != nil {
+		t.Skipf("chown unsupported here: %v", err)
+	}
+	if err := CheckSecretFilePerms(p); err == nil || !strings.Contains(err.Error(), "owned by uid 54321") {
+		t.Errorf("foreign-owned secret accepted: %v", err)
+	}
+	c := writeFile(t, dir, "c.json", `{"server":{"dev_mode":true}}`, 0o600)
+	if err := os.Chown(c, 54321, 54321); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(c, nil); !errors.Is(err, ErrInvalid) {
+		t.Errorf("foreign-owned config accepted: %v", err)
+	}
+}
+
+func TestAllowedHostsConfig(t *testing.T) {
+	t.Parallel()
+	cfg, err := decode(t, `{"server":{"dev_mode":true}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(cfg.EffectiveAllowedHosts(), ","); got != "127.0.0.1,localhost,127.0.0.1,::1" {
+		t.Errorf("dev default = %s", got)
+	}
+	env := validTLSEnv(t)
+	if _, err := decode(t, `{"server":{"listen":"0.0.0.0:8443"}}`, env...); err == nil || !strings.Contains(err.Error(), "allowed_hosts is required") {
+		t.Errorf("wildcard listen without allowed_hosts: %v", err)
+	}
+	if _, err := decode(t, `{"server":{"listen":":8443"}}`, env...); err == nil {
+		t.Error("empty-host wildcard accepted without allowed_hosts")
+	}
+	cfg, err = decode(t, `{"server":{"listen":"[::]:8443","allowed_hosts":["FD.example.com.","[::1]"]}}`, env...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(cfg.EffectiveAllowedHosts(), ","); got != "fd.example.com,::1" {
+		t.Errorf("explicit = %s", got)
+	}
+	if _, err := decode(t, `{"server":{"allowed_hosts":["bad host!"]}}`, env...); err == nil || !strings.Contains(err.Error(), "allowed_hosts entry") {
+		t.Errorf("bad entry: %v", err)
+	}
+	cfg, err = decode(t, `{"server":{"listen":"0.0.0.0:8443"}}`, append(env, "FD_SERVER_ALLOWED_HOSTS= a.example , b.example,,")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(cfg.Server.AllowedHosts, "|"); got != "a.example|b.example" {
+		t.Errorf("env list = %q", got)
+	}
+}

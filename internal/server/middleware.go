@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/faithful-oversight/faithful-directory/internal/correlation"
 	"github.com/faithful-oversight/faithful-directory/internal/logging"
 )
 
@@ -62,67 +63,6 @@ func CorrelationIDFrom(ctx context.Context) string { return ctxString(ctx, keyCo
 
 // TraceparentFrom returns the validated inbound W3C traceparent, or "".
 func TraceparentFrom(ctx context.Context) string { return ctxString(ctx, keyTraceparent) }
-
-// ValidCorrelationID reports whether s matches ^FD-[0-9]{1,12}$ exactly.
-// It is hand-written so no regexp edge case (such as a trailing newline
-// matching $) can admit header or log injection.
-func ValidCorrelationID(s string) bool {
-	const prefix = "FD-"
-	if len(s) < len(prefix)+1 || len(s) > len(prefix)+12 || s[:len(prefix)] != prefix {
-		return false
-	}
-	for i := len(prefix); i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func isLowerHex(s string) bool {
-	for i := range len(s) {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-func allZero(s string) bool { return strings.Trim(s, "0") == "" }
-
-// ValidTraceparent reports whether s is a well-formed W3C Trace Context
-// traceparent: version-traceid-parentid-flags in lowercase hex, with
-// non-zero IDs. Version 00 must be exactly 55 bytes; later versions may
-// append fields after a dash, made of printable non-space ASCII only. Version ff is invalid.
-func ValidTraceparent(s string) bool {
-	if len(s) < 55 || s[2] != '-' || s[35] != '-' || s[52] != '-' {
-		return false
-	}
-	version, traceID, parentID, flags := s[0:2], s[3:35], s[36:52], s[53:55]
-	if !isLowerHex(version) || version == "ff" || !isLowerHex(traceID) || !isLowerHex(parentID) || !isLowerHex(flags) {
-		return false
-	}
-	if allZero(traceID) || allZero(parentID) {
-		return false
-	}
-	if version == "00" {
-		return len(s) == 55
-	}
-	return len(s) == 55 || (s[55] == '-' && isVisibleASCII(s[55:]))
-}
-
-// isVisibleASCII reports whether every byte of s is a printable, non-space
-// ASCII character, so a value cannot smuggle whitespace or control characters
-// into a header.
-func isVisibleASCII(s string) bool {
-	for i := range len(s) {
-		if s[i] <= ' ' || s[i] >= 0x7f {
-			return false
-		}
-	}
-	return true
-}
 
 // idSource generates request and correlation IDs from an injectable reader.
 type idSource struct {
@@ -174,13 +114,12 @@ func requestContext(ids *idSource) middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			rid := ids.requestID() // never taken from the client
 			cid := singleHeader(r.Header, HeaderCorrelationID)
-			if !ValidCorrelationID(cid) {
+			if !correlation.ValidID(cid) {
 				cid = ids.correlationID()
 			}
-			tp := singleHeader(r.Header, HeaderTraceparent)
-			if !ValidTraceparent(tp) {
-				tp = ""
-			}
+			// Only the canonical 55-byte form is stored or forwarded; any
+			// vendor extension a future-version header carries is dropped.
+			tp, _ := correlation.Canonical(singleHeader(r.Header, HeaderTraceparent))
 			w.Header().Set(HeaderRequestID, rid)
 			w.Header().Set(HeaderCorrelationID, cid)
 			ctx := context.WithValue(r.Context(), keyRequestID, rid)
@@ -532,6 +471,42 @@ func rateLimit(lim *Limiter, rej *rejector) middleware {
 // timeoutBody is the body http.TimeoutHandler sends when a handler runs too
 // long.
 const timeoutBody = `{"error":"timeout","message":"request timed out"}` + "\n"
+
+// requestHost extracts the lower-cased host from a Host header value: the
+// port, IPv6 brackets and a trailing dot are removed.
+func requestHost(hostport string) string {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
+// hostAllowList answers 421 unless the Host header names one of allowed
+// (already lower-cased, no ports). This stops DNS rebinding, where a hostile
+// page makes a browser send requests with an attacker-chosen Host to this
+// server's address. Liveness and readiness probes are exempt: they reveal
+// only a status and orchestrators often probe by pod IP.
+func hostAllowList(allowed []string, rej *rejector) middleware {
+	set := make(map[string]struct{}, len(allowed))
+	for _, h := range allowed {
+		set[h] = struct{}{}
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if p := r.URL.Path; p == "/healthz" || p == "/readyz" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if _, ok := set[requestHost(r.Host)]; !ok {
+				rej.reject(w, r, http.StatusMisdirectedRequest, "host_not_allowed", "host not allowed")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
 
 // withTimeout bounds handler execution. The JSON content type is set up
 // front because http.TimeoutHandler does not set one on its 503.

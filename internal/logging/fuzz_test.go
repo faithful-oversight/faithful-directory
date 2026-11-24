@@ -6,6 +6,7 @@ package logging
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -14,12 +15,12 @@ import (
 var sensitiveKeys = []string{
 	"password", "Passwd", "SECRET", "token", "Authorization", "cookie", "Set-Cookie", "apikey",
 	"api_key", "private_key", "client_secret", "unicodePwd", "ms-Mcs-AdmPwd", "msLAPS-Password",
-	"msFVE-RecoveryPassword", "x.Access-Token",
+	"msFVE-RecoveryPassword", "x.Access-Token", "recovery_key", "signing_key", "x-api-key", "otp", "tap", "session_id", "Pass", "refresh_token",
 }
 
 // plant wraps secret in one of several recognizable forms.
 func plant(form uint8, secret string) (value string, keyed bool) {
-	switch form % 5 {
+	switch form % 11 {
 	case 0:
 		return secret, true // plain value, protected by a sensitive key
 	case 1:
@@ -28,8 +29,20 @@ func plant(form uint8, secret string) (value string, keyed bool) {
 		return "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0." + secret, false
 	case 3:
 		return "-----BEGIN PRIVATE KEY-----\n" + secret + "\n-----END PRIVATE KEY-----", false
-	default:
+	case 4:
 		return "password=" + secret, false
+	case 5:
+		return `{"user":"a","nested":{"Password":"` + secret + `"}}`, false
+	case 6:
+		return "Basic " + secret, false
+	case 7:
+		return "host=db dbPassword=" + secret + " port=1", false
+	case 8:
+		return `ldap bind "CN=svc,DC=x" with "` + secret + `" failed`, false
+	case 9:
+		return "set password to " + secret, false
+	default:
+		return "PGPASSWORD=" + secret, false
 	}
 }
 
@@ -56,7 +69,7 @@ func FuzzRedactionNeverLeaks(f *testing.F) {
 
 		var buf bytes.Buffer
 		l := New(Options{Writer: &buf, Service: "s"})
-		switch shape % 7 {
+		switch shape % 8 {
 		case 0:
 			l.Info("msg", slog.String(key, val))
 		case 1:
@@ -77,11 +90,20 @@ func FuzzRedactionNeverLeaks(f *testing.F) {
 			} else {
 				l.Info("msg", slog.Any("slice", []string{val}), slog.Any("smap", map[string]string{key: val}))
 			}
+		case 7:
+			type holder struct {
+				A string
+				B string `json:"p"`
+			}
+			l.Info("msg", slog.Any("h", holder{A: val, B: val}))
+			if !keyed { // a bare value in an error is only caught by pattern
+				l.Info("msg", slog.Any("e", errors.New(val)))
+			}
 		default:
 			l.WithGroup("w").Info("msg", slog.Any("a", map[string]any{"deep": map[string]any{key: val}}))
 		}
 		if strings.Contains(buf.String(), secret) {
-			t.Fatalf("secret leaked (form=%d shape=%d key=%q): %s", form%5, shape%7, key, buf.String())
+			t.Fatalf("secret leaked (form=%d shape=%d key=%q): %s", form%11, shape%8, key, buf.String())
 		}
 	})
 }

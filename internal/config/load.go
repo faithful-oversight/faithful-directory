@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,18 +21,11 @@ const maxConfigBytes = 1 << 20
 // environ (normally os.Environ()), and validates the result. The file must
 // not be writable by group or others (Unix).
 func Load(path string, environ []string) (*Config, error) {
-	fi, err := os.Stat(path)
+	f, err := openChecked(path, false)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrMalformed, path)
-	}
-	if werr := checkNotWritableByOthers(path, fi); werr != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalid, werr)
-	}
-	f, err := os.Open(path) // #nosec G304 -- operator-supplied config path
-	if err != nil {
+		if errors.Is(err, ErrInvalid) {
+			return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+		}
 		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
 	defer func() { _ = f.Close() }()

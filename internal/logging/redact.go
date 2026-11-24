@@ -6,9 +6,12 @@ package logging
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
+	"log/slog"
+	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -21,14 +24,20 @@ const (
 	maxQueryBytes = 1024
 )
 
-// sensitiveKeyTokens are matched against the lower-cased key with '_', '-',
-// '.' and spaces removed, so "Set-Cookie", "ms-Mcs-AdmPwd" and "api_key" all
-// match.
+// sensitiveKeyTokens are matched, as substrings, against the lower-cased key
+// with '_', '-', '.' and spaces removed, so "Set-Cookie", "ms-Mcs-AdmPwd",
+// "x-api-key" and "dbPassword" all match.
 var sensitiveKeyTokens = []string{
 	"password", "passwd", "pwd", "secret", "token", "authorization", "cookie",
 	"apikey", "privatekey", "clientsecret", "unicodepwd", "msmcsadmpwd",
 	"mslapspassword", "msfverecoverypassword", "passphrase", "credential",
+	"session", "recovery", "bearer", "signingkey", "encryptionkey", "masterkey",
 }
+
+// shortSensitiveTokens are too short to match anywhere in a key without
+// false positives, so they match only at its start or end ("dbpass",
+// "otp_code", "pass").
+var shortSensitiveTokens = []string{"pass", "otp", "tap"}
 
 // omittedKeys are matched exactly (after the same normalization).
 var omittedKeys = map[string]bool{
@@ -49,6 +58,10 @@ var keyNormalizer = strings.NewReplacer("_", "", "-", "", ".", "", " ", "")
 func normalizeKey(k string) string { return keyNormalizer.Replace(strings.ToLower(k)) }
 
 // IsSensitiveKey reports whether values stored under key must be redacted.
+//
+// Any key that ends in "key" is treated as sensitive (recovery_key,
+// signing_key, x-api-key, ...). That over-redacts keys such as "cache_key";
+// the cost of a missed secret is higher than the cost of a missing value.
 func IsSensitiveKey(key string) bool {
 	k := normalizeKey(key)
 	for _, t := range sensitiveKeyTokens {
@@ -56,27 +69,70 @@ func IsSensitiveKey(key string) bool {
 			return true
 		}
 	}
-	return false
+	for _, t := range shortSensitiveTokens {
+		if strings.HasPrefix(k, t) || strings.HasSuffix(k, t) {
+			return true
+		}
+	}
+	return strings.HasSuffix(k, "key")
 }
+
+// sensitiveNames matches the names of secret-bearing fields inside free text.
+const sensitiveNames = `(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|private[_-]?key|signing[_-]?key|recovery[_-]?key|encryption[_-]?key|credential|session[_-]?id|cookie|authorization)`
 
 var (
 	pemRe    = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|$)`)
 	jwtRe    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
-	bearerRe = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*`)
+	bearerRe = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*`)
+	basicRe  = regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/]{8,}={0,2})`)
 	userRe   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^/\s@]+@`)
-	kvRe     = regexp.MustCompile(`(?i)\b((?:password|passwd|pwd|secret|token|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|private[_-]?key)[a-z0-9_-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s&,;"']+)`)
+	// kvRe finds name=value, name: value and "name":"value" where the name
+	// contains a secret word. No leading \b: dbpassword=x and PGPASSWORD=x
+	// must match. The value may be quoted (JSON or shell) or bare.
+	kvRe = regexp.MustCompile(`(?i)(["']?[\w.-]*` + sensitiveNames + `[\w.-]*["']?\s*[=:]\s*)(\[REDACTED\]|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s&,;"'}\]]+)`)
+	// shortKVRe covers short names that are only secret as a whole word.
+	shortKVRe = regexp.MustCompile(`(?i)((?:^|[^\w])["']?(?:otp|tap)["']?\s*[=:]\s*)(\[REDACTED\]|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s&,;"'}\]]+)`)
+	// phraseRe catches prose such as "set password to hunter2".
+	// bindRe covers LDAP bind failures of the form: bind "DN" with "secret" failed.
+	bindRe   = regexp.MustCompile(`(?i)(\bbind\s+"[^"]*"\s+with\s+)"[^"]*"`)
+	phraseRe = regexp.MustCompile(`(?i)(\b(?:pass(?:word|wd|phrase)?|pwd|secret|api[_-]?key)\s+(?:to|is|was)\s+)("[^"]*"|'[^']*'|\S+)`)
 )
 
-// RedactString removes secrets recognizable by value pattern from s.
+// isBasicCredential distinguishes base64 credentials from prose such as
+// "basic configuration": real ones contain a digit, uppercase letter or
+// base64 punctuation.
+func isBasicCredential(tok string) bool {
+	return strings.ContainsAny(tok, "0123456789+/=ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+}
+
+// RedactString removes secrets recognizable by value pattern from s. A
+// string that is itself a JSON document is parsed and redacted by key.
 func RedactString(s string) string {
 	if s == "" {
 		return s
 	}
+	if t := strings.TrimSpace(s); t != "" && (t[0] == '{' || t[0] == '[') && json.Valid([]byte(t)) {
+		var doc any
+		if err := json.Unmarshal([]byte(t), &doc); err == nil {
+			if out, err := json.Marshal(redactValue(doc, 1)); err == nil {
+				s = string(out)
+			}
+		}
+	}
 	s = pemRe.ReplaceAllString(s, Redacted)
 	s = jwtRe.ReplaceAllString(s, Redacted)
 	s = bearerRe.ReplaceAllString(s, "Bearer "+Redacted)
+	s = basicRe.ReplaceAllStringFunc(s, func(m string) string {
+		if sub := basicRe.FindStringSubmatch(m); len(sub) == 2 && isBasicCredential(sub[1]) {
+			return "Basic " + Redacted
+		}
+		return m
+	})
 	s = userRe.ReplaceAllString(s, "${1}"+Redacted+"@")
-	s = kvRe.ReplaceAllString(s, "${1}${2}"+Redacted)
+	s = kvRe.ReplaceAllString(s, "${1}"+Redacted)
+	s = shortKVRe.ReplaceAllString(s, "${1}"+Redacted)
+	s = phraseRe.ReplaceAllString(s, "${1}"+Redacted)
+	s = bindRe.ReplaceAllString(s, "${1}\""+Redacted+"\"")
 	return s
 }
 
@@ -91,10 +147,7 @@ func RedactQuery(raw string) string {
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
 		k, v, hasVal := strings.Cut(p, "=")
-		uk, err := url.QueryUnescape(k)
-		if err != nil {
-			uk = k
-		}
+		uk := lenientUnescape(k)
 		switch {
 		case hasVal && (IsSensitiveKey(uk) || extraSensitiveParams[normalizeKey(uk)]):
 			out = append(out, k+"="+Redacted)
@@ -114,17 +167,46 @@ func RedactQuery(raw string) string {
 // redactEscaped applies value-pattern redaction to a percent-encoded query
 // component, matching against its decoded form so "Bearer%20abc" is caught.
 func redactEscaped(raw string) string {
-	dec, err := url.QueryUnescape(raw)
-	if err != nil {
-		return RedactString(raw)
-	}
+	dec := lenientUnescape(raw)
 	if red := RedactString(dec); red != dec {
 		return red
 	}
 	return raw
 }
 
+// lenientUnescape decodes %XX and '+' like url.QueryUnescape but leaves
+// malformed escapes as they are instead of failing, so one bad escape cannot
+// hide a credential elsewhere in the value from redaction.
+func lenientUnescape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '+':
+			b.WriteByte(' ')
+		case c == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]):
+			v, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)
+			b.WriteByte(byte(v))
+			i += 2
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func isHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+// maxItems bounds how many elements of one container are logged.
+const maxItems = 1000
+
 // redactValue walks an arbitrary value, returning a redacted copy.
+//
+// Policy: structs are never logged, because their field names (and JSON
+// tags) can hide secrets from key-based redaction; they must implement
+// slog.LogValuer to say exactly what is safe. Byte slices are logged only as
+// their length. Maps, slices, pointers and LogValuers are walked.
 func redactValue(v any, depth int) any {
 	if depth > maxDepth {
 		return "[TRUNCATED]"
@@ -138,57 +220,81 @@ func redactValue(v any, depth int) any {
 		return fmt.Sprintf("[%d bytes]", len(t))
 	case error:
 		return RedactString(t.Error())
-	case map[string]any, map[string]string, []any, []string:
-		return redactContainer(t, depth)
+	case time.Time:
+		return t.UTC().Format(time.RFC3339Nano)
+	case time.Duration:
+		return t.String()
+	case slog.Value:
+		return redactSlogValue(t, depth)
+	case slog.LogValuer:
+		return redactSlogValue(t.LogValue(), depth)
+	}
+	return redactReflect(reflect.ValueOf(v), depth)
+}
+
+// redactSlogValue converts a resolved slog.Value, applying key redaction to
+// group members.
+func redactSlogValue(v slog.Value, depth int) any {
+	v = v.Resolve()
+	if v.Kind() != slog.KindGroup {
+		return redactValue(v.Any(), depth+1)
+	}
+	out := map[string]any{}
+	for _, a := range v.Group() {
+		out[a.Key] = redactKeyed(a.Key, slogAny(a.Value), depth)
+	}
+	return out
+}
+
+func slogAny(v slog.Value) any {
+	v = v.Resolve()
+	if v.Kind() == slog.KindGroup {
+		return v
+	}
+	return v.Any()
+}
+
+// redactReflect handles the remaining kinds through reflection.
+func redactReflect(rv reflect.Value, depth int) any {
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if rv.IsNil() {
+			return nil
+		}
+		return redactValue(rv.Elem().Interface(), depth+1)
+	case reflect.Bool:
+		return rv.Bool()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int()
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return rv.Uint()
+	case reflect.Float32, reflect.Float64:
+		return rv.Float()
+	case reflect.String:
+		return RedactString(rv.String())
+	case reflect.Slice, reflect.Array:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return fmt.Sprintf("[%d bytes]", rv.Len())
+		}
+		n := min(rv.Len(), maxItems)
+		out := make([]any, n)
+		for i := range n {
+			out[i] = redactValue(rv.Index(i).Interface(), depth+1)
+		}
+		return out
+	case reflect.Map:
+		out := map[string]any{}
+		it := rv.MapRange()
+		for n := 0; it.Next() && n < maxItems; n++ {
+			key := fmt.Sprint(it.Key().Interface())
+			out[key] = redactKeyed(key, it.Value().Interface(), depth)
+		}
+		return out
+	case reflect.Struct:
+		return "[unlogged " + rv.Type().String() + ": implement slog.LogValuer]"
 	default:
-		return redactViaJSON(t, depth)
+		return "[unlogged " + rv.Type().String() + "]"
 	}
-}
-
-// redactContainer redacts the common container types natively, applying
-// key-based redaction to map keys.
-func redactContainer(v any, depth int) any {
-	switch t := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			out[k] = redactKeyed(k, val, depth)
-		}
-		return out
-	case map[string]string:
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			out[k] = redactKeyed(k, val, depth)
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, val := range t {
-			out[i] = redactValue(val, depth+1)
-		}
-		return out
-	case []string:
-		out := make([]any, len(t))
-		for i, val := range t {
-			out[i] = RedactString(val)
-		}
-		return out
-	}
-	return "[UNSUPPORTED]" // unreachable: redactValue routes only the cases above here
-}
-
-// redactViaJSON handles structs, pointers and other maps and slices by
-// round-tripping through JSON so key-based redaction applies to field names.
-func redactViaJSON(v any, depth int) any {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return RedactString(fmt.Sprintf("%v", v))
-	}
-	var generic any
-	if err := json.Unmarshal(b, &generic); err != nil {
-		return RedactString(string(b))
-	}
-	return redactValue(generic, depth+1)
 }
 
 func redactKeyed(key string, val any, depth int) any {

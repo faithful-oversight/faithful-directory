@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/faithful-oversight/faithful-directory/internal/correlation"
 )
 
-// FuzzCorrelationID checks that ValidCorrelationID agrees with the specified
+// FuzzCorrelationID checks that correlation.ValidID agrees with the specified
 // grammar ^FD-[0-9]{1,12}$ and that nothing it rejects reaches a response
 // header.
 func FuzzCorrelationID(f *testing.F) {
@@ -29,8 +31,8 @@ func FuzzCorrelationID(f *testing.F) {
 				}
 			}
 		}
-		if got := ValidCorrelationID(s); got != want {
-			t.Fatalf("ValidCorrelationID(%q) = %v, want %v", s, got, want)
+		if got := correlation.ValidID(s); got != want {
+			t.Fatalf("correlation.ValidID(%q) = %v, want %v", s, got, want)
 		}
 
 		var seen string
@@ -40,7 +42,7 @@ func FuzzCorrelationID(f *testing.F) {
 		r.Header["X-Correlation-Id"] = []string{s}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
-		if !ValidCorrelationID(seen) || !ValidCorrelationID(w.Header().Get(HeaderCorrelationID)) {
+		if !correlation.ValidID(seen) || !correlation.ValidID(w.Header().Get(HeaderCorrelationID)) {
 			t.Fatalf("invalid ID propagated for input %q: ctx=%q header=%q", s, seen, w.Header().Get(HeaderCorrelationID))
 		}
 		for _, vs := range w.Header() {
@@ -53,17 +55,21 @@ func FuzzCorrelationID(f *testing.F) {
 	})
 }
 
-// FuzzTraceparent asserts that anything accepted is exactly the W3C shape.
-func FuzzTraceparent(f *testing.F) {
+// FuzzTraceparentHeader asserts that whatever a client sends, the stored
+// traceparent is empty or a canonical 55-byte value.
+func FuzzTraceparentHeader(f *testing.F) {
 	f.Add("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	f.Add("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-x")
 	f.Add("")
-	f.Add("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
 	f.Fuzz(func(t *testing.T, s string) {
-		if !ValidTraceparent(s) {
-			return
-		}
-		if strings.ContainsAny(s, "\r\n \t") || len(s) < 55 || strings.Count(s[:55], "-") != 3 {
-			t.Fatalf("accepted malformed traceparent %q", s)
+		var got string
+		h := chain(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = TraceparentFrom(r.Context()) }),
+			requestContext(newIDSource(strings.NewReader(strings.Repeat("\x09", 1<<12)))))
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+		r.Header["Traceparent"] = []string{s}
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		if got != "" && (len(got) != 55 || !correlation.ValidTraceparent(got) || strings.ContainsAny(got, "\r\n \t")) {
+			t.Fatalf("stored non-canonical traceparent %q for input %q", got, s)
 		}
 	})
 }
