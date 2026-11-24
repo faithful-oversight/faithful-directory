@@ -313,4 +313,23 @@ The race run used the clean tree. Copies of the round-1 attack tests sat in the 
 
 | Finding | Disposition | Fix commit | Proving test |
 |---|---|---|---|
-| All | Accepted | in progress | in progress |
+| N1 | Accepted, fixed: at most one checkpoint interval of unsigned events at `Open`; `Close` and a timer sign the tail; `RequireTrustedHead` for production; a verified expected head counts as an anchor | `cf47f30` | `TestN1OpenAllowsOnlyOneCadenceUnsigned`, `TestN1CloseSignsTheTail`, `TestN1CheckpointTimer`, `TestN1RequireTrustedHead`, `TestN1VerifiedHeadAnchorsTheTail` |
+| N2 | Accepted, fixed: lease and terminal-stage checks before every rollback step | `12e19fc` | `TestStaleRunnerCannotRollBackPromotedFlight`, `TestStaleRunnerStopsMidRollbackBeforeEachUndo` |
+| N3 | Accepted, fixed: Hold stops a watch; an authorized rollback can preempt it | `12e19fc` | `TestHoldThenRollbackSucceedsWhileWatching`, `TestRollbackPreemptsWatchWithoutHold`, `TestPreemptRequiresAuthorizationAndBoundsTheWait` |
+| N4 | Accepted, fixed by design change: secrets are redacted in place and recorded in `privacy.redactions`, never blocking; phrase heuristics only on free-text fields | `cf47f30` | `TestN4RoutineTextIsNeverBlockedOrChanged`, `TestN4UserControlledNameIsRedactedNotBlocking`, `FuzzRedactString` |
+| N5 | Accepted, fixed | `cf47f30` | `TestN5MoreSecretAttributes` |
+| N6 | Accepted, fixed: canonical IDs | `cf47f30` | `TestN6ApprovalsCompareCanonicalIDs` |
+| N7 | Accepted, fixed for the ledger file store; the offline readers used by `fdirctl` still open operator-supplied export files by path, which is accepted because they only read exports and verification does not trust them | `cf47f30` | `TestN7FileStoreRefusesUnsafeFiles`, `TestN7OneStorePerFileSet` |
+| N8 | Accepted, fixed | `20b3ca8` | `TestRound2RedactionN8`, `TestWholeWordKeysDoNotOverRedact` |
+| N9 | Accepted, fixed: fullwidth forms folded; other compatibility characters make strict checks fail closed | `44a78e0` | `TestFullwidthAndCompatibilityForms`, `FuzzDNEquivalence` |
+| N10 | Accepted, fixed | `12e19fc` | `TestIntervalMustFitInsideLease`, `TestEveryTickRenewsTheLease` |
+| N11 | Accepted, fixed | `20b3ca8` | `TestRound2FIFONeverBlocks` |
+| N12 | Accepted, fixed: intents govern their permit rules' scope by default | `12e19fc` | `TestDriftDefaultGovernsFromPermitRules` |
+| N13 | Accepted, fixed | `cf47f30` | `TestN13OnCheckpointDoesNotRecurse`, `TestN13DeliveryIsSerializedAndSurvivesPanic` |
+| N14 | Accepted, fixed: new `internal/flightaudit` and eight flight catalog actions | `cf47f30`, `36178c9` | `TestEveryFlightEventTypeMapsToAValidAuditEvent`, `TestFlightActionsInCatalog` |
+| N15 | Accepted, fixed; zero-width joiners stay allowed in names (needed by several scripts) and are neutralized in SIEM output | `cf47f30`, `36178c9` | `TestN15InvisibleCharactersRejected`, `TestJoinersAllowedInTextButNeutralizedInSIEMOutput` |
+| N16 | Accepted, fixed: `--key-id` and consistent key IDs | `cf47f30` | `TestN16SingleKeyNeedsConsistentKeyIDs`, `TestVerifyKeyID` |
+| N17 | Accepted, fixed | `b8d2d94` | tools-manifest tests in `scripts/tests/` |
+| N18 | Accepted, fixed: scanning happens before the ledger lock | `cf47f30` | `TestN18ScanCostIsOutsideTheLock` |
+| Info items | Accepted, fixed (`OPTIONS *`, hard-linked secrets, single server clock, exact `FD_CI_ENABLED` message, fdlint additions, verified head as anchor) | `20b3ca8`, `b8d2d94`, `cf47f30` | `TestRound2OptionsStarGoesThroughMiddleware`, `TestRound2HardLinkedSecretRejected`, `bypass_test.go` |
+| Round-1 #3 residual | Accepted, fixed | `12e19fc` | `TestResumeRechecksPromotionEligibility` |

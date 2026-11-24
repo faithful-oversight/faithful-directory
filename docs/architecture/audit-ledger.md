@@ -229,7 +229,7 @@ Each replacement is recorded in `privacy.redactions`, an array omitted when empt
 
 The scanners are heuristics and a safety net, not a license to put secrets in messages. Control characters, bidirectional controls (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C), U+2028, U+2029, C1 controls and invisible format characters (zero-width characters (`U+200B` to `U+200F`, `U+2060` to `U+2064`), `U+FEFF`, the soft hyphen `U+00AD`, other category Cf characters and tag characters `U+E0000` to `U+E007F`) are rejected in text fields; CEF and LEEF write a space for each of them if a hand-built event carries one.
 
-Approval rules compare identifiers in canonical form (`audit.CanonicalID`: trimmed, GUID braces and `urn:uuid:` removed, letters case-folded), so `U-ADMIN`, `u-admin ` and an upper-case GUID are the same person as the actor, the person acted for (including `delegated_by`), a data subject or another approver.
+Approval rules compare identifiers in canonical form (`audit.CanonicalID`: trimmed, GUID braces and `urn:uuid:` removed, letters case-folded), so `U-ADMIN`, `u-admin` with a trailing space and an upper-case GUID are the same person as the actor, the person acted for (including `delegated_by`), a data subject or another approver.
 
 The secret scan runs in `Build` and in `Validate`, and `Append` runs `Validate` before it takes the ledger lock; the lock covers sequencing, hashing and writing only. Scan cost is linear in event size (about 1 MB per second on a hostile event) and delays only the caller that sent the event.
 

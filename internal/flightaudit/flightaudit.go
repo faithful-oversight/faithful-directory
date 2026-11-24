@@ -85,30 +85,6 @@ func (s *Sink) Emit(ctx context.Context, ev flight.Event) error {
 	return nil
 }
 
-const gateEntry = "flight.gate"
-
-const stepEntry = "flight.step"
-
-// Proposed lists the catalog entries that would give the events without an
-// exact action their own identity. The key is the flight event type.
-var Proposed = map[flight.EventType]string{
-	flight.EventFlightApproved:     "flight.approve (API Activity, Update, severity low, request-level approval; target flight)",
-	flight.EventFlightReleased:     "flight.release (API Activity, Update, severity low; pairs with flight.hold)",
-	flight.EventFlightResumed:      "flight.resume (API Activity, Update, severity low)",
-	flight.EventFlightDenied:       "flight.deny (API Activity, status denied, severity medium)",
-	flight.EventStepApplying:       stepEntry + " (API Activity, Update, status pending or success or failure; target flight, step ID in message)",
-	flight.EventStepApplied:        stepEntry,
-	flight.EventStepFailed:         stepEntry,
-	flight.EventStepVerified:       stepEntry,
-	flight.EventStepRolledBack:     stepEntry,
-	flight.EventStepIrreversible:   stepEntry,
-	flight.EventRollbackStarted:    "flight.rollback.start (API Activity, status pending, severity high)",
-	flight.EventRollbackVerified:   "flight.rollback.verify (API Activity, severity high)",
-	flight.EventRollbackUnverified: "flight.rollback.verify (status failure, severity high)",
-	flight.EventGatesEvaluated:     gateEntry + " (API Activity, Read, severity informational; high volume, consider a sampling retention class)",
-	flight.EventMetricsFailed:      gateEntry + " (status failure)",
-}
-
 type shape struct {
 	action   audit.Action
 	status   audit.Status
@@ -126,22 +102,22 @@ func Mapping(t flight.EventType) (audit.Action, bool) {
 
 var shapes = map[flight.EventType]shape{
 	flight.EventFlightCreated:      {audit.ActionFlightCreate, audit.StatusSuccess, 0, "flight created"},
-	flight.EventFlightDenied:       {audit.ActionFlightStage, audit.StatusDenied, 0, "flight.denied"},
-	flight.EventFlightApproved:     {audit.ActionFlightStage, audit.StatusSuccess, 0, "flight.approved"},
+	flight.EventFlightDenied:       {audit.ActionFlightDeny, audit.StatusDenied, 0, "flight.denied"},
+	flight.EventFlightApproved:     {audit.ActionFlightApprove, audit.StatusSuccess, 0, "flight.approved"},
 	flight.EventFlightHeld:         {audit.ActionFlightHold, audit.StatusSuccess, 0, "flight held"},
-	flight.EventFlightReleased:     {audit.ActionFlightHold, audit.StatusSuccess, 0, "flight.released (hold lifted)"},
-	flight.EventFlightResumed:      {audit.ActionFlightStage, audit.StatusSuccess, 0, "flight.resumed"},
-	flight.EventStepApplying:       {audit.ActionFlightStage, audit.StatusPending, 0, "flight.step.applying"},
-	flight.EventStepApplied:        {audit.ActionFlightStage, audit.StatusSuccess, 0, "flight.step.applied"},
-	flight.EventStepFailed:         {audit.ActionFlightStage, audit.StatusFailure, audit.SeverityMedium, "flight.step.failed"},
-	flight.EventStepVerified:       {audit.ActionFlightStage, audit.StatusSuccess, 0, "flight.step.verified"},
-	flight.EventStepRolledBack:     {audit.ActionFlightRollback, audit.StatusSuccess, 0, "flight.step.rolled_back"},
-	flight.EventStepIrreversible:   {audit.ActionFlightRollback, audit.StatusSuccess, audit.SeverityMedium, "flight.step.irreversible (no inverse, not undone)"},
-	flight.EventRollbackStarted:    {audit.ActionFlightRollback, audit.StatusPending, 0, "flight.rollback.started"},
-	flight.EventRollbackVerified:   {audit.ActionFlightRollback, audit.StatusSuccess, 0, "flight.rollback.verified"},
-	flight.EventRollbackUnverified: {audit.ActionFlightRollback, audit.StatusFailure, audit.SeverityCritical, "flight.rollback.unverified"},
-	flight.EventGatesEvaluated:     {audit.ActionFlightStage, audit.StatusSuccess, 0, "flight.gates.evaluated"},
-	flight.EventMetricsFailed:      {audit.ActionFlightStage, audit.StatusFailure, audit.SeverityMedium, "flight.metrics.failed"},
+	flight.EventFlightReleased:     {audit.ActionFlightRelease, audit.StatusSuccess, 0, "flight.released (hold lifted)"},
+	flight.EventFlightResumed:      {audit.ActionFlightResume, audit.StatusSuccess, 0, "flight.resumed"},
+	flight.EventStepApplying:       {audit.ActionFlightStep, audit.StatusPending, 0, "flight.step.applying"},
+	flight.EventStepApplied:        {audit.ActionFlightStep, audit.StatusSuccess, 0, "flight.step.applied"},
+	flight.EventStepFailed:         {audit.ActionFlightStep, audit.StatusFailure, audit.SeverityMedium, "flight.step.failed"},
+	flight.EventStepVerified:       {audit.ActionFlightStep, audit.StatusSuccess, 0, "flight.step.verified"},
+	flight.EventStepRolledBack:     {audit.ActionFlightStep, audit.StatusSuccess, 0, "flight.step.rolled_back"},
+	flight.EventStepIrreversible:   {audit.ActionFlightStep, audit.StatusSuccess, audit.SeverityMedium, "flight.step.irreversible (no inverse, not undone)"},
+	flight.EventRollbackStarted:    {audit.ActionFlightRollbackStart, audit.StatusPending, 0, "flight.rollback.started"},
+	flight.EventRollbackVerified:   {audit.ActionFlightRollbackCheck, audit.StatusSuccess, 0, "flight.rollback.verified"},
+	flight.EventRollbackUnverified: {audit.ActionFlightRollbackCheck, audit.StatusFailure, audit.SeverityCritical, "flight.rollback.unverified"},
+	flight.EventGatesEvaluated:     {audit.ActionFlightGate, audit.StatusSuccess, 0, "flight.gates.evaluated"},
+	flight.EventMetricsFailed:      {audit.ActionFlightGate, audit.StatusFailure, audit.SeverityMedium, "flight.metrics.failed"},
 }
 
 func shapeFor(ev flight.Event) (shape, bool) {

@@ -74,9 +74,6 @@ func TestEveryFlightEventTypeMapsToAValidAuditEvent(t *testing.T) {
 			if _, ok := Mapping(typ); !ok {
 				t.Fatalf("flight event type %q has no audit mapping", typ)
 			}
-			if typ != flight.EventFlightCreated && typ != flight.EventFlightTransition && typ != flight.EventFlightHeld && Proposed[typ] == "" {
-				t.Fatalf("%q has no proposed catalog entry documented", typ)
-			}
 			for _, variant := range []func(*flight.Event){
 				func(*flight.Event) {},
 				func(e *flight.Event) { e.Actor = "" },
@@ -123,7 +120,14 @@ func TestTransitionsMapToTheExactCatalogActions(t *testing.T) {
 	}
 	for typ, want := range map[flight.EventType]audit.Action{
 		flight.EventFlightCreated: audit.ActionFlightCreate, flight.EventFlightHeld: audit.ActionFlightHold,
-		flight.EventFlightReleased: audit.ActionFlightHold, flight.EventRollbackStarted: audit.ActionFlightRollback,
+		flight.EventFlightReleased: audit.ActionFlightRelease, flight.EventFlightApproved: audit.ActionFlightApprove,
+		flight.EventFlightResumed: audit.ActionFlightResume, flight.EventFlightDenied: audit.ActionFlightDeny,
+		flight.EventStepApplying: audit.ActionFlightStep, flight.EventStepApplied: audit.ActionFlightStep,
+		flight.EventStepFailed: audit.ActionFlightStep, flight.EventStepVerified: audit.ActionFlightStep,
+		flight.EventStepRolledBack: audit.ActionFlightStep, flight.EventStepIrreversible: audit.ActionFlightStep,
+		flight.EventRollbackStarted: audit.ActionFlightRollbackStart, flight.EventRollbackVerified: audit.ActionFlightRollbackCheck,
+		flight.EventRollbackUnverified: audit.ActionFlightRollbackCheck,
+		flight.EventGatesEvaluated:     audit.ActionFlightGate, flight.EventMetricsFailed: audit.ActionFlightGate,
 	} {
 		if got, ok := Mapping(typ); !ok || got != want {
 			t.Fatalf("%s -> %s", typ, got)
@@ -145,6 +149,18 @@ func TestDeniedStatusFailureAndSeverity(t *testing.T) {
 	p, err := s.Map(sample(flight.EventStepApplying))
 	if err != nil || p.Status != audit.StatusPending {
 		t.Fatalf("%v %+v", err, p)
+	}
+	for typ, want := range map[flight.EventType]audit.Status{
+		flight.EventStepApplying: audit.StatusPending, flight.EventStepApplied: audit.StatusSuccess, flight.EventStepFailed: audit.StatusFailure,
+		flight.EventStepVerified: audit.StatusSuccess, flight.EventStepRolledBack: audit.StatusSuccess, flight.EventStepIrreversible: audit.StatusSuccess,
+		flight.EventRollbackStarted: audit.StatusPending, flight.EventRollbackVerified: audit.StatusSuccess,
+		flight.EventRollbackUnverified: audit.StatusFailure, flight.EventGatesEvaluated: audit.StatusSuccess,
+		flight.EventMetricsFailed: audit.StatusFailure, flight.EventFlightDenied: audit.StatusDenied,
+	} {
+		ae, err := s.Map(sample(typ))
+		if err != nil || ae.Status != want {
+			t.Fatalf("%s: %v %v", typ, err, ae.Status)
+		}
 	}
 	// Denied with no error text still carries a reason.
 	ev := sample(flight.EventFlightDenied)

@@ -13,13 +13,12 @@
 //
 // # Catalog fit
 //
-// The catalog has flight.create, flight.stage, flight.promote,
-// flight.rollback and flight.hold. Transitions map exactly. Approval, hold
-// release, resume, denial, step-level and gate events have no catalog action
-// of their own, so they use the closest action and carry the specific event in
-// the message (the "flight.approved:" style prefix) and in flight_stage. The
-// catalog entries proposed for them are listed in the report that accompanied
-// this package and in Proposed.
+// Each event type maps to one catalog action: transitions to flight.stage,
+// flight.promote or flight.rollback by target stage; create, hold, approve,
+// release, resume and deny to their own actions; step events to flight.step;
+// rollback start and verification to flight.rollback.start and
+// flight.rollback.verify; gate evaluation and metrics failures to flight.gate.
+// The status of each mapping is one the catalog accepts for that action.
 //
 // # Failure semantics
 //
