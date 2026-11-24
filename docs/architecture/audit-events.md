@@ -1,6 +1,6 @@
 # Audit events (schema `fd.audit.v1`)
 
-- Status: **[DRAFTED]** 2026-11-22, revision 4 (revision 2 applied all 14 gaps from the requirements matrix; revision 3 added the server-process actions and the shared correlation-ID rule; revision 4 adds flight detail actions and `privacy.redactions`). Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
+- Status: **[DRAFTED]** 2026-11-22, revision 5 (revision 5 adds principle 7 and `privacy.escapes`; revision 2 applied all 14 gaps from the requirements matrix; revision 3 added the server-process actions and the shared correlation-ID rule; revision 4 adds flight detail actions and `privacy.redactions`). Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
 - Filip's direction (2026-11-22): verbose audit logs where it counts most, and logging that meets at least the baseline requirements of the ten most common compliance frameworks (PCI DSS, SOX, SOC 2, California privacy law and others).
 
 Faithful Directory supports these requirements. It does not make an organization compliant. Control references appear by identifier only.
@@ -13,6 +13,7 @@ Faithful Directory supports these requirements. It does not make an organization
 4. **One event per state change, plus one per denied attempt.** Reads of sensitive data (secrets, audit logs, bulk exports) are logged too.
 5. **Tamper-evident.** Every event is chained into the ledger (`seq`, `prev_hash`, `hash`) before delivery. Delivery is at-least-once, so receivers deduplicate on `event_id`.
 6. **Failure is visible.** If the ledger cannot be written, the action fails closed. Delivery backlog is itself monitored and logged.
+7. **Never refuse an event for its content; refuse only for its structure.** Directory data is whatever people typed into it, so an audit event must be recordable whatever names, descriptions or error text it carries. `Build` transforms unsafe content instead of rejecting it, and records every transformation: secrets are redacted (`privacy.redactions`); control, bidi and invisible characters in text are replaced by visible escapes such as `\u{200B}` (`privacy.escapes`, same shape); truncation happens last, after redaction and escaping, so a transformed value always fits. `Validate` rejects only structural problems: unknown actions, missing or mistyped required fields, impossible combinations (for example self-approval), malformed identifiers and integrity errors. A transformation never removes text outside the matched span, so attacker-supplied text cannot erase other evidence in the same field.
 
 ## 2. Envelope
 
