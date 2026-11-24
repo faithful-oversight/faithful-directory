@@ -123,49 +123,21 @@ func ValidatePersonalPaths(paths []string) error {
 
 func personalDataPath(i int) string { return "privacy.personal_data[" + itoa(i) + "]" }
 
-// shapeKey turns every array index (a number or "*") into "#", so paths that
-// can only overlap share a key.
-func shapeKey(segs []string) []string {
-	out := make([]string, len(segs))
-	for i, s := range segs {
-		if _, ok := arrayIndex(s, math.MaxInt); ok || s == "*" {
-			s = "#"
-		}
-		out[i] = s
-	}
-	return out
-}
-
-// firstOverlap returns the index of a path that overlaps an earlier one in
-// sorted order, or -1. Sorting by shape puts every pair that can overlap next
-// to each other (equal shapes, or an ancestor followed by its descendants), so
-// the scan is O(n log n) comparisons of whole paths plus pairwise checks
-// inside runs of equal shape.
+// firstOverlap returns the index of the later path in the first pair that
+// overlaps, or -1. ValidatePersonalPaths caps the list at maxPersonalPaths
+// before calling this, so the pairwise scan is at most 2,016 comparisons and
+// stays simple enough to be obviously correct: "*" matches any segment,
+// including field names under a change's before or after, which rules out
+// shortcuts that sort paths by shape.
 func firstOverlap(split [][]string) int {
-	n := len(split)
-	order := make([]int, n)
-	shapes := make([][]string, n)
-	for i := range split {
-		order[i], shapes[i] = i, shapeKey(split[i])
-	}
-	slices.SortFunc(order, func(a, b int) int { return slices.Compare(shapes[a], shapes[b]) })
-	var open []int // earlier paths whose shape is a prefix of the current one
-	for _, j := range order {
-		for len(open) > 0 && !isSegmentPrefix(shapes[open[len(open)-1]], shapes[j]) {
-			open = open[:len(open)-1]
-		}
-		for _, i := range open {
+	for j := 1; j < len(split); j++ {
+		for i := range j {
 			if pathsOverlap(split[i], split[j]) {
-				return max(i, j)
+				return j
 			}
 		}
-		open = append(open, j)
 	}
 	return -1
-}
-
-func isSegmentPrefix(a, b []string) bool {
-	return len(a) <= len(b) && slices.Equal(a, b[:len(a)])
 }
 
 // personalPathProblem returns what is wrong with one path, or "".
