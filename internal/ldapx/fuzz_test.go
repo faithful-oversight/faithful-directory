@@ -178,10 +178,16 @@ func FuzzDNEquivalence(f *testing.F) {
 			alt = "OU=" + EscapeDNValue(fullwidth(v)) + ",DC=corp"
 		}
 		p, err := ParseDN(plain)
+		if errors.Is(err, ErrTooLong) {
+			return // documented structural limit; not an equivalence failure
+		}
 		if err != nil {
 			t.Fatalf("plain %q: %v", plain, err)
 		}
 		a, err := ParseDN(alt)
+		if errors.Is(err, ErrTooLong) {
+			return
+		}
 		if err != nil {
 			t.Fatalf("alt %q: %v", alt, err)
 		}

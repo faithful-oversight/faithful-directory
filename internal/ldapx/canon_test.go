@@ -322,9 +322,37 @@ func TestAmbiguousNonASCIIComparison(t *testing.T) {
 	if ok, err := IsDescendantOfStrict(mustDN(t, "CN=x,OU=Other,DC=corp"), mustDN(t, "OU=Tier0,DC=corp")); ok || err != nil {
 		t.Fatalf("ascii: %v %v", ok, err)
 	}
-	// A non-letter non-ASCII difference is not ambiguous by this rule.
-	if ok, err := EqualStrict(mustDN(t, "OU=a\u2019b"), mustDN(t, "OU=ab")); ok || err != nil {
-		t.Fatalf("punctuation: %v %v", ok, err)
+	// Non-ASCII digits, dashes, the middle dot and U+2019 are ambiguous too (R5-6).
+	for _, p := range []struct{ parent, child string }{
+		{"OU=Tier0", "OU=Tier\u0660"},
+		{"OU=Tier0", "OU=Tier\u06f0"},
+		{"OU=Tier0", "OU=Tier\u0966"},
+		{"OU=Tier0-Admins", "OU=Tier0\u2010Admins"},
+		{"OU=Tier0-Admins", "OU=Tier0\u2011Admins"},
+		{"OU=Tier0-Admins", "OU=Tier0\u2013Admins"},
+		{"OU=Tier0Admins", "OU=Tier0\u00b7Admins"},
+		{"OU=O'Brien", "OU=O\u2019Brien"},
+		{"OU=ab", "OU=a\u2019b"},
+	} {
+		for _, swap := range []bool{false, true} {
+			par, ch := p.parent, p.child
+			if swap {
+				par, ch = ch, par
+			}
+			child := mustDN(t, "CN=x,"+ch+",DC=corp")
+			if ok, err := IsDescendantOfStrict(child, mustDN(t, par+",DC=corp")); ok || !errors.Is(err, ErrAmbiguousComparison) {
+				t.Errorf("%q vs %q: %v %v", ch, par, ok, err)
+			}
+			if ok, err := EqualStrict(mustDN(t, ch), mustDN(t, par)); ok || !errors.Is(err, ErrAmbiguousComparison) {
+				t.Errorf("EqualStrict %q vs %q: %v %v", ch, par, ok, err)
+			}
+		}
+	}
+	// Identical pairs with such characters are fine.
+	for _, v := range []string{"O\u2019Brien", "Tier\u0660", "a\u00b7b", "a\u2013b"} {
+		if ok, err := IsDescendantOfStrict(mustDN(t, "CN=x,OU="+v+",DC=corp"), mustDN(t, "OU="+v+",DC=corp")); !ok || err != nil {
+			t.Errorf("identical %q: %v %v", v, ok, err)
+		}
 	}
 	// Leaf RDNs are never examined.
 	for _, leaf := range []string{"CN=T\u00eder0", "CN=Wei\u00df", "OU=\u0130", "CN=\u0906"} {

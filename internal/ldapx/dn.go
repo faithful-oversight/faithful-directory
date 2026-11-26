@@ -240,7 +240,7 @@ func checkRDNs(rdns []RDN) error {
 // RDNs are simply unequal. Otherwise every component of both is compared and:
 //   - ErrNonCanonical is returned if any component cannot be canonicalized;
 //   - ErrAmbiguousComparison is returned if a pair of components differs after
-//     canonicalization and either side contains a non-ASCII letter (see
+//     canonicalization and either side contains any non-ASCII character (see
 //     IsDescendantOfStrict).
 //
 // Callers must treat an error as "deny".
@@ -262,7 +262,8 @@ func EqualStrict(a, b DN) (bool, error) {
 
 // checkAmbiguity compares two equally long RDN lists pairwise. A pair that is
 // canonically identical is fine, whatever it contains. A pair that differs
-// while either side holds a non-ASCII letter is ambiguous: AD's name
+// while either side holds any non-ASCII character (letter, digit, dash,
+// punctuation or symbol) is ambiguous: AD's name
 // comparison treats some different spellings as equal (for example Müller and
 // Muller, Meißner and Meissner, İ and I, ı and i; Microsoft KB 938447), and the
 // standard library cannot reproduce those rules, so "different" cannot be
@@ -271,15 +272,15 @@ func checkAmbiguity(x, y []RDN) error {
 	for i := range x {
 		cx, _ := x[i].canon()
 		cy, _ := y[i].canon()
-		if cx != cy && (hasNonASCIILetter(cx) || hasNonASCIILetter(cy)) {
+		if cx != cy && (hasNonASCII(cx) || hasNonASCII(cy)) {
 			return fmt.Errorf("%w: %q vs %q", ErrAmbiguousComparison, clip(x[i].String()), clip(y[i].String()))
 		}
 	}
 	return nil
 }
 
-func hasNonASCIILetter(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool { return r >= utf8.RuneSelf && unicode.IsLetter(r) })
+func hasNonASCII(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r >= utf8.RuneSelf })
 }
 
 // strictBelow implements the Strict descendant checks. Only the components
@@ -313,12 +314,13 @@ func strictBelow(child, parent DN, orSelf bool) (bool, error) {
 // of child are never examined. It returns:
 //   - ErrNonCanonical if a compared component cannot be canonicalized;
 //   - ErrAmbiguousComparison if a compared pair of components differs after
-//     canonicalization and either side contains a non-ASCII letter. AD treats
+//     canonicalization and either side contains any non-ASCII character (letters, but also
+//     digits, Unicode dashes, the middle dot and U+2019). AD treats
 //     some different spellings as equal (Müller = Muller, Meißner = Meissner;
 //     KB 938447) and this package cannot reproduce those rules, so a "not
 //     under" answer would be untrustworthy. Pairs that are canonically
 //     identical, non-ASCII included, are fine, as are pairs that differ but
-//     are pure ASCII.
+//     are pure ASCII on both sides.
 //
 // Callers must treat any error as "deny"; the boolean is false whenever err is
 // non-nil.

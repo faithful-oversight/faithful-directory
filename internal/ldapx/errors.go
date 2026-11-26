@@ -30,7 +30,7 @@ var (
 	// a security comparison cannot be trusted. Callers must deny.
 	ErrNonCanonical = errors.New("ldapx: DN component cannot be canonicalized")
 	// ErrAmbiguousComparison reports compared DN components that differ
-	// canonically while a non-ASCII letter is involved, so AD might consider
+	// canonically while any non-ASCII character is involved, so AD might consider
 	// them equal. Callers must deny and compare by objectGUID or server DN.
 	ErrAmbiguousComparison = errors.New("ldapx: DN comparison is ambiguous for non-ASCII names")
 	// ErrInvalidGUID reports a malformed GUID.
