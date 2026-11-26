@@ -677,6 +677,10 @@ func isInvisibleRune(r rune) bool {
 	switch {
 	case r >= 0x200b && r <= 0x200f, r >= 0x2060 && r <= 0x2064, r == 0xfeff, r == 0x00ad, r >= 0xe0000 && r <= 0xe007f:
 		return true
+	case r == 0x034f, r >= 0x180b && r <= 0x180f, r == 0x115f, r == 0x1160, r == 0x3164, r == 0xffa0, r == 0x2800:
+		// The combining grapheme joiner, the Mongolian variation selectors,
+		// the Hangul fillers and the braille blank print as nothing or as space.
+		return true
 	}
 	return unicode.Is(unicode.Cf, r)
 }

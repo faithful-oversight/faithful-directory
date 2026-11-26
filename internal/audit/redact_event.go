@@ -124,6 +124,44 @@ func cutRunes(s string, n int) string {
 // maxCutBack is the most cutText moves a cut back: for a rune boundary or a marker.
 const maxCutBack = 64
 
+// inputBound is the most of a free-text field that is read at all: four times
+// its limit. Redaction and escaping cost time in proportion to what they read,
+// and the field is cut at its limit afterwards. Other fields are not bounded
+// here; they are refused when too long (structure) or are change values, which
+// the event size limit bounds.
+func inputBound(path string, keepWS bool) int {
+	if keepWS || !isFreeTextPath(path) {
+		return int(^uint(0) >> 1)
+	}
+	return 4 * limitFor(path)
+}
+
+// cutAndRescan cuts s to lim bytes and scans the cut again until the text is
+// stable. A cut can create a match that the whole text did not have (a key ID
+// that needs a boundary after it, a hash that needs a non-hex character, a
+// date cut into something that looks like a password); that match is
+// redacted, which can lengthen the text, which is cut again. If it will not
+// settle, the field becomes one marker of the kind that kept matching.
+func cutAndRescan(s string, lim int, c textClass) string {
+	for range 16 {
+		s = cutText(s, lim)
+		redacted, _ := redactText(s, c)
+		if redacted == s {
+			return s
+		}
+		s = redacted
+		if len(s) <= lim {
+			if again, _ := redactText(s, c); again == s {
+				return s
+			}
+		}
+	}
+	if fs := scanText(s, c); len(fs) > 0 {
+		return "[" + redactedPrefix + fs[0].Pattern + "]"
+	}
+	return cutText(s, lim)
+}
+
 // isFreeTextPath reports the fields whose length is content, not structure:
 // prose and display names. Identifiers, distinguished names and enumerations
 // are structure: one that is too long is refused, not cut.
@@ -193,7 +231,12 @@ func sanitizeEvent(e Event, red *Redactor) (Event, error) {
 	w := newClaimWalker()
 	w.object(root, "", false)
 	for p := range s.cut {
-		w.escs[Redaction{Path: p, Kind: escapeTruncated}] = struct{}{}
+		// Later steps can shorten a text that was cut (a truncated value whose
+		// tail became a marker): the cut is claimed only where the final text
+		// still reaches the limit, which is all Validate can check.
+		if w.lens[p] >= limitFor(p)-maxCutBack {
+			w.escs[Redaction{Path: p, Kind: escapeTruncated}] = struct{}{}
+		}
 	}
 	reds, escs := claimList(w.reds), claimList(w.escs)
 	if len(reds) == 0 && len(escs) == 0 && !s.changed {
@@ -295,14 +338,19 @@ type sanitizer struct {
 func (s *sanitizer) text(v, path string, keepWS bool) string {
 	in := len(v)
 	out := v
+	if bound := inputBound(path, keepWS); len(out) > bound {
+		out = cutRunes(out, bound) // bounded work: the field is cut at its limit below anyway
+	}
 	if strings.Contains(out, "[REDACTED:") {
 		out = strings.ReplaceAll(out, "[REDACTED:", `[REDACTED\:`)
 	}
 	out, _ = redactText(out, classOfPath(path))
 	out = escapeText(out, keepWS)
 	if lim := limitFor(path); !keepWS && len(out) > lim && (in <= lim || isFreeTextPath(path)) {
-		out = cutText(out, lim)
-		s.cut[path] = struct{}{}
+		out = cutAndRescan(out, lim, classOfPath(path))
+		if len(out) >= lim-maxCutBack {
+			s.cut[path] = struct{}{} // recorded when the stored text still shows a cut at the limit
+		}
 	}
 	if out != v {
 		s.changed = true

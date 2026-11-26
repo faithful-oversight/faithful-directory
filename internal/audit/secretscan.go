@@ -139,7 +139,7 @@ var (
 	pemBeginRe  = regexp.MustCompile(`-{5}BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-{5}`)
 	basicAuthRe = regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/_-]{12,}={0,2})`)
 	// The key words of key=value credentials. "pw" must stand alone.
-	kvKeyRe       = regexp.MustCompile(`(?i)(?:passw(?:or)?d|pwd|passphrase|passcode|secret|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|\btoken|private[_-]?key|\bpw)\s*([=:])\s*`)
+	kvKeyRe       = regexp.MustCompile(`(?i)(?:passw(?:or)?d|pwd|passphrase|passcode|secret|api[_-]?key|access[_-]?token|auth[_-]?token|token|private[_-]?key|\bpw)\s*([=:])\s*`)
 	passwordWordR = regexp.MustCompile(`(?i)\b(?:passw(?:or)?d|pwd|passcode|passphrase|pw)\b`)
 )
 
@@ -260,7 +260,11 @@ const maxValueScan = 256
 // password. Already-replaced values and masks ("****") do not count.
 func assignmentSpans(s string) [][2]int {
 	var out [][2]int
+	last := 0 // keywords inside a value already taken are skipped, so the scan stays linear
 	for _, m := range kvKeyRe.FindAllStringSubmatchIndex(s, -1) {
+		if m[0] < last {
+			continue
+		}
 		colon := s[m[2]:m[3]] == ":"
 		start, end, quoted := valueSpan(s, m[1], colon)
 		if start < 0 {
@@ -313,12 +317,13 @@ func valueSpan(s string, pos int, colon bool) (start, end int, quoted bool) {
 			return pos + 1, pos + 1 + i, true
 		}
 		// No closing quote or bracket: the value is the word after the opening one.
-		pos, window = pos+1, window[1:]
+		pos++
 	}
 	stop := " \t\r\n\"'"
 	if !colon {
 		stop += "&"
 	}
+	window = s[pos:] // a bare value is read whole, however long: no tail of a long password is left
 	i := strings.IndexAny(window, stop)
 	if i < 0 {
 		i = len(window)
@@ -658,7 +663,7 @@ func redactText(s string, c textClass) (string, []string) {
 // so "pass<soft hyphen>word=" is the keyword it looks like; line breaks and
 // the line separators become one space. orig is nil when the view is s.
 func scanView(s string) (view string, orig []int) {
-	if firstUnsafe(s, false) == "" && !strings.Contains(s, `\u{`) {
+	if firstUnsafe(s, false) == "" && !strings.Contains(s, `\u{`) && !strings.ContainsFunc(s, isViewOnlyInvisible) {
 		return s, nil
 	}
 	var b strings.Builder
@@ -692,7 +697,14 @@ func unsafeAt(s string, i int) (r rune, width int, unsafe bool) {
 		}
 	}
 	r, width = utf8.DecodeRuneInString(s[i:])
-	return r, width, escapeKindOf(r) != ""
+	return r, width, escapeKindOf(r) != "" || isViewOnlyInvisible(r)
+}
+
+// isViewOnlyInvisible reports characters that print as nothing but stay in
+// the stored text, and that detection must look through: the joiners (names in
+// several scripts need them) and the variation selectors (emoji need them).
+func isViewOnlyInvisible(r rune) bool {
+	return r == 0x200c || r == 0x200d || (r >= 0xfe00 && r <= 0xfe0f) || (r >= 0xe0100 && r <= 0xe01ef)
 }
 
 // isBreakSpace reports the characters that separate words in the view.

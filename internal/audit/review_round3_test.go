@@ -848,6 +848,11 @@ func FuzzR4BuildNeverRefuses(f *testing.F) {
 	f.Add(strings.Repeat("\x01", 1500), uint8(132))
 	f.Add(strings.Repeat("\u200b", 700), uint8(129))
 	f.Add(strings.Repeat("x", 1020)+"pwd=abc123def", uint8(128))
+	// A cut that creates a match (R5-1): the key ID, the hash pair and the date.
+	f.Add(strings.Repeat("y", maxMessageBytes-20)+"ASIA"+"ABCDEFGHIJKLMNOPQ rest", uint8(128))
+	f.Add(strings.Repeat("y", maxMessageBytes-65)+strings.Repeat("a", 32)+":"+strings.Repeat("b", 33)+" rest", uint8(128))
+	f.Add(strings.Repeat("y", maxMessageBytes-18)+"password: 2026-12-31T23:59:59Z more", uint8(128))
+	f.Add(strings.Repeat("n", maxStringBytes-24)+"Basic dXNlcjpwYXNzd29yZA"+"xyz rest", uint8(1))
 	f.Fuzz(func(t *testing.T, s string, which uint8) {
 		s = cutRunes(s, 2048)
 		if !utf8.ValidString(s) || strings.ContainsRune(s, utf8.RuneError) {
@@ -968,5 +973,147 @@ func TestOverLimitFreeTextIsCutNotRefused(t *testing.T) {
 	b.Target(Target{Type: TargetUser, UID: "t2", Name: "n", DN: "CN=" + long + ",DC=corp,DC=example"})
 	if _, err := b.Build(NewManualClock(testEpoch)); err == nil {
 		t.Error("a DN over the limit was accepted")
+	}
+}
+
+// R5-1: a cut can create a match the whole text did not have; the cut text is
+// scanned again, so Build redacts it instead of Validate refusing it.
+func TestR5_1CutTextIsScannedAgain(t *testing.T) {
+	t.Parallel()
+	tails := []string{
+		"ASIA" + "ABCDEFGHIJKLMNOPQ" + " rest of the sentence",
+		strings.Repeat("a", 32) + ":" + strings.Repeat("b", 33) + " rest",
+		"nt hash " + strings.Repeat("c", 33) + " rest",
+		"password: 2026-12-31T23:59:59Z and more",
+		"pwd=,CN=Foo,OU=Staff more",
+		"secret: P90D more",
+		"max pwd age: 42.00:00:00 more",
+		"Bearer abcdefghijklmnop more",
+		"AKIAABCDEFGHIJKLMNOPQRSTUV more",
+		"lm hash " + strings.Repeat("a", 40) + " more",
+		strings.Repeat("0", 32) + ":" + strings.Repeat("f", 40) + " more",
+		"aws sk " + strings.Repeat("A", 39) + "-more",
+	}
+	fields := map[string]func(*Builder, string){
+		"message":       func(b *Builder, s string) { b.Message(s) },
+		"status_detail": func(b *Builder, s string) { b.Outcome(StatusFailure, "E1", s) },
+		"justification": func(b *Builder, s string) {
+			a := b.authz
+			a.Justification = s
+			b.Authz(a)
+		},
+	}
+	for fname, set := range fields {
+		for _, tail := range tails {
+			for k := 1; k < len(tail); k += 3 {
+				b := r3Builder(t)
+				set(b, strings.Repeat("y", limitForField(fname)-k)+tail)
+				e, err := b.Build(NewManualClock(testEpoch))
+				if err != nil {
+					t.Fatalf("%s: cut keeping %q refused: %v", fname, tail[:k], err)
+				}
+				if err := Validate(e); err != nil {
+					t.Fatalf("%s: %v", fname, err)
+				}
+			}
+		}
+	}
+	// A display name: a Basic token that decodes only after the cut.
+	tok := "dXNlcjpwYXNzd29yZA"
+	for pad := range 4 {
+		name := strings.Repeat("n", maxStringBytes-len("Basic ")-len(tok)-pad) + "Basic " + tok + "xyz rest"
+		b := r3Builder(t)
+		b.Target(Target{Type: TargetUser, UID: "t2", Name: name, DN: "CN=x,DC=corp,DC=example"})
+		if _, err := b.Build(NewManualClock(testEpoch)); err != nil {
+			t.Errorf("name, pad %d: %v", pad, err)
+		}
+	}
+}
+
+func limitForField(name string) int {
+	switch name {
+	case "message":
+		return maxMessageBytes
+	case "justification":
+		return maxJustifyBytes
+	}
+	return maxStringBytes
+}
+
+// R5-2: characters that print as nothing are looked through when detecting a
+// keyword. Those Build escapes are escaped; the joiners and variation selectors
+// stay literal in the text.
+func TestR5_2InvisibleCharactersDoNotHideKeywords(t *testing.T) {
+	t.Parallel()
+	escaped := []rune{0x034f, 0x115f, 0x1160, 0x3164, 0xffa0, 0x2800, 0x180b, 0x180d}
+	literal := []rune{0x200c, 0x200d, 0xfe0f, 0xfe00, 0xe0100}
+	for _, r := range append(append([]rune{}, escaped...), literal...) {
+		in := "reset done; pass" + string(r) + "word=Sup3rS3cretValue9 for svc"
+		e := r3Build(t, r3Builder(t).Message(in))
+		if strings.Contains(e.Message, "Sup3rS3cret") {
+			t.Errorf("U+%04X hid the keyword: %q", r, e.Message)
+		}
+		isEscaped := !strings.ContainsRune(e.Message, r)
+		wantEscaped := false
+		for _, x := range escaped {
+			wantEscaped = wantEscaped || x == r
+		}
+		if isEscaped != wantEscaped {
+			t.Errorf("U+%04X: escaped=%v want %v (%q)", r, isEscaped, wantEscaped, e.Message)
+		}
+		raw := e
+		raw.Message = in
+		if Validate(raw) == nil && wantEscaped {
+			t.Errorf("U+%04X accepted raw in a hand-built message", r)
+		}
+	}
+	// An emoji with its presentation selector is left alone.
+	if e := r3Build(t, r3Builder(t).Message("heart \u2764\ufe0f ok")); e.Message != "heart \u2764\ufe0f ok" || len(e.Privacy.Escapes) != 0 {
+		t.Errorf("emoji changed: %q %v", e.Message, e.Privacy.Escapes)
+	}
+}
+
+// R5-3: any name that ends in "token" is a credential keyword.
+func TestR5_3CompoundTokenNames(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		"AWS_SESSION_TOKEN=FwoGZXIvYXdzEXAMPLE0123456789", "VAULT_TOKEN=hvs.CAESIEXAMPLE0123", "session_token=EXAMPLE0123456789",
+		"NPM_TOKEN=npm_EXAMPLE0123", "x-token=EXAMPLE0123456789", "apitoken=EXAMPLE0123456789", "csrf_token: Ex4mpleVal" + "ue0123",
+		"refresh_token=EXAMPLE0123456789",
+	} {
+		out, kinds := RedactString(in, true)
+		if len(kinds) == 0 || strings.Contains(out, "EXAMPLE0123") || strings.Contains(out, "Ex4mple") {
+			t.Errorf("%q -> %q", in, out)
+		}
+	}
+	for _, in := range []string{"tokens=abcdefgh1234", "tokenizer=abcdefgh1234", "token ring", "tokens: abc"} {
+		if out, _ := RedactString(in, true); out != in {
+			t.Errorf("%q changed to %q", in, out)
+		}
+	}
+}
+
+// R5-4: free text is cut to a bound before it is read, so work does not grow
+// with an input whose stored size is fixed.
+func TestR5_4FreeTextInputIsBounded(t *testing.T) {
+	t.Parallel()
+	for name, unit := range map[string]string{"kv": "pwd=a ", "phrase": "the password is x ", "plain": "a", "zwsp": "\u200b"} {
+		in := strings.Repeat(unit, (8<<20)/len(unit))
+		start := time.Now()
+		e, err := r3Builder(t).Message(in).Build(NewManualClock(testEpoch))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(e.Message) > maxMessageBytes {
+			t.Errorf("%s: %d bytes stored", name, len(e.Message))
+		}
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: 8 MiB took %v", name, d)
+		}
+	}
+	// A secret longer than the bound that shrinks to a marker is still redacted.
+	e := r3Build(t, r3Builder(t).Message("pwd="+strings.Repeat("Ab1", 3000)))
+	if strings.Contains(e.Message, "Ab1Ab1") {
+		t.Errorf("message = %.80q", e.Message)
 	}
 }
