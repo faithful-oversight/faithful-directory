@@ -413,6 +413,10 @@ The nightly flake stage runs everything three times with a 50 minute limit per p
 `internal/audit` is the slowest package under `-race`. If it grows, raise `-timeout` in
 `scripts/check.sh` and `timeout-minutes` in `ci.yml` together, and update this section.
 
+`internal/audit` takes about 4 minutes under `-race` on a 2-CPU machine. Its secret-scanning
+tests run a sampled matrix by default; `FD_EXHAUSTIVE=1` runs the full matrix, and the
+`nightly-deep` flake step sets it.
+
 ## Gitleaks ignore list
 
 `.gitleaksignore` holds exact fingerprints (`commit:file:rule:line`) of findings in git history

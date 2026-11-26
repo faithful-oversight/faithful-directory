@@ -24,8 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Security
 
 - Fixed every finding from independent security review round 1 (see `docs/reviews/2026-11-22-security-review-round-1.md`): audit verification now fails by default on unsigned tails, the ledger hashes exactly the bytes it writes, secrets are blocked from audit events and logs, resumed flight promotions are re-authorized, concurrent flight runs are excluded by leases, drift covers forbid rules, DN comparison is canonical with strict fail-closed checks, secret files are opened without following symlinks, and `/version` no longer discloses build details.
+- Fixed the findings from security review rounds 2 and 3 (see `docs/reviews/`). A hold no longer turns off automatic flight rollback. Log redaction runs before percent decoding, so encoded secrets stay hidden. Audit events now escape unsafe characters and redact secrets instead of being refused (audit schema principle 7), and `privacy.redactions` and `privacy.escapes` are checked against the content. Strict DN checks look only at the parts they compare. Executors receive a fencing token, and the tools-directory check runs under a clean `PATH`.
 
 ### Changed
 
 - Cleanup from the first full pipeline run: Windows-portable server tests (signal test moved to a Unix-only file), lint findings fixed across the core packages, REUSE annotations for `go.mod` and the Cedar golden files, Markdown code-fence languages, Vale wording and vocabulary fixes, and CI now also runs on pushes to `integration/**`.
 - `scripts/check.sh` reports a stage that skipped its tool or network host as `SKIP`, never `PASS`.
+- Audit schema revision 6 defines the `privacy.escapes` kinds. `secrets.trusted_dirs` allows symlinked secret and key files, as Kubernetes and certbot create them, inside trusted directories.

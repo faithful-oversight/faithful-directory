@@ -338,6 +338,8 @@ jobs:
           tools: lychee
       - name: Flake detection (three shuffled runs with the race detector)
         run: scripts/check.sh flake
+        env:
+          FD_EXHAUSTIVE: "1"
       - name: Every link, including external ones
         run: scripts/check.sh links
         env:

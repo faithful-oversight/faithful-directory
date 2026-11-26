@@ -28,6 +28,9 @@
 # shellcheck disable=SC2329
 
 set -euo pipefail
+# Never leave Python bytecode in the tree: compiled test constants can hold the
+# synthetic secrets that the tests assemble at run time, and gitleaks dir scans them.
+export PYTHONDONTWRITEBYTECODE=1
 # Until the tools directory has been verified, nothing from it may run. Work with a
 # system-only PATH (and no external commands) first; the caller's PATH comes back below.
 CALLER_PATH="$PATH"

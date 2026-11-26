@@ -360,4 +360,25 @@ Each of these is kept verbatim (`TestR3d_N5Messages`):
 
 | Finding | Disposition | Fix commit | Proving test |
 |---|---|---|---|
-| All | Accepted | in progress | in progress |
+| R3-1 | Fixed | 82254b2 | `TestRound3PercentDecodingNeverWeakensRedaction`, `TestRound3DecodeDoesNotRewriteOrdinaryText`, `FuzzRedactionNeverLeaks` |
+| R3-2 | Fixed | 307022d | `TestMetricsBlipThenBreachStillRollsBack`, `TestOperatorHoldThenBreachStillRollsBack`, `TestHeldWatchKeepsEvaluatingAndRollsBackOnBreach`, `TestHungMetricsSourceDoesNotBlockOperatorRollback` |
+| R3-3 | Fixed | b9109d9 | `TestR3_3RawErrorTextBuilds`, `TestR3_3EscapesShape`, `TestR3_3JoinersStayLiteral`, `TestR3_3EscapedEventIsAppended` |
+| R3-4 | Fixed | b9109d9 | `TestR3_4NoKeywordBudget` |
+| R3-5 | Fixed (identity fields use only self-delimiting patterns) | b9109d9 | `TestR3_5RedactionStaysInsideTheSecret` |
+| R3-6 | Fixed | 0fe8572 | `TestStrictChecksOnlyComparedComponents` |
+| R3-7 | Fixed | b9109d9 | `TestR3_7TransformedValuesFit` |
+| R3-8 | Fixed | b9109d9 | `TestR3_8AppendWorksOnACopy` |
+| R3-9 | Fixed | b9109d9 | `TestR3_9CloseSignsEverything`, `TestR3_9CloseRacingAppenders` |
+| R3-10 | Fixed | b9109d9 | `TestR3_10RedactionUnderAttributePath` |
+| R3-11 | Fixed | 307022d | `TestTimedOutPreemptRequestIsCleared`, `TestNextClaimClearsStalePreemptRequest` |
+| R3-12 | Fixed | 307022d | `TestReservedIdentityCannotCreateOrApprove`, `TestSystemAndHumanActorsNeverShareAUID` |
+| R3-13 | Fixed | 307022d | `TestIntentIDValidation`, `TestMalformedIntentIDIsOmittedNotFatal`, `TestIntentIDRuleMatchesFlight` |
+| R3-14 | Fixed | 39824de | `test_a_planted_bash_in_the_tools_directory_cannot_run_the_check` |
+| R3-15 | Fixed | b9109d9 | `TestR3_15ClaimsAreChecked` |
+| R3-16 | Fixed | b9109d9 | `TestR3_16IdleLedgerQuiesces` |
+| R3-17 | Fixed | b9109d9 | `TestR3_17ADCSAttributes` |
+| R3-18 | Deferred to Phase 1 (Info; heuristic free-text gaps) | — | — |
+| R3-19 | Deferred to Phase 1 (Info) | — | — |
+| R3-20 | Fixed (fencing token `Flight.LeaseEpoch`) | 307022d | `TestFencingTokenOfStaleRunIsLower` |
+| R3-21 | Fixed (absolute targets, no `.`/`..`, resolved venv dir) | 39824de | `scripts/tests/test_check_sh.py` symlink cases |
+| R3-22 | Fixed (64 KiB cap) | 82254b2 | `TestRound3RedactionCostIsBounded`, `TestRound3RedactionCostDoesNotGrowPastCap` |
