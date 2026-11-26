@@ -464,9 +464,10 @@ func TestN6ApprovalsCompareCanonicalIDs(t *testing.T) {
 	}
 }
 
-// N15: invisible format characters are rejected in text fields, and the
-// encoders neutralize them in hand-built events.
-func TestN15InvisibleCharactersRejected(t *testing.T) {
+// N15 and R3-3: invisible format characters are written as visible escapes by
+// Build, refused by Validate when raw, and neutralized by the encoders in
+// hand-built events.
+func TestN15InvisibleCharactersEscaped(t *testing.T) {
 	t.Parallel()
 	clock := NewManualClock(testEpoch)
 	var chars []rune
@@ -482,13 +483,24 @@ func TestN15InvisibleCharactersRejected(t *testing.T) {
 	chars = append(chars, 0xfeff, 0x00ad, 0x180e, 0x206a, 0x206f, 0xfff9, 0xfffb, 0xe0000, 0xe0001, 0xe0041, 0xe007f)
 	for _, r := range chars {
 		name := fmt.Sprintf("U+%04X", r)
-		if _, err := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate)).Message("ad" + string(r) + "min").Build(clock); err == nil {
-			t.Errorf("%s accepted in message", name)
+		e, err := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate)).Message("ad" + string(r) + "min").Build(clock)
+		if err != nil {
+			t.Errorf("%s: message refused: %v", name, err)
+		} else if strings.ContainsRune(e.Message, r) || !strings.Contains(e.Message, escapeFor(r)) || !hasEscape(e, "message", escapeKindOf(r)) {
+			t.Errorf("%s: message %q not escaped (%v)", name, e.Message, e.Privacy.Escapes)
 		}
 		b := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate))
 		b.Actor(Actor{Type: ActorUser, UID: "u-admin", Name: "ad" + string(r) + "min", Auth: &ActorAuth{Method: "pw"}})
-		if _, err := b.Build(clock); err == nil {
-			t.Errorf("%s accepted in actor.name", name)
+		got, err := b.Build(clock)
+		if err != nil {
+			t.Errorf("%s: actor.name refused: %v", name, err)
+		} else if strings.ContainsRune(got.Actor.Name, r) || !hasEscape(got, "actor.name", escapeKindOf(r)) {
+			t.Errorf("%s: actor.name %q not escaped", name, got.Actor.Name)
+		}
+		raw := buildSample(t, testDefaults(), clock, ActionUserUpdate)
+		raw.Message = "ad" + string(r) + "min"
+		if Validate(raw) == nil {
+			t.Errorf("%s accepted raw in a hand-built message", name)
 		}
 	}
 	for _, ok := range []string{"Jörg Müller", "日本語のユーザー", "Zoë 🙂", "naïve café", "Ada Lovelace", "Mehr" + string(rune(0x200c)) + "dad", "👩" + string(rune(0x200d)) + "💻"} {
@@ -610,40 +622,49 @@ func TestN4RoutineTextIsNeverBlockedOrChanged(t *testing.T) {
 	}
 }
 
-// N4: a display name chosen by a user must not block admin actions on that
-// user: the credential-looking part is replaced and the event is recorded.
+// N4 and R3-5: a display name chosen by a user must not block admin actions on
+// that user. A self-delimiting secret in it (a token) is replaced in place; a
+// credential-looking phrase or assignment is a name, and is kept as it is, so
+// that nobody can use a name to rewrite the rest of the field.
 func TestN4UserControlledNameIsRedactedNotBlocking(t *testing.T) {
 	t.Parallel()
 	clock := NewManualClock(testEpoch)
-	const hostile = "pw: Tr0ub4dor&3 (ask me)"
+	const phrase = "pw: Tr0ub4dor&3 (ask me)"
+	token := fakeGitHubToken()
 	for _, act := range []Action{ActionUserUpdate, ActionUserDelete, ActionUserDisable} {
 		spec, ok := DefaultCatalog().Lookup(act)
 		if !ok {
 			continue
 		}
 		b := sampleBuilder(testDefaults(), spec)
-		b.targets = []Target{{Type: TargetUser, UID: "t1", Name: hostile, DN: "CN=x,DC=corp,DC=example"}}
+		b.targets = []Target{{Type: TargetUser, UID: "t1", Name: "Ada " + token + " (ask me)", DN: "CN=x,DC=corp,DC=example"}}
 		e, err := b.Build(clock)
 		if err != nil {
 			t.Fatalf("%s: a hostile display name blocked the action: %v", act, err)
 		}
-		if got, want := e.Targets[0].Name, "pw: [REDACTED:secret-assignment] (ask me)"; got != want {
+		if got, want := e.Targets[0].Name, "Ada [REDACTED:github-token] (ask me)"; got != want {
 			t.Errorf("%s: name = %q, want %q", act, got, want)
 		}
-		if want := []Redaction{{Path: "targets[0].name", Kind: "secret-assignment"}}; !equalRedactions(e.Privacy.Redactions, want) {
+		if want := []Redaction{{Path: "targets[0].name", Kind: "github-token"}}; !equalRedactions(e.Privacy.Redactions, want) {
 			t.Errorf("%s: redactions = %+v", act, e.Privacy.Redactions)
 		}
 		for i, out := range outputsOf(t, e) {
-			if strings.Contains(out, "Tr0ub4dor") {
-				t.Errorf("%s: output %d keeps the password", act, i)
+			if strings.Contains(out, token) {
+				t.Errorf("%s: output %d keeps the token", act, i)
 			}
+		}
+		b = sampleBuilder(testDefaults(), spec)
+		b.targets = []Target{{Type: TargetUser, UID: "t1", Name: phrase, DN: "CN=x,DC=corp,DC=example"}}
+		e, err = b.Build(clock)
+		if err != nil || e.Targets[0].Name != phrase || len(e.Privacy.Redactions) != 0 {
+			t.Errorf("%s: a phrase in a name is a name: %v %q %v", act, err, e.Targets[0].Name, e.Privacy.Redactions)
 		}
 	}
 	// The same through the actor's own name.
 	b := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate))
-	b.Actor(Actor{Type: ActorUser, UID: "u-admin", Name: hostile, Auth: &ActorAuth{Method: "pw"}})
+	b.Actor(Actor{Type: ActorUser, UID: "u-admin", Name: "Ada " + token, Auth: &ActorAuth{Method: "pw"}})
 	e, err := b.Build(clock)
-	if err != nil || e.Actor.Name != "pw: [REDACTED:secret-assignment] (ask me)" {
+	if err != nil || e.Actor.Name != "Ada [REDACTED:github-token]" {
 		t.Fatalf("actor name: %v %q", err, e.Actor.Name)
 	}
 }
@@ -660,7 +681,7 @@ func TestN4SecretsAreRedactedInPlace(t *testing.T) {
 	}{
 		{"quoted password", `temporary password "Winter2026!" issued`, `temporary password "[REDACTED:password-phrase]" issued`, "password-phrase"},
 		{"bracketed password", `temporary password [Winter2026!] issued`, `temporary password [[REDACTED:password-phrase]] issued`, "password-phrase"},
-		{"base64 with equals", `temp password: V2ludGVyMjAyNiE=`, `temp password: [REDACTED:secret-assignment]`, "secret-assignment"},
+		{"base64 with equals", "temp password: " + fakeBasicPassword(), `temp password: [REDACTED:secret-assignment]`, "secret-assignment"},
 		{"is", `the password is Winter2026!`, `the password is [REDACTED:password-phrase]`, "password-phrase"},
 		{"next word", `bind failed for svc with password Winter2026!`, `bind failed for svc with password [REDACTED:password-phrase]`, "password-phrase"},
 		{"colon pw", `pw: Tr0ub4dor&3 for the kiosk`, `pw: [REDACTED:secret-assignment] for the kiosk`, "secret-assignment"},
@@ -674,12 +695,9 @@ func TestN4SecretsAreRedactedInPlace(t *testing.T) {
 		{"basic", `Authorization: Basic dXNlcjpXaW50ZXIyMDI2IQ==`, `Authorization: Basic [REDACTED:basic-auth]`, "basic-auth"},
 		{"url", `fetched ldap://svc:Hunter2Hunter2@dc01.corp.example/dc=x`, `fetched ldap://svc:[REDACTED:url-credentials]@dc01.corp.example/dc=x`, "url-credentials"},
 		{"aws", `key AKIAIOSFODNN7EXAMPLE rotated`, `key [REDACTED:aws-access-key-id] rotated`, "aws-access-key-id"},
-		{"pem", "key -----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END RSA PRIVATE KEY----- done", `key [REDACTED:pem-private-key] done`, "pem-private-key"},
+		{"pem", "key " + fakePEM() + " done", `key [REDACTED:pem-private-key] done`, "pem-private-key"},
 	}
 	for _, c := range free {
-		if strings.Contains(c.in, "\n") {
-			continue // a PEM has line breaks, which message text may not; it is covered below
-		}
 		e, err := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate)).Message(c.in).Build(clock)
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
@@ -700,8 +718,7 @@ func TestN4SecretsAreRedactedInPlace(t *testing.T) {
 		}
 	}
 	// A PEM inside a change value (line breaks are allowed there): the whole key goes.
-	pem := //nolint:gosec // G101: a fake key for the scanner
-		"-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END RSA PRIVATE KEY-----"
+	pem := fakePEM()
 	e, err := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate)).Change("notes", OpReplace, "x", "key "+pem+" end").Build(clock)
 	if err != nil {
 		t.Fatal(err)
@@ -777,7 +794,8 @@ func TestN4ValidateChecksRedactions(t *testing.T) {
 	t.Parallel()
 	clock := NewManualClock(testEpoch)
 	good := buildSample(t, testDefaults(), clock, ActionUserUpdate)
-	good.Privacy.Redactions = []Redaction{{Path: "message", Kind: "jwt"}, {Path: "changes[3].after", Kind: "password-phrase"}, {Path: "$", Kind: "overflow"}}
+	good.Message = "token [REDACTED:jwt] and [REDACTED:password-phrase]"
+	good.Privacy.Redactions = []Redaction{{Path: "message", Kind: "jwt"}, {Path: "message", Kind: "password-phrase"}}
 	if err := Validate(good); err != nil {
 		t.Fatalf("a well-formed record: %v", err)
 	}
@@ -837,14 +855,27 @@ func TestN4RedactionListIsBounded(t *testing.T) {
 	if strings.Contains(err.Error(), "redactions") {
 		t.Fatalf("redactions made the event fail: %v", err)
 	}
-	g := &treeRedactor{found: map[Redaction]struct{}{}}
-	root := map[string]any{"privacy": map[string]any{}}
-	for i := range maxRedactions + 50 {
-		root[fmt.Sprintf("f%d", i)] = jwt
+	// Past the bound the lists end with one overflow entry, and Validate accepts it.
+	e := buildSample(t, testDefaults(), clock, ActionUserUpdate)
+	e.Targets = nil
+	for i := range maxTargets {
+		e.Targets = append(e.Targets, Target{Type: TargetUser, Name: jwt, DN: jwt, UID: jwt + itoa(i)})
 	}
-	g.object(root, "", false)
-	if len(g.found) < maxRedactions {
-		t.Fatalf("setup: %d findings", len(g.found))
+	for i := range 200 {
+		e.Changes = append(e.Changes, Change{Attribute: "a" + itoa(i), Operation: OpAdd, Before: jwt, After: jwt})
+	}
+	got, err := sanitizeEvent(e, DefaultRedactor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := got.Privacy.Redactions
+	if len(l) != maxRedactions || l[len(l)-1].Kind != kindOverflow || l[len(l)-1].Path != "$" {
+		t.Fatalf("redactions: %d entries, last %+v", len(l), l[len(l)-1])
+	}
+	var p problems
+	validateRedactions(&p, "privacy.redactions", l, redactionKinds)
+	if len(p.list) != 0 {
+		t.Fatalf("shape: %v", p.list)
 	}
 }
 

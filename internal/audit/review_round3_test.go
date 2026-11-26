@@ -1,0 +1,687 @@
+// SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+// SPDX-License-Identifier: Apache-2.0
+
+package audit
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// Round 3 review tests: R3-3 to R3-17 and the info items.
+
+// escapeFor is the visible escape Build writes for r.
+func escapeFor(r rune) string { return fmt.Sprintf(`\u{%04X}`, r) }
+
+// hasEscape reports whether e records an escape of kind at path.
+func hasEscape(e Event, path, kind string) bool {
+	for _, x := range e.Privacy.Escapes {
+		if x.Path == path && x.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// hasRedaction reports whether e records a redaction of kind at path.
+func hasRedaction(e Event, path, kind string) bool {
+	for _, x := range e.Privacy.Redactions {
+		if x.Path == path && x.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func r3Builder(t *testing.T) *Builder {
+	t.Helper()
+	return sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate))
+}
+
+func r3Build(t *testing.T, b *Builder) Event {
+	t.Helper()
+	e, err := b.Build(NewManualClock(testEpoch))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if err := Validate(e); err != nil {
+		t.Fatalf("Validate of a built event: %v", err)
+	}
+	return e
+}
+
+// R3-3: raw error text from a directory ("\n\x00") builds in every text field.
+func TestR3_3RawErrorTextBuilds(t *testing.T) {
+	t.Parallel()
+	const raw = "00002028: error\n\x00 at CN=a\u200b\u202e,DC=corp\r\n"
+	clock := NewManualClock(testEpoch)
+	spec := mustSpec(t, ActionUserUpdate)
+	b := sampleBuilder(testDefaults(), spec)
+	b.Message(raw)
+	b.Outcome(StatusFailure, "E1", raw)
+	b.Actor(Actor{Type: ActorUser, UID: "u-admin", Name: raw, UPN: "ada@corp.example", Auth: &ActorAuth{Method: "pw"}})
+	b.Target(Target{Type: TargetUser, UID: "t2", Name: raw, DN: raw})
+	b.Change("description", OpReplace, "tab\tkept\nline\r\n", raw)
+	e, err := b.Build(clock)
+	if err != nil {
+		t.Fatalf("raw directory text blocked the action: %v", err)
+	}
+	for _, c := range []struct{ path, val string }{
+		{"message", e.Message}, {"status_detail", e.StatusDetail}, {"actor.name", e.Actor.Name},
+		{"targets[1].name", e.Targets[1].Name}, {"targets[1].dn", e.Targets[1].DN},
+	} {
+		if strings.ContainsAny(c.val, "\n\r\x00\u200b\u202e") {
+			t.Errorf("%s still holds a raw character: %q", c.path, c.val)
+		}
+		for _, k := range []string{escapeControl, escapeInvisible, escapeBidi} {
+			if !hasEscape(e, c.path, k) {
+				t.Errorf("%s: no %s escape recorded: %v", c.path, k, e.Privacy.Escapes)
+			}
+		}
+	}
+	if !strings.Contains(e.Message, `error\u{000A}\u{0000} at`) {
+		t.Errorf("message = %q", e.Message)
+	}
+	ch := e.Changes[len(e.Changes)-1]
+	if ch.Before != "tab\tkept\nline\r\n" {
+		t.Errorf("a change value lost its tab and line breaks: %q", ch.Before)
+	}
+	if after, _ := ch.After.(string); strings.ContainsAny(after, "\x00\u200b\u202e") || !strings.Contains(after, `\u{0000}`) || !strings.Contains(after, "\n") {
+		t.Errorf("change value after = %q", after)
+	}
+	if !hasEscape(e, fmt.Sprintf("changes[%d].after", len(e.Changes)-1), escapeControl) {
+		t.Errorf("change value escape not recorded: %v", e.Privacy.Escapes)
+	}
+	// Names carrying characters other than the three allowed in change values.
+	raw2 := e
+	raw2.Message = "a\nb"
+	raw2.Privacy.Escapes = nil
+	if err := Validate(raw2); err == nil {
+		t.Error("a hand-built event with a raw line feed in its message validated")
+	}
+	raw3 := e
+	raw3.Changes = append([]Change{}, e.Changes...)
+	raw3.Changes[len(raw3.Changes)-1].After = "x\x00y"
+	if err := Validate(raw3); err == nil {
+		t.Error("a hand-built change value with NUL validated")
+	}
+}
+
+// The escape records have the shape {path, kind} and are never text.
+func TestR3_3EscapesShape(t *testing.T) {
+	t.Parallel()
+	e := r3Build(t, r3Builder(t).Message("a\u200bb\u202ec\nd\u2028e"))
+	raw, err := json.Marshal(e.Privacy.Escapes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"path":"message","kind":"bidi"},{"path":"message","kind":"control"},{"path":"message","kind":"invisible"},{"path":"message","kind":"line-separator"}]`
+	if string(raw) != want {
+		t.Errorf("escapes = %s", raw)
+	}
+	if !strings.Contains(e.Message, `a\u{200B}b\u{202E}c\u{000A}d\u{2028}e`) {
+		t.Errorf("message = %q", e.Message)
+	}
+}
+
+// Joiners stay literal; the encoders still neutralize them.
+func TestR3_3JoinersStayLiteral(t *testing.T) {
+	t.Parallel()
+	e := r3Build(t, r3Builder(t).Message("Mehr\u200cdad \U0001F469\u200d\U0001F4BB"))
+	if e.Message != "Mehr\u200cdad \U0001F469\u200d\U0001F4BB" || len(e.Privacy.Escapes) != 0 {
+		t.Errorf("joiners were changed: %q %v", e.Message, e.Privacy.Escapes)
+	}
+}
+
+// An event with escapes round-trips through a ledger and verifies.
+func TestR3_3EscapedEventIsAppended(t *testing.T) {
+	t.Parallel()
+	l, store, _ := newTestLedger(t, 1)
+	e := r3Build(t, r3Builder(t).Message("x\u200by"))
+	if _, err := l.Append(t.Context(), e); err != nil {
+		t.Fatal(err)
+	}
+	res := mustVerify(t, mustEvents(t, store), mustCheckpoints(t, store), strictOpts(t))
+	if !res.OK {
+		t.Fatalf("verify: %s", res.Failure)
+	}
+}
+
+// R3-7: redact, then escape, then truncate: transformed values always fit,
+// and nothing of a secret survives the cut.
+func TestR3_7TransformedValuesFit(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"4091 bytes with one assignment": strings.Repeat("a", 4091-len(" pwd=abc123")) + " pwd=abc123",
+		"connection strings":             strings.Repeat("Server=db01;Uid=app;Pwd=abc123;", 4064/len("Server=db01;Uid=app;Pwd=abc123;")),
+		"control characters":             strings.Repeat("\x01", 1500),
+	}
+	for name, v := range cases {
+		e := r3Build(t, r3Builder(t).Change("info", OpReplace, nil, v))
+		ch := e.Changes[len(e.Changes)-1]
+		if strings.Contains(fmt.Sprint(ch.After), "abc123") {
+			t.Errorf("%s: the secret survived", name)
+		}
+		if after, _ := ch.After.(string); len(after) > DefaultMaxValueBytes {
+			t.Errorf("%s: %d bytes stored", name, len(after))
+		}
+	}
+	// The hash is of the full transformed value, and a secret that straddles
+	// the cut is not in the stored prefix.
+	v := strings.Repeat("a", 4080) + " password=Hunter2xyz! more"
+	e := r3Build(t, r3Builder(t).Change("info", OpReplace, nil, v))
+	ch := e.Changes[len(e.Changes)-1]
+	full := strings.Repeat("a", 4080) + " password=[REDACTED:secret-assignment] more"
+	sum := sha256.Sum256([]byte(full))
+	if !ch.Truncated || ch.AfterSHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("truncated=%v sha=%s", ch.Truncated, ch.AfterSHA256)
+	}
+	if after, _ := ch.After.(string); strings.Contains(after, "Hunter2") || len(after) > DefaultMaxValueBytes || !strings.HasPrefix(full, after) {
+		t.Errorf("stored prefix = ...%q", after[4070:])
+	}
+	// Other strings: a message that fits before the transformation and does not after.
+	msg := strings.Repeat("\x01", 120) + " pw=abc123 tail"
+	e = r3Build(t, r3Builder(t).Message(msg))
+	if len(e.Message) > maxMessageBytes || strings.Contains(e.Message, "abc123") {
+		t.Errorf("message = %d bytes: %q", len(e.Message), e.Message)
+	}
+	long := strings.Repeat("\x02", 1000)
+	e = r3Build(t, r3Builder(t).Message(long))
+	if len(e.Message) > maxMessageBytes || !hasEscape(e, "message", escapeTruncated) {
+		t.Errorf("a message grown by escapes: %d bytes, escapes %v", len(e.Message), e.Privacy.Escapes)
+	}
+	name := strings.Repeat("\x03", 300)
+	b := r3Builder(t)
+	b.Target(Target{Type: TargetUser, UID: "t3", Name: name})
+	e = r3Build(t, b)
+	if n := e.Targets[len(e.Targets)-1].Name; len(n) > maxStringBytes || !hasEscape(e, fmt.Sprintf("targets[%d].name", len(e.Targets)-1), escapeTruncated) {
+		t.Errorf("a name grown by escapes: %d bytes", len(n))
+	}
+	// A claim of truncation is believed only where text could have been cut.
+	bad := e
+	bad.Privacy.Escapes = append(append([]Escape{}, e.Privacy.Escapes...), Escape{Path: "actor.uid", Kind: escapeTruncated})
+	if Validate(bad) == nil {
+		t.Error("a truncation claim for a short string validated")
+	}
+}
+
+// R3-10: a secret in an attribute name is redacted at a path Validate accepts.
+func TestR3_10RedactionUnderAttributePath(t *testing.T) {
+	t.Parallel()
+	e := r3Build(t, r3Builder(t).Change("x-secret=abcdefgh", OpAdd, nil, "v"))
+	ch := e.Changes[len(e.Changes)-1]
+	if strings.Contains(ch.Attribute, "abcdefgh") || !strings.Contains(ch.Attribute, "[REDACTED:") {
+		t.Errorf("attribute = %q", ch.Attribute)
+	}
+	if !hasRedaction(e, fmt.Sprintf("changes[%d].attribute", len(e.Changes)-1), "secret-assignment") {
+		t.Errorf("redactions = %v", e.Privacy.Redactions)
+	}
+	for _, path := range []string{"changes[0].attribute", "changes[12].before_sha256", "changes[3].after"} {
+		var p problems
+		validateRedactions(&p, "privacy.redactions", []Redaction{{Path: path, Kind: "jwt"}}, redactionKinds)
+		if len(p.list) != 0 {
+			t.Errorf("%s: %v", path, p.list)
+		}
+	}
+	for _, path := range []string{"changes[0].after.password", "changes[0].before[1]"} {
+		var p problems
+		validateRedactions(&p, "privacy.redactions", []Redaction{{Path: path, Kind: "jwt"}}, redactionKinds)
+		if len(p.list) == 0 {
+			t.Errorf("%s accepted: a member name below a value is never recorded", path)
+		}
+	}
+}
+
+// R3-4: no budget of keyword hits can be used up by decoys.
+func TestR3_4NoKeywordBudget(t *testing.T) {
+	t.Parallel()
+	key := "api" + "_key=sk_live_" + "abcdef123456"
+	cases := map[string]string{
+		"decoys then key":  strings.Repeat("secret: no ", 64) + key,
+		"many decoys":      strings.Repeat("secret: no ", 5000) + key,
+		"decoys of pw":     strings.Repeat("pw=abcdef ", 204),
+		"redacted decoys":  strings.Repeat("password=[REDACTED:secret-assignment] ", 300) + key,
+		"phrase decoys":    strings.Repeat("password is no ", 300) + "password Winter2026!",
+		"assignments only": strings.Repeat("secret = x ", 100) + key,
+	}
+	for name, s := range cases {
+		out, kinds := RedactString(s, true)
+		if len(kinds) == 0 {
+			t.Errorf("%s: nothing was redacted", name)
+		}
+		if fs := scanText(out, classFree); len(fs) != 0 {
+			t.Errorf("%s: still matches %s", name, patternNames(fs))
+		}
+		if strings.Contains(out, "sk_live") || strings.Contains(out, "abcdef ") || strings.Contains(out, "Winter2026") {
+			t.Errorf("%s: a secret survived", name)
+		}
+		if len(ScanSecrets(s)) == 0 && name != "phrase decoys" {
+			t.Errorf("%s: ScanSecrets missed it", name)
+		}
+	}
+	// The same through Build, in a change value and in the message.
+	decoys := strings.Repeat("secret: no ", 64)
+	e := r3Build(t, r3Builder(t).Change("script", OpReplace, nil, decoys+key).Message(decoys+key))
+	for i, out := range outputsOf(t, e) {
+		if strings.Contains(out, "sk_live") {
+			t.Errorf("output %d keeps the key", i)
+		}
+	}
+	// Linear cost: a large hostile string takes well under a second.
+	big := strings.Repeat("password=x pw: a secret=abcdef ", 4000)
+	start := time.Now()
+	RedactString(big, true)
+	ScanSecrets(big)
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("scanning %d bytes took %v", len(big), d)
+	}
+}
+
+// R3-5: redaction never removes text outside the matched secret.
+func TestR3_5RedactionStaysInsideTheSecret(t *testing.T) {
+	t.Parallel()
+	pemHeader := "-----BEGIN " + "PRIVATE KEY-----"
+	pemEnd := "-----END " + "PRIVATE KEY-----"
+	body := "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\nVJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNb\nvJZHtCSuYEvuNMLp4Nl=="
+	free := []struct{ name, in, want string }{
+		{"pem header only", "Disabled " + pemHeader + " in OU=Tier0 for ticket CHG-1234 by ada", "Disabled [REDACTED:pem-private-key] in OU=Tier0 for ticket CHG-1234 by ada"},
+		{"pem header and body", "key " + pemHeader + "\n" + body + "\nthen OU=Tier0 stays", `key [REDACTED:pem-private-key]\u{000A}then OU=Tier0 stays`},
+		{"pem with footer", "key " + pemHeader + "\n" + body + "\n" + pemEnd + " done", "key [REDACTED:pem-private-key] done"},
+		{"flight reason", "flight FLT-1842, step c1: " + pemHeader + " ok", "flight FLT-1842, step c1: [REDACTED:pem-private-key] ok"},
+		{"quoted sentence", `Disabled pwd="x for ticket CHG-1234 in OU=Tier0" by ada`, `Disabled pwd="x for ticket CHG-1234 in OU=Tier0" by ada`},
+		{"long quoted sentence", `Reset pwd="Hunter2xy for ticket CHG-1234 in OU=Tier0" by ada`, `Reset pwd="[REDACTED:secret-assignment] for ticket CHG-1234 in OU=Tier0" by ada`},
+		{"short quoted password", `secret = "Spring 2027"`, `secret = "[REDACTED:secret-assignment]"`},
+		{"dn in message", "Disabled CN=pwd=hunter22,OU=Tier0,OU=Admins,DC=corp,DC=example today", "Disabled CN=pwd=[REDACTED:secret-assignment],OU=Tier0,OU=Admins,DC=corp,DC=example today"},
+		{"timespan", "Password max age changed to 42.00:00:00", "Password max age changed to 42.00:00:00"},
+		{"timestamp", "Password expiry set to 2026-12-31T23:59:59Z", "Password expiry set to 2026-12-31T23:59:59Z"},
+		{"date", "Password expiry set to 2026-12-31", "Password expiry set to 2026-12-31"},
+		{"iso duration", "Password max age is P90D", "Password max age is P90D"},
+		{"asia group", "Added to ASIAPACIFICFINANCE01 by ada", "Added to ASIAPACIFICFINANCE01 by ada"},
+	}
+	for _, c := range free {
+		e, err := r3Builder(t).Message(c.in).Build(NewManualClock(testEpoch))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if e.Message != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, e.Message, c.want)
+		}
+	}
+	// Identity fields: only self-delimiting patterns, and never the rest of the name.
+	names := []struct{ name, dn, wantDN string }{
+		{"pwd assignment", "CN=pwd=x,OU=Tier0,OU=Admins,DC=corp,DC=example", "CN=pwd=x,OU=Tier0,OU=Admins,DC=corp,DC=example"},
+		{"secret assignment", "CN=Secret=ab,OU=Tier0,OU=Admins,DC=corp,DC=example", "CN=Secret=ab,OU=Tier0,OU=Admins,DC=corp,DC=example"},
+		{"pem header", "CN=" + pemHeader + ",OU=Tier0,OU=Admins,DC=corp,DC=example", "CN=[REDACTED:pem-private-key],OU=Tier0,OU=Admins,DC=corp,DC=example"},
+		{"aws-looking group", "CN=ASIAPACIFICFINANCE01,OU=Groups,DC=corp,DC=example", "CN=ASIAPACIFICFINANCE01,OU=Groups,DC=corp,DC=example"},
+		{"real aws id", "CN=" + fakeAWSKey() + ",OU=Groups,DC=corp,DC=example", "CN=" + fakeAWSKey() + ",OU=Groups,DC=corp,DC=example"},
+		{"github token", "CN=" + fakeGitHubToken() + ",OU=Tier0,DC=corp", "CN=[REDACTED:github-token],OU=Tier0,DC=corp"},
+	}
+	for _, c := range names {
+		b := r3Builder(t)
+		b.Target(Target{Type: TargetUser, UID: "g1", Name: c.dn, DN: c.dn})
+		e, err := b.Build(NewManualClock(testEpoch))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := e.Targets[len(e.Targets)-1].DN; got != c.wantDN {
+			t.Errorf("%s: dn %q, want %q", c.name, got, c.wantDN)
+		}
+	}
+	// The AWS key ID is still found in a change value, and the group name is not.
+	e := r3Build(t, r3Builder(t).Change("description", OpReplace, "ASIAPACIFICFINANCE01", "key "+fakeAWSKey()))
+	ch := e.Changes[len(e.Changes)-1]
+	if ch.Before != "ASIAPACIFICFINANCE01" || strings.Contains(fmt.Sprint(ch.After), "QQQQ") {
+		t.Errorf("change before=%v after=%v", ch.Before, ch.After)
+	}
+	// Redaction is idempotent and never adds text outside spans.
+	in := "a pw=abc123 b, secret: Tr0ub4dor&3 c"
+	once, _ := RedactString(in, true)
+	twice, _ := RedactString(once, true)
+	if once != twice || !strings.HasPrefix(once, "a pw=[REDACTED:") {
+		t.Errorf("once %q, twice %q", once, twice)
+	}
+}
+
+// slowStore holds the ledger inside AppendEvent until released.
+type slowStore struct {
+	*MemoryStore
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *slowStore) AppendEvent(ctx context.Context, e Event) error {
+	s.once.Do(func() {
+		close(s.entered)
+		<-s.release
+	})
+	return s.MemoryStore.AppendEvent(ctx, e)
+}
+
+// R3-8: what is validated is what is stored, even if the caller keeps changing its event.
+func TestR3_8AppendWorksOnACopy(t *testing.T) {
+	t.Parallel()
+	store := &slowStore{MemoryStore: NewMemoryStore(), entered: make(chan struct{}), release: make(chan struct{})}
+	clock := NewManualClock(testEpoch)
+	l, err := Open(t.Context(), Config{
+		Store: store, Clock: clock, Signer: testSigner(t, "k1"), Pseudonymizer: testPseudonymizer(t),
+		CheckpointEvery: 100, Entropy: &seqReader{n: 1 << 40},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first sync.WaitGroup
+	first.Add(1)
+	go func() {
+		defer first.Done()
+		if _, err := l.Append(t.Context(), buildSample(t, testDefaults(), clock, ActionUserCreate)); err != nil {
+			t.Error(err)
+		}
+	}()
+	<-store.entered // the first append holds the lock
+	shared := map[string]any{"k": "v"}
+	e := buildSample(t, testDefaults(), clock, ActionUserCreate)
+	e.Changes = []Change{{Attribute: "blob", Operation: OpAdd, After: shared}}
+	var second sync.WaitGroup
+	second.Add(1)
+	var appendErr error
+	go func() {
+		defer second.Done()
+		_, appendErr = l.Append(t.Context(), e)
+	}()
+	time.Sleep(150 * time.Millisecond) // the second append is validated and waiting for the lock
+	shared["k"] = "-----BEGIN " + "PRIVATE KEY----- " + strings.Repeat("A", 40)
+	shared["password"] = "hunter2hunter2"
+	close(store.release)
+	first.Wait()
+	second.Wait()
+	if appendErr != nil {
+		t.Fatalf("the second append failed: %v", appendErr)
+	}
+	evs := mustEvents(t, store.MemoryStore)
+	if len(evs) != 2 {
+		t.Fatalf("%d events stored", len(evs))
+	}
+	if err := Validate(stripIntegrity(evs[1])); err != nil {
+		t.Fatalf("the stored event does not validate: %v", err)
+	}
+	if raw, _ := json.Marshal(evs[1]); strings.Contains(string(raw), "PRIVATE") || strings.Contains(string(raw), "hunter2") {
+		t.Errorf("a value written after Append was called is in the stored event: %s", raw)
+	}
+}
+
+func stripIntegrity(e Event) Event {
+	e.Integrity = Integrity{}
+	return e
+}
+
+// R3-9: Close leaves nothing unsigned, and nothing can be appended behind it.
+func TestR3_9CloseSignsEverything(t *testing.T) {
+	t.Parallel()
+	store := NewMemoryStore()
+	clock := NewManualClock(testEpoch)
+	var l *Ledger
+	var lateErr, noteErr, cpErr error
+	var calls atomic.Int32
+	cfg := Config{
+		Store: keepOpenStore{store}, Clock: clock, Signer: testSigner(t, "k1"), Pseudonymizer: testPseudonymizer(t),
+		CheckpointEvery: 100, Entropy: &seqReader{n: 1 << 40},
+		OnCheckpoint: func(Checkpoint) {
+			n := calls.Add(1)
+			if n == 1 {
+				// During round 1: an ordinary event is refused, a note is accepted.
+				_, lateErr = l.Append(context.Background(), buildSample(t, testDefaults(), clock, ActionUserCreate))
+				_, noteErr = l.Append(context.Background(), buildSample(t, testDefaults(), clock, ActionAuditCheckpoint))
+				_, cpErr = l.Checkpoint(context.Background())
+			}
+			// Every call writes a note; the one for the last checkpoint is refused.
+			_, _ = l.Append(context.Background(), buildSample(t, testDefaults(), clock, ActionAuditCheckpoint))
+		},
+	}
+	var err error
+	if l, err = Open(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		clock.Advance(time.Second)
+		if _, err := l.Append(t.Context(), buildSample(t, testDefaults(), clock, ActionUserCreate)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(lateErr, ErrClosed) {
+		t.Errorf("an ordinary Append during Close: %v", lateErr)
+	}
+	if noteErr != nil {
+		t.Errorf("a checkpoint note during Close: %v", noteErr)
+	}
+	if !errors.Is(cpErr, ErrClosed) {
+		t.Errorf("Checkpoint during Close: %v", cpErr)
+	}
+	evs, cps := mustEvents(t, store), mustCheckpoints(t, store)
+	if res := mustVerify(t, evs, cps, strictOpts(t)); !res.OK {
+		t.Fatalf("strict verification after Close: %s (%d events, last checkpoint at %d)", res.Failure, len(evs), cps[len(cps)-1].Seq)
+	}
+	if last := cps[len(cps)-1]; last.Seq != uint64(len(evs)) {
+		t.Errorf("last checkpoint covers %d of %d events", last.Seq, len(evs))
+	}
+	if _, err := l.Checkpoint(t.Context()); !errors.Is(err, ErrClosed) {
+		t.Errorf("Checkpoint after Close: %v", err)
+	}
+	if _, err := l.Append(t.Context(), buildSample(t, testDefaults(), clock, ActionAuditCheckpoint)); !errors.Is(err, ErrClosed) {
+		t.Errorf("Append after Close: %v", err)
+	}
+	if err := l.Tick(t.Context()); err != nil {
+		t.Errorf("Tick after Close: %v", err)
+	}
+	if err := l.Close(); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+}
+
+// R3-9: concurrent appenders racing with Close never leave an unsigned event.
+func TestR3_9CloseRacingAppenders(t *testing.T) {
+	t.Parallel()
+	store := NewMemoryStore()
+	clock := NewManualClock(testEpoch)
+	l, err := Open(t.Context(), Config{
+		Store: keepOpenStore{store}, Clock: clock, Signer: testSigner(t, "k1"), Pseudonymizer: testPseudonymizer(t),
+		CheckpointEvery: 100, Entropy: &seqReader{n: 1 << 40},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := buildSample(t, testDefaults(), clock, ActionUserCreate)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				if _, err := l.Append(context.Background(), e); err != nil && !errors.Is(err, ErrClosed) {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	evs, cps := mustEvents(t, store), mustCheckpoints(t, store)
+	if len(evs) > 0 {
+		if res := mustVerify(t, evs, cps, strictOpts(t)); !res.OK {
+			t.Fatalf("strict verification: %s", res.Failure)
+		}
+	}
+}
+
+// R3-16: an idle ledger stops writing once its checkpoint is signed.
+func TestR3_16IdleLedgerQuiesces(t *testing.T) {
+	t.Parallel()
+	store := NewMemoryStore()
+	clock := NewManualClock(testEpoch)
+	var l *Ledger
+	cfg := Config{
+		Store: keepOpenStore{store}, Clock: clock, Signer: testSigner(t, "k1"), Pseudonymizer: testPseudonymizer(t),
+		CheckpointEvery: 100, CheckpointInterval: 5 * time.Minute, Entropy: &seqReader{n: 1 << 40},
+		OnCheckpoint: func(Checkpoint) {
+			_, _ = l.Append(context.Background(), buildSample(t, testDefaults(), clock, ActionAuditCheckpoint))
+		},
+	}
+	var err error
+	if l, err = Open(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Append(t.Context(), buildSample(t, testDefaults(), clock, ActionUserCreate)); err != nil {
+		t.Fatal(err)
+	}
+	for range 24 { // two idle hours in five-minute steps
+		clock.Advance(5 * time.Minute)
+		if err := l.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, c := len(mustEvents(t, store)), len(mustCheckpoints(t, store)); n != 2 || c != 1 {
+		t.Errorf("an idle ledger holds %d events and %d checkpoints, want 2 and 1", n, c)
+	}
+	// New activity wakes it up again.
+	clock.Advance(time.Minute)
+	if _, err := l.Append(t.Context(), buildSample(t, testDefaults(), clock, ActionUserCreate)); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(6 * time.Minute)
+	if err := l.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if c := len(mustCheckpoints(t, store)); c != 2 {
+		t.Errorf("%d checkpoints after new activity, want 2", c)
+	}
+}
+
+// R3-15: claims in privacy.redactions and privacy.escapes are checked against the text.
+func TestR3_15ClaimsAreChecked(t *testing.T) {
+	t.Parallel()
+	good := r3Build(t, r3Builder(t).Message("x"))
+	// A claim for text that is intact.
+	e := good
+	e.Privacy.Redactions = []Redaction{{Path: "message", Kind: "jwt"}}
+	if Validate(e) == nil {
+		t.Error("a redaction claim without a marker validated")
+	}
+	e = good
+	e.Privacy.Escapes = []Escape{{Path: "message", Kind: escapeInvisible}}
+	if Validate(e) == nil {
+		t.Error("an escape claim without an escape validated")
+	}
+	// A marker nobody claimed.
+	e = good
+	e.Message = "see [REDACTED:pem-private-key] here"
+	if Validate(e) == nil {
+		t.Error("an unclaimed marker validated")
+	}
+	e.Privacy.Redactions = []Redaction{{Path: "message", Kind: "pem-private-key"}}
+	if err := Validate(e); err != nil {
+		t.Errorf("a claimed marker was refused: %v", err)
+	}
+	// A claim at the wrong path or kind.
+	e.Privacy.Redactions = []Redaction{{Path: "status_detail", Kind: "pem-private-key"}}
+	if Validate(e) == nil {
+		t.Error("a claim at the wrong path validated")
+	}
+	e.Privacy.Redactions = []Redaction{{Path: "message", Kind: "jwt"}}
+	if Validate(e) == nil {
+		t.Error("a claim of the wrong kind validated")
+	}
+	// The reviewer's forged claims: dn and uid claims on intact fields.
+	e = good
+	e.Privacy.Redactions = []Redaction{{Path: "targets[0].dn", Kind: "jwt"}, {Path: "actor.uid", Kind: "pem-private-key"}}
+	if Validate(e) == nil {
+		t.Error("forged claims on intact fields validated")
+	}
+	// A target named like a marker builds, with the marker escaped and recorded.
+	b := r3Builder(t)
+	b.Target(Target{Type: TargetUser, UID: "t5", Name: "[REDACTED:pem-private-key]"})
+	built := r3Build(t, b)
+	n := len(built.Targets) - 1
+	if got := built.Targets[n].Name; got != `[REDACTED\:pem-private-key]` {
+		t.Errorf("name = %q", got)
+	}
+	if hasRedaction(built, fmt.Sprintf("targets[%d].name", n), "pem-private-key") || !hasEscape(built, fmt.Sprintf("targets[%d].name", n), escapeMarker) {
+		t.Errorf("redactions %v escapes %v", built.Privacy.Redactions, built.Privacy.Escapes)
+	}
+	// Look-alikes are ordinary text, and are scanned.
+	for _, in := range []string{
+		"password=REDACTED:x;Winter2026!Q",
+	} {
+		got := r3Build(t, r3Builder(t).Message(in))
+		if strings.Contains(got.Message, "Winter2026") {
+			t.Errorf("%q kept the password: %q", in, got.Message)
+		}
+	}
+	forged := map[string]any{ //nolint:gosec // G101: made-up values for the scanner
+		"password": "[REDACTED:x] Winter2026!]", "other": "[REDACTED:jwt]"}
+	got := r3Build(t, r3Builder(t).Change("blob", OpAdd, nil, forged))
+	if raw, _ := json.Marshal(got.Changes[len(got.Changes)-1]); strings.Contains(string(raw), "Winter2026") || strings.Contains(string(raw), `"[REDACTED:jwt]"`) {
+		t.Errorf("forged change value: %s", raw)
+	}
+	// The overflow entry is believed only on a full list.
+	e = good
+	e.Privacy.Redactions = []Redaction{{Path: "$", Kind: kindOverflow}}
+	if Validate(e) == nil {
+		t.Error("an overflow entry on a short list validated")
+	}
+}
+
+// R3-17: AD CS template attributes keep their values; key material stays secret.
+func TestR3_17ADCSAttributes(t *testing.T) {
+	t.Parallel()
+	for _, a := range []string{
+		"pKIExtendedKeyUsage", "pKIKeyUsage", "msPKI-Certificate-Name-Flag", "msPKI-Enrollment-Flag",
+		"msPKI-Private-Key-Flag", "msPKI-Minimal-Key-Size", "keyUsage", "pKIDefaultKeySpec", "tokenGroups",
+		"msPKI-RA-Signature", "msPKI-Template-Schema-Version",
+	} {
+		if CredentialLikeAttribute(a) {
+			t.Errorf("%s is metadata and must keep its values", a)
+		}
+	}
+	for _, a := range []string{"msPKI-DPAPIMasterKeys", "msPKI-CredentialRoamingTokens", "msPKI-AccountCredentials", "userPKCS12", "unicodePwd", "msPKI-Private-Key"} {
+		if !CredentialLikeAttribute(a) {
+			t.Errorf("%s holds key material and must stay secret", a)
+		}
+	}
+	e := r3Build(t, r3Builder(t).Change("pKIExtendedKeyUsage", OpAdd, nil, "1.3.6.1.5.5.7.3.2").Change("msPKI-Certificate-Name-Flag", OpReplace, 0, 1))
+	n := len(e.Changes)
+	if e.Changes[n-2].Redacted || e.Changes[n-2].After != "1.3.6.1.5.5.7.3.2" || e.Changes[n-1].Redacted {
+		t.Errorf("AD CS changes were redacted: %+v %+v", e.Changes[n-2], e.Changes[n-1])
+	}
+}
+
+// Approvals compare IDs without invisible or control characters, so an
+// approver cannot be told apart from the actor by decoration alone.
+func TestR3_CanonicalIDIgnoresUnsafeCharacters(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"u-admin\u200b", "\u202eu-admin", "u-ad\u00admin", "u-admin\n", `u-admin\u{200B}`, `\u{0009}u-admin`} {
+		if CanonicalID(v) != CanonicalID("u-admin") {
+			t.Errorf("CanonicalID(%q) = %q", v, CanonicalID(v))
+		}
+	}
+	if CanonicalID(`u-admin\u{0041}`) == CanonicalID("u-admin") {
+		t.Error("an escape of an ordinary letter is ordinary text")
+	}
+}

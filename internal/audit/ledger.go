@@ -102,6 +102,15 @@ type Ledger struct {
 	failed   error
 	cpErr    error
 	closed   bool
+	// closing is 1 while Close signs the tail (only audit.checkpoint notes may
+	// still be appended, so callbacks can record what they were told) and 2
+	// while it signs those notes (nothing may be appended).
+	closing int
+	// realTail counts the events since the last checkpoint that are not
+	// audit.checkpoint notes. A tail of notes alone is not worth a checkpoint:
+	// signing it would only invite a new note, and an idle ledger would write
+	// a checkpoint and a note at every tick, forever.
+	realTail uint64
 	pending  []Checkpoint // stored checkpoints whose OnCheckpoint call is due
 
 	dmu        sync.Mutex // guards the delivery queue
@@ -143,6 +152,7 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 		l.cpID, l.cpSeq = cps[n-1].CheckpointID, cps[n-1].Seq
 		l.lastTime = cps[n-1].Time.UnixNano()
 	}
+	l.realTail = l.seq - l.cpSeq // a tail found at Open is treated as real events
 	return l, nil
 }
 
@@ -254,6 +264,14 @@ func (l *Ledger) Append(ctx context.Context, e Event) (Event, error) {
 	if e.Privacy.Pseudonymized {
 		return Event{}, fmt.Errorf("%w: privacy.pseudonymized is set on an event that has not been chained", ErrInvalidEvent)
 	}
+	// Work on a private copy from here on. The caller's event holds maps,
+	// slices and pointers it may still change, even while this call waits
+	// for the lock; what is validated, serialized and hashed must be the
+	// same bytes.
+	e, err := normalizeEvent(e)
+	if err != nil {
+		return Event{}, err
+	}
 	if err := l.cfg.Catalog.Validate(e); err != nil {
 		return Event{}, err
 	}
@@ -351,16 +369,16 @@ func (l *Ledger) sealRecord(e Event) (Event, error) {
 
 // appendEvent chains and stores e, which Append has already validated.
 func (l *Ledger) appendEvent(ctx context.Context, e Event) (Event, error) {
-	if l.closed {
+	// An audit.checkpoint event is the record a checkpoint callback writes
+	// about a checkpoint: it never causes another checkpoint, so that pattern
+	// cannot recurse, and the next ordinary event signs over it.
+	isCheckpointNote := e.Action == ActionAuditCheckpoint
+	if l.refusesAppends(isCheckpointNote) {
 		return Event{}, ErrClosed
 	}
 	if l.failed != nil {
 		return Event{}, fmt.Errorf("%w: %w", ErrLedgerFailed, l.failed)
 	}
-	// An audit.checkpoint event is the record a checkpoint callback writes
-	// about a checkpoint: it never causes another checkpoint, so that pattern
-	// cannot recurse, and the next ordinary event signs over it.
-	isCheckpointNote := e.Action == ActionAuditCheckpoint
 	if limit := l.cfg.MaxUnanchored; limit > 0 && l.seq-l.cpSeq >= limit && !isCheckpointNote {
 		if _, err := l.checkpointLocked(ctx); err != nil {
 			return Event{}, fmt.Errorf("%w: %w", ErrCheckpointOverdue, err)
@@ -377,8 +395,11 @@ func (l *Ledger) appendEvent(ctx context.Context, e Event) (Event, error) {
 		l.failed = err
 		return Event{}, fmt.Errorf("%w: %w", ErrPersist, err)
 	}
-	if l.seq == l.cpSeq {
-		l.sinceNS = l.cfg.Clock.Now().UnixNano() // the first event without a checkpoint
+	if !isCheckpointNote {
+		if l.realTail == 0 {
+			l.sinceNS = l.cfg.Clock.Now().UnixNano() // the first event without a checkpoint
+		}
+		l.realTail++
 	}
 	l.seq, l.hash = sealed.Integrity.Seq, sealed.Integrity.Hash
 	if !isCheckpointNote && l.checkpointDue() {
@@ -389,10 +410,16 @@ func (l *Ledger) appendEvent(ctx context.Context, e Event) (Event, error) {
 	return sealed, nil
 }
 
+// refusesAppends reports whether Close has begun and refuses this event:
+// everything once its final round starts, and all but checkpoint notes before.
+func (l *Ledger) refusesAppends(isNote bool) bool {
+	return l.closed || l.closing == 2 || (l.closing == 1 && !isNote)
+}
+
 // checkpointDue reports whether the cadence or the timer calls for a checkpoint.
 func (l *Ledger) checkpointDue() bool {
-	if l.seq == l.cpSeq {
-		return false
+	if l.realTail == 0 {
+		return false // nothing, or only notes about checkpoints, since the last one
 	}
 	if every := l.cfg.CheckpointEvery; every > 0 && l.seq-l.cpSeq >= every {
 		return true
@@ -409,7 +436,7 @@ func (l *Ledger) checkpointDue() bool {
 func (l *Ledger) Tick(ctx context.Context) error {
 	l.mu.Lock()
 	var err error
-	if !l.closed && l.failed == nil && l.checkpointDue() {
+	if !l.closed && l.closing == 0 && l.failed == nil && l.checkpointDue() {
 		_, err = l.checkpointLocked(ctx)
 	}
 	due := l.takePending()
@@ -454,6 +481,9 @@ func (l *Ledger) Checkpoint(ctx context.Context) (Checkpoint, error) {
 func (l *Ledger) checkpointUnderLock(ctx context.Context) (Checkpoint, []Checkpoint, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.closed || l.closing != 0 {
+		return Checkpoint{}, nil, ErrClosed
+	}
 	if l.failed != nil {
 		return Checkpoint{}, nil, fmt.Errorf("%w: %w", ErrLedgerFailed, l.failed)
 	}
@@ -492,6 +522,7 @@ func (l *Ledger) checkpointLocked(ctx context.Context) (Checkpoint, error) {
 		return Checkpoint{}, fmt.Errorf("%w: %w", ErrPersist, err)
 	}
 	l.cpID, l.cpSeq, l.lastTime = id, c.Seq, t.UnixNano()
+	l.realTail = 0
 	l.cpErr = nil
 	l.pending = append(l.pending, c)
 	return c, nil
@@ -510,23 +541,33 @@ func (l *Ledger) lastCheckpoint(ctx context.Context) (Checkpoint, error) {
 // Close signs a checkpoint over any events that have none, delivers the
 // checkpoint callbacks, and closes the store. After Close, Append returns
 // ErrClosed. Close is safe to call more than once.
+//
+// Close works in two rounds so that no stored event is left unsigned. From
+// the moment it starts, Append refuses everything except audit.checkpoint
+// notes, so the tail it signs cannot grow behind its back, and the notes
+// that callbacks write about the checkpoint are signed in a second round.
+// The callbacks of that second checkpoint can no longer Append (they get
+// ErrClosed): the last checkpoint of a ledger has no note about it.
 func (l *Ledger) Close() error {
 	l.mu.Lock()
-	if l.closed {
+	if l.closed || l.closing != 0 {
 		l.mu.Unlock()
 		return nil
 	}
-	var cpErr error
-	if l.failed == nil && l.seq > l.cpSeq {
-		_, cpErr = l.checkpointLocked(context.Background())
+	var errs []error
+	for round := 1; round <= 2; round++ {
+		l.closing = round
+		if l.failed == nil && l.seq > l.cpSeq {
+			if _, err := l.checkpointLocked(context.Background()); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		due := l.takePending()
+		l.mu.Unlock()
+		l.deliver(due) // in round 1 callbacks may still append their notes
+		l.mu.Lock()
 	}
-	due := l.takePending()
-	l.mu.Unlock()
-
-	l.deliver(due) // callbacks may still Append: the ledger is open until here
-
-	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.closed = true
-	return errors.Join(cpErr, l.cfg.Store.Close())
+	return errors.Join(append(errs, l.cfg.Store.Close())...)
 }

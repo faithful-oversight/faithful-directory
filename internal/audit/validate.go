@@ -324,7 +324,7 @@ func validateTruncation(p *problems, base string, ch Change) {
 		for _, side := range []struct {
 			name string
 			v    any
-		}{{"before", ch.Before}, {"after", ch.After}} {
+		}{{sideBefore, ch.Before}, {sideAfter, ch.After}} {
 			if side.v == nil {
 				continue
 			}
@@ -504,7 +504,8 @@ func (c *Catalog) validatePrivacy(p *problems, e Event, spec ActionSpec) {
 	if spec.Rules.DataSubjectsRequired {
 		p.addf("privacy.data_subjects", len(pr.DataSubjects) > 0, "required for privacy requests")
 	}
-	validateRedactions(p, pr.Redactions)
+	validateRedactions(p, "privacy.redactions", pr.Redactions, redactionKinds)
+	validateRedactions(p, "privacy.escapes", pr.Escapes, escapeKinds)
 	p.addf("privacy.hold_id", !pr.LegalHold || pr.HoldID != "", "a legal hold needs a hold_id")
 	if spec.Rules.HoldRequired {
 		p.addf("privacy.hold_id", pr.HoldID != "", "required for legal hold actions")
@@ -515,33 +516,37 @@ func (c *Catalog) validatePrivacy(p *problems, e Event, spec ActionSpec) {
 }
 
 var (
-	changeValuePathRe = regexp.MustCompile(`^changes\[\d{1,6}\](?:\.(?:before|after))?$`)
-	redactionPathRe   = regexp.MustCompile(`^(?:\$|[a-z_]+(?:\[\d{1,6}\]|\.[a-z_]+)*)$`)
-	redactionKinds    = func() map[string]struct{} {
-		m := map[string]struct{}{}
-		for _, k := range RedactionKinds() {
-			m[k] = struct{}{}
-		}
-		return m
-	}()
+	// belowValueRe matches a path below a change's before or after value:
+	// member names there are free text, and never recorded.
+	belowValueRe    = regexp.MustCompile(`^changes\[\d{1,6}\]\.(?:before|after)[.\[]`)
+	redactionPathRe = regexp.MustCompile(`^(?:\$|[a-z_0-9]+(?:\[\d{1,6}\]|\.[a-z_0-9]+)*)$`)
+	redactionKinds  = kindSet(RedactionKinds())
+	escapeKinds     = kindSet(EscapeKinds())
 )
 
-// validateRedactions checks privacy.redactions: a bounded list of known kinds
-// at schema-shaped paths, so the list itself cannot carry text.
-func validateRedactions(p *problems, list []Redaction) {
-	p.addf("privacy.redactions", len(list) <= maxRedactions, "too many entries")
+func kindSet(kinds []string) map[string]struct{} {
+	m := make(map[string]struct{}, len(kinds))
+	for _, k := range kinds {
+		m[k] = struct{}{}
+	}
+	return m
+}
+
+// validateRedactions checks the shape of privacy.redactions and
+// privacy.escapes: a bounded list of known kinds at schema-shaped paths, so
+// the lists themselves cannot carry text. (That the entries agree with the
+// text is checked by validateTransforms.)
+func validateRedactions(p *problems, name string, list []Redaction, kinds map[string]struct{}) {
+	p.addf(name, len(list) <= maxRedactions, "too many entries")
 	for i, r := range list {
 		if i > maxRedactions {
 			break
 		}
-		base := "privacy.redactions[" + itoa(i) + "]"
-		ok := len(r.Path) <= 128 && redactionPathRe.MatchString(r.Path)
-		if strings.HasPrefix(r.Path, "changes[") {
-			ok = ok && changeValuePathRe.MatchString(r.Path) // never a member name below a value
-		}
+		base := name + "[" + itoa(i) + "]"
+		ok := len(r.Path) <= 128 && redactionPathRe.MatchString(r.Path) && !belowValueRe.MatchString(r.Path)
 		p.addf(base+".path", ok, "must be a schema path such as message or changes[0].after")
-		_, known := redactionKinds[r.Kind]
-		p.addf(base+".kind", known, "unknown redaction kind")
+		_, known := kinds[r.Kind]
+		p.addf(base+".kind", known, "unknown kind")
 	}
 }
 
@@ -609,44 +614,40 @@ func (c *Catalog) validateGeneric(p *problems, e Event) {
 	if err := writeCanonical(&canon, g); err != nil {
 		p.add("$", "event cannot be canonicalized (numbers beyond 2^53 must be strings)")
 	}
-	p.addf("$", canon.Len() <= maxEventBytes, "event is too large")
+	if canon.Len() > maxEventBytes {
+		p.add("$", "event is too large")
+		return // no point scanning megabytes that will be refused anyway
+	}
 	validateCounts(p, e)
 	walkStrings(g, "", func(path, s string) {
-		if strings.HasPrefix(path, "changes[") && (strings.Contains(path, ".before") || strings.Contains(path, ".after")) {
-			// Change values may hold line breaks and are length-limited by
-			// truncation, but never characters that reorder or split text.
-			if hasSpoofingRune(s) {
-				p.add(path, "contains a bidirectional control or line separator character")
-			}
-			return
-		}
-		if len(s) > maxStringBytes {
+		// Change values may hold tab and line breaks (configuration text) and
+		// are length-limited by truncation; every other string is one line.
+		// Neither holds a character that reorders, splits or hides text:
+		// Build writes those as visible escapes.
+		change := strings.HasPrefix(path, "changes[") && (strings.Contains(path, ".before") || strings.Contains(path, ".after"))
+		if !change && len(s) > maxStringBytes {
 			p.add(path, "string too long")
 		}
-		switch {
-		case hasControlRune(s):
-			p.add(path, "contains a control character")
-		case hasSpoofingRune(s):
-			p.add(path, "contains a bidirectional control or line separator character")
-		case hasInvisibleRune(s):
-			p.add(path, "contains an invisible format character (zero-width, soft hyphen, tag)")
+		switch firstUnsafe(s, change) {
+		case escapeControl:
+			p.add(path, "contains a control character (Build writes it as a \\u{XXXX} escape)")
+		case escapeBidi, escapeLineSeparator:
+			p.add(path, "contains a bidirectional control or line separator character (Build writes it as an escape)")
+		case escapeInvisible:
+			p.add(path, "contains an invisible format character (zero-width, soft hyphen, tag; Build writes it as an escape)")
 		}
 	})
+	if root, ok := g.(map[string]any); ok {
+		validateTransforms(p, root, e)
+	}
 	for _, f := range scanGeneric(g, ScanOptions{}) {
 		p.list = append(p.list, FieldError{Path: f.Path, Msg: "matches secret pattern " + f.Pattern, Secret: true})
 	}
 }
 
-// hasControlRune reports C0 and C1 control characters and DEL.
-func hasControlRune(s string) bool {
-	return strings.ContainsFunc(s, unicode.IsControl)
-}
-
-// hasSpoofingRune reports characters that can reorder or visually split
+// isSpoofingRune reports characters that can reorder or visually split
 // logged text: the bidirectional embeddings, overrides, isolates and marks,
 // and the Unicode line and paragraph separators.
-func hasSpoofingRune(s string) bool { return strings.ContainsFunc(s, isSpoofingRune) }
-
 func isSpoofingRune(r rune) bool {
 	switch {
 	case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:

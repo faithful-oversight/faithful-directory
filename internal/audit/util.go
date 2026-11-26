@@ -35,7 +35,13 @@ func toGeneric(v any) (any, error) {
 // and letters case-folded (the smallest member of each letter's fold class, so
 // "S" and "ſ" agree). User IDs, GUIDs, SIDs and user principal names do not
 // distinguish case, so this is the comparison approval rules use.
+//
+// Characters that print as nothing or move text (control, bidirectional,
+// invisible format and line separator characters) are removed first, and so
+// are the \u{XXXX} escapes Build writes for them. An approver whose ID is
+// the actor's ID plus a zero-width space is the actor.
 func CanonicalID(s string) string {
+	s = dropUnsafe(s)
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(strings.ToLower(s), "urn:uuid:")
 	if len(s) > 2 && s[0] == '{' && s[len(s)-1] == '}' {
@@ -49,5 +55,24 @@ func CanonicalID(s string) string {
 			}
 		}
 		return low
+	}, s)
+}
+
+// dropUnsafe removes every character that escapeKindOf names, and every
+// \u{XXXX} escape of one.
+func dropUnsafe(s string) string {
+	if strings.Contains(s, `\u{`) {
+		s = escapeSeqRe.ReplaceAllStringFunc(s, func(m string) string {
+			if n, err := strconv.ParseInt(m[3:len(m)-1], 16, 32); err == nil && escapeKindOf(rune(n)) != "" {
+				return ""
+			}
+			return m
+		})
+	}
+	return strings.Map(func(r rune) rune {
+		if escapeKindOf(r) != "" {
+			return -1
+		}
+		return r
 	}, s)
 }

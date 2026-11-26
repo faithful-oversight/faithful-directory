@@ -258,10 +258,13 @@ func (b *Builder) Build(clock Clock) (Event, error) {
 		Privacy:    b.privacyFor(spec, targets),
 		Compliance: dedupSorted(append(append([]string{}, spec.Compliance...), b.extraIDs...)),
 	}
-	// Secrets in any string are replaced, not refused: an audited action is
-	// never blocked by what its description happens to contain. Validate then
-	// rejects whatever a high-confidence pattern still finds (defense in depth).
-	e, err = redactEvent(e)
+	// Unsafe content is transformed, not refused: an audited action is never
+	// blocked by what its description happens to contain. Secrets are replaced
+	// by markers, control, bidirectional and invisible characters by visible
+	// escapes, and what is then too long is cut, in that order; every change
+	// is recorded in privacy.redactions or privacy.escapes. Validate then
+	// rejects whatever is still unsafe (defense in depth).
+	e, err = sanitizeEvent(e, red)
 	if err != nil {
 		return Event{}, err
 	}
@@ -354,7 +357,7 @@ func (b *Builder) redactChanges(red *Redactor, spec ActionSpec) ([]Change, error
 	out := make([]Change, 0, len(b.changes))
 	var errs []error
 	for _, pc := range b.changes {
-		ch, err := red.Apply(Change{Attribute: pc.attr, Operation: pc.op, Before: pc.before, After: pc.after}, pc.secret || spec.Rules.SecretAction)
+		ch, err := red.apply(Change{Attribute: pc.attr, Operation: pc.op, Before: pc.before, After: pc.after}, pc.secret || spec.Rules.SecretAction, false)
 		if err != nil {
 			errs = append(errs, err)
 			continue

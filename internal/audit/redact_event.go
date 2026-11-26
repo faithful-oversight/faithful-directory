@@ -5,28 +5,157 @@ package audit
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
-// maxRedactions bounds privacy.redactions. Past it the list ends with one
-// entry of kind "overflow" at path "$".
+// maxRedactions bounds privacy.redactions and privacy.escapes. Past it a list
+// ends with one entry of kind "overflow" at path "$".
 const maxRedactions = 1024
 
+// Kinds of privacy.escapes entries.
+const (
+	escapeControl       = "control"
+	escapeBidi          = "bidi"
+	escapeInvisible     = "invisible"
+	escapeLineSeparator = "line-separator"
+	// escapeMarker is a literal "[REDACTED:" in the input, written as
+	// "[REDACTED\:" so that only Build's own markers look like markers.
+	escapeMarker = "marker"
+	// escapeTruncated is text cut at the end because redaction or escaping
+	// made it longer than the field allows.
+	escapeTruncated = "truncated"
+)
+
+// EscapeKinds lists every kind that can appear in privacy.escapes.
+func EscapeKinds() []string {
+	return []string{escapeControl, escapeBidi, escapeInvisible, escapeLineSeparator, escapeMarker, escapeTruncated, kindOverflow}
+}
+
 // freeTextPaths are the prose fields: the only ones the password-phrase
-// heuristic applies to. Every other string (distinguished names, group,
-// host and account names, user principal names, identifiers, change values)
-// is identity-shaped, and only high-confidence patterns may rewrite it.
+// heuristic applies to. See textClass for the others.
 var freeTextPaths = map[string]struct{}{
 	"message": {}, "status_detail": {}, "authorization.justification": {},
 }
 
-// redactEvent replaces secrets found in any string of e (and in the member
-// names of change values) with "[REDACTED:<kind>]" and records each
-// replacement in privacy.redactions. It returns e unchanged when nothing
-// matched. It never fails an event because of its content: that is the
-// point. Whatever it cannot rewrite is caught by Validate.
-func redactEvent(e Event) (Event, error) {
+// limitFor is the longest string the schema allows at path.
+func limitFor(path string) int {
+	switch path {
+	case "message":
+		return maxMessageBytes
+	case "authorization.justification":
+		return maxJustifyBytes
+	}
+	return maxStringBytes
+}
+
+// escapeKindOf names the kind of a character that Build escapes and Validate
+// refuses, or returns "" for any other character. The zero-width non-joiner
+// and joiner are ordinary text (names in several scripts need them).
+func escapeKindOf(r rune) string {
+	switch {
+	case r == 0x2028 || r == 0x2029:
+		return escapeLineSeparator
+	case isSpoofingRune(r):
+		return escapeBidi
+	case unicode.IsControl(r):
+		return escapeControl
+	case r != 0x200c && r != 0x200d && isInvisibleRune(r):
+		return escapeInvisible
+	}
+	return ""
+}
+
+// keepsLineBreaks reports a char that change values (configuration text,
+// scripts, descriptions) may hold unescaped.
+func keepsLineBreaks(r rune) bool { return r == '\t' || r == '\n' || r == '\r' }
+
+// firstUnsafe returns the kind of the first character in s that must be
+// escaped, or "". With keepWS, tab, line feed and carriage return are allowed.
+func firstUnsafe(s string, keepWS bool) string {
+	for _, r := range s {
+		if keepWS && keepsLineBreaks(r) {
+			continue
+		}
+		if k := escapeKindOf(r); k != "" {
+			return k
+		}
+	}
+	return ""
+}
+
+// escapeText replaces each unsafe character with a visible \u{XXXX} escape.
+func escapeText(s string, keepWS bool) string {
+	if firstUnsafe(s, keepWS) == "" {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 16)
+	for _, r := range s {
+		if (keepWS && keepsLineBreaks(r)) || escapeKindOf(r) == "" {
+			b.WriteRune(r)
+			continue
+		}
+		b.WriteString(`\u{`)
+		hex := strings.ToUpper(strconv.FormatInt(int64(r), 16))
+		for i := len(hex); i < 4; i++ {
+			b.WriteByte('0')
+		}
+		b.WriteString(hex + "}")
+	}
+	return b.String()
+}
+
+// cutRunes cuts s to at most n bytes on a rune boundary.
+func cutRunes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// maxCutBack is the most cutText moves a cut back: for a rune boundary or a marker.
+const maxCutBack = 64
+
+// cutText cuts s to at most n bytes, on a rune boundary and never inside a
+// redaction marker: half a marker ("[REDACT") after a keyword would look like
+// a value, and a marker is all that is left of a secret.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := cutRunes(s, n)
+	if i := strings.LastIndexByte(cut, '['); i >= 0 && len(cut)-i < maxCutBack {
+		if m := markerPrefixRe.FindStringIndex(s[i:min(len(s), i+maxCutBack)]); len(m) == 2 && i+m[1] > len(cut) {
+			cut = cut[:i]
+		}
+	}
+	return cut
+}
+
+// sanitizeEvent makes the text of e safe, in this order for every string:
+//  1. a literal "[REDACTED:" is written "[REDACTED\:" (only Build's markers
+//     look like markers);
+//  2. secrets are replaced with "[REDACTED:<kind>]", by the rules of the
+//     field's class (see textClass);
+//  3. control, bidirectional and invisible characters are replaced with
+//     visible \u{XXXX} escapes;
+//  4. change values longer than the limit are truncated, with the SHA-256 of
+//     the full transformed value, and any other string that the steps above
+//     made longer than its field allows is cut.
+//
+// It never fails an event because of its content: that is the point. The
+// privacy.redactions and privacy.escapes lists are then derived from the
+// final text, so they cannot disagree with it. Text outside a matched secret
+// or character is never changed.
+func sanitizeEvent(e Event, red *Redactor) (Event, error) {
 	g, err := toGeneric(e)
 	if err != nil {
 		return Event{}, fmt.Errorf("%w: %w", ErrInvalidEvent, err)
@@ -35,37 +164,39 @@ func redactEvent(e Event) (Event, error) {
 	if !ok {
 		return Event{}, fmt.Errorf("%w: event is not an object", ErrInvalidEvent)
 	}
-	r := &treeRedactor{found: map[Redaction]struct{}{}}
-	root = r.object(root, "", false)
-	if len(r.found) == 0 {
+	if priv, ok := root["privacy"].(map[string]any); ok {
+		delete(priv, "redactions") // derived below from the final text
+		delete(priv, "escapes")
+	}
+	s := &sanitizer{cut: map[string]struct{}{}}
+	root = s.object(root, "", false)
+	if err := truncateChanges(root, red); err != nil {
+		return Event{}, err
+	}
+	w := newClaimWalker()
+	w.object(root, "", false)
+	for p := range s.cut {
+		w.escs[Redaction{Path: p, Kind: escapeTruncated}] = struct{}{}
+	}
+	reds, escs := claimList(w.reds), claimList(w.escs)
+	if len(reds) == 0 && len(escs) == 0 && !s.changed {
 		return e, nil
-	}
-	for _, old := range e.Privacy.Redactions {
-		r.found[old] = struct{}{}
-	}
-	list := make([]Redaction, 0, len(r.found))
-	for f := range r.found {
-		list = append(list, f)
-	}
-	sort.Slice(list, func(i, j int) bool {
-		if list[i].Path != list[j].Path {
-			return list[i].Path < list[j].Path
-		}
-		return list[i].Kind < list[j].Kind
-	})
-	if len(list) > maxRedactions {
-		list = append(list[:maxRedactions-1], Redaction{Path: "$", Kind: kindOverflow})
-	}
-	out := make([]any, len(list))
-	for i, f := range list {
-		out[i] = map[string]any{"path": f.Path, "kind": f.Kind}
 	}
 	priv, _ := root["privacy"].(map[string]any)
 	if priv == nil {
 		priv = map[string]any{}
 		root["privacy"] = priv
 	}
-	priv["redactions"] = out
+	for key, list := range map[string][]Redaction{"redactions": reds, "escapes": escs} {
+		if len(list) == 0 {
+			continue
+		}
+		out := make([]any, len(list))
+		for i, f := range list {
+			out[i] = map[string]any{"path": f.Path, "kind": f.Kind}
+		}
+		priv[key] = out
+	}
 	raw, err := marshalRecord(root)
 	if err != nil {
 		return Event{}, fmt.Errorf("%w: %w", ErrInvalidEvent, err)
@@ -77,25 +208,85 @@ func redactEvent(e Event) (Event, error) {
 	return n, nil
 }
 
-type treeRedactor struct {
-	found map[Redaction]struct{}
+// claimList sorts a set of claims and applies the length bound.
+func claimList(set map[Redaction]struct{}) []Redaction {
+	list := make([]Redaction, 0, len(set))
+	for f := range set {
+		list = append(list, f)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Path != list[j].Path {
+			return list[i].Path < list[j].Path
+		}
+		return list[i].Kind < list[j].Kind
+	})
+	if len(list) > maxRedactions {
+		list = append(list[:maxRedactions-1], Redaction{Path: "$", Kind: kindOverflow})
+	}
+	return list
 }
 
-func (r *treeRedactor) note(path string, kinds []string) {
-	for _, k := range kinds {
-		r.found[Redaction{Path: path, Kind: k}] = struct{}{}
+// truncateChanges cuts each change value longer than the limit, last (after
+// redaction and escaping), and records the SHA-256 of the value it cut.
+func truncateChanges(root map[string]any, red *Redactor) error {
+	changes, _ := root["changes"].([]any)
+	for _, c := range changes {
+		m, ok := c.(map[string]any)
+		if !ok || m["redacted"] == true {
+			continue
+		}
+		for _, side := range []string{sideBefore, sideAfter} {
+			v, present := m[side]
+			if !present {
+				continue
+			}
+			out, cut, sum, err := red.limit(v, true)
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrInvalidEvent, err)
+			}
+			if cut {
+				m[side] = out
+				m[side+"_sha256"] = sum
+				m["truncated"] = true
+			}
+		}
 	}
+	return nil
+}
+
+// sanitizer rewrites the text of a generic event tree.
+type sanitizer struct {
+	changed bool
+	// cut holds the paths of strings that were cut to fit their field.
+	cut map[string]struct{}
+}
+
+// text transforms one string. keepWS is set for change values, which may
+// hold line breaks; member names never do.
+func (s *sanitizer) text(v, path string, keepWS bool) string {
+	in := len(v)
+	out := v
+	if strings.Contains(out, "[REDACTED:") {
+		out = strings.ReplaceAll(out, "[REDACTED:", `[REDACTED\:`)
+	}
+	out, _ = redactText(out, classOfPath(path))
+	out = escapeText(out, keepWS)
+	if lim := limitFor(path); !keepWS && in <= lim && len(out) > lim {
+		out = cutText(out, lim)
+		s.cut[path] = struct{}{}
+	}
+	if out != v {
+		s.changed = true
+	}
+	return out
 }
 
 // value walks one node. frozen is set inside a change's before or after
-// value: paths stop there so no member name reaches privacy.redactions.
-func (r *treeRedactor) value(v any, path string, frozen bool) any {
+// value: paths stop there so no member name reaches the privacy lists.
+func (s *sanitizer) value(v any, path string, frozen bool) any {
 	switch t := v.(type) {
 	case string:
-		_, free := freeTextPaths[path]
-		out, kinds := RedactString(t, free && !frozen)
-		r.note(path, kinds)
-		return out
+		return s.text(t, path, frozen)
 	case []any:
 		out := make([]any, len(t))
 		for i, el := range t {
@@ -103,16 +294,16 @@ func (r *treeRedactor) value(v any, path string, frozen bool) any {
 			if !frozen {
 				p = indexPath(path, i)
 			}
-			out[i] = r.value(el, p, frozen)
+			out[i] = s.value(el, p, frozen)
 		}
 		return out
 	case map[string]any:
-		return r.object(t, path, frozen)
+		return s.object(t, path, frozen)
 	}
 	return v
 }
 
-func (r *treeRedactor) object(m map[string]any, path string, frozen bool) map[string]any {
+func (s *sanitizer) object(m map[string]any, path string, frozen bool) map[string]any {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
@@ -121,26 +312,26 @@ func (r *treeRedactor) object(m map[string]any, path string, frozen bool) map[st
 	out := make(map[string]any, len(m))
 	for _, k := range keys {
 		val := m[k]
-		if path == "privacy" && k == "redactions" {
-			out[k] = val // the record of redactions is not itself scanned
-			continue
-		}
-		childFrozen := frozen || (isChangeElement(path) && (k == "before" || k == "after"))
+		childFrozen := frozen || (isChangeElement(path) && (k == sideBefore || k == sideAfter))
 		childPath := path
 		if !frozen {
 			childPath = joinPath(path, k)
 		}
-		nk, kinds := RedactString(k, false)
-		r.note(path, kinds)
-		if len(kinds) > 0 {
-			nk = uniqueKey(out, nk)
+		nk := k
+		if frozen {
+			// Only the members of a change value are free-form: every other
+			// key is a schema field name.
+			nk = s.text(k, path, false)
+			if nk != k {
+				nk = uniqueKey(out, nk)
+			}
 		}
-		if s, ok := val.(string); ok && frozen && s != "" && !isRedactionMarker(s) && memberKeyRe.MatchString(k) {
-			r.note(path, []string{kindSecretMember})
+		if str, ok := val.(string); ok && frozen && str != "" && !isRedactionMarker(str) && memberKeyRe.MatchString(k) {
 			out[nk] = "[" + redactedPrefix + kindSecretMember + "]"
+			s.changed = true
 			continue
 		}
-		out[nk] = r.value(val, childPath, childFrozen)
+		out[nk] = s.value(val, childPath, childFrozen)
 	}
 	return out
 }
@@ -160,5 +351,131 @@ func uniqueKey(m map[string]any, k string) string {
 		if _, taken := m[c]; !taken {
 			return c
 		}
+	}
+}
+
+var escapeSeqRe = regexp.MustCompile(`\\u\{([0-9A-F]{4,6})\}`)
+
+// claimWalker finds what the text of an event shows: the markers that
+// Build writes for secrets and the escapes it writes for characters. Build
+// records what it finds as privacy.redactions and privacy.escapes, and
+// Validate compares those lists with what it finds, so a list is never a
+// claim that the text does not bear out.
+//
+// Markers are recognized exactly ("[REDACTED:" and lower-case letters and
+// dashes and "]"), and so are escapes (a backslash, "u{", 4 to 6 upper-case
+// hex digits and "}", naming a character that is escaped). Anything that
+// only resembles one is ordinary text.
+type claimWalker struct {
+	reds, escs map[Redaction]struct{}
+	// lens holds, for each path, the longest string seen there.
+	lens map[string]int
+}
+
+func newClaimWalker() *claimWalker {
+	return &claimWalker{reds: map[Redaction]struct{}{}, escs: map[Redaction]struct{}{}, lens: map[string]int{}}
+}
+
+func (w *claimWalker) text(path, s string) {
+	w.lens[path] = max(w.lens[path], len(s))
+	if strings.Contains(s, "[REDACTED") {
+		for _, m := range markerRe.FindAllString(s, -1) {
+			w.reds[Redaction{Path: path, Kind: m[len("[REDACTED:") : len(m)-1]}] = struct{}{}
+		}
+		if strings.Contains(s, `[REDACTED\:`) {
+			w.escs[Redaction{Path: path, Kind: escapeMarker}] = struct{}{}
+		}
+	}
+	if strings.Contains(s, `\u{`) {
+		for _, m := range escapeSeqRe.FindAllStringSubmatch(s, -1) {
+			n, err := strconv.ParseInt(m[1], 16, 32)
+			if err != nil {
+				continue
+			}
+			if k := escapeKindOf(rune(n)); k != "" {
+				w.escs[Redaction{Path: path, Kind: k}] = struct{}{}
+			}
+		}
+	}
+}
+
+func (w *claimWalker) value(v any, path string, frozen bool) {
+	switch t := v.(type) {
+	case string:
+		w.text(path, t)
+	case []any:
+		for i, el := range t {
+			p := path
+			if !frozen {
+				p = indexPath(path, i)
+			}
+			w.value(el, p, frozen)
+		}
+	case map[string]any:
+		w.object(t, path, frozen)
+	}
+}
+
+func (w *claimWalker) object(m map[string]any, path string, frozen bool) {
+	for k, val := range m {
+		if path == "privacy" && (k == "redactions" || k == "escapes") {
+			continue // the lists are not themselves text to check
+		}
+		childFrozen := frozen || (isChangeElement(path) && (k == sideBefore || k == sideAfter))
+		childPath := path
+		if !frozen {
+			childPath = joinPath(path, k)
+		}
+		if frozen {
+			w.text(path, k)
+		}
+		w.value(val, childPath, childFrozen)
+	}
+}
+
+// validateTransforms checks privacy.redactions and privacy.escapes against
+// the text: every entry must name a path that shows a marker (or escape) of
+// that kind, and every marker must have an entry, unless the list ends with
+// the overflow entry.
+func validateTransforms(p *problems, root map[string]any, e Event) {
+	w := newClaimWalker()
+	w.object(root, "", false)
+	checkClaims(p, "privacy.redactions", e.Privacy.Redactions, w.reds, nil)
+	checkClaims(p, "privacy.escapes", e.Privacy.Escapes, w.escs, func(c Redaction) bool {
+		// A cut cannot be seen in the text; it can only be shown to be possible.
+		return c.Kind == escapeTruncated && w.lens[c.Path] >= limitFor(c.Path)-maxCutBack
+	})
+}
+
+func checkClaims(p *problems, name string, list []Redaction, derived map[Redaction]struct{}, extra func(Redaction) bool) {
+	overflow := false
+	claimed := make(map[Redaction]struct{}, len(list))
+	for i, c := range list {
+		if i > maxRedactions {
+			break
+		}
+		base := name + "[" + itoa(i) + "]"
+		if c.Kind == kindOverflow {
+			overflow = true
+			p.addf(base, c.Path == "$" && i == len(list)-1 && len(derived) >= maxRedactions-1, "the overflow entry must be last, at path $, and only when the list is full")
+			continue
+		}
+		claimed[c] = struct{}{}
+		if _, ok := derived[c]; !ok && (extra == nil || !extra(c)) {
+			p.add(base, "no matching "+strings.TrimPrefix(name, "privacy.")+" text at this path")
+		}
+	}
+	if overflow {
+		return
+	}
+	var missing []string
+	for d := range derived {
+		if _, ok := claimed[d]; !ok {
+			missing = append(missing, d.Path)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		p.add(name, itoa(len(missing))+" marker(s) have no entry, the first at "+missing[0])
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -252,9 +253,11 @@ func TestReview2WrittenBytesAreHashedBytes(t *testing.T) {
 	}
 	// The reviewer's attack: 255 targets of 2000 "<" in six fields. Escaped to
 	// six bytes each that was 18 MB; written as one byte it is about 3 MB.
+	// Sixty targets show the same thing (no HTML escaping, hash of the written
+	// bytes) at a quarter of the cost under -race.
 	long := strings.Repeat("<", 2000)
 	b := sampleBuilder(testDefaults(), mustSpec(t, ActionGroupMemberAdd)).NoAutoPersonalData().Message("a < b & c > d")
-	for range 255 {
+	for range 60 {
 		b.Target(Target{Type: TargetUser, UID: long, SID: long, DN: long, Name: long, Domain: long, Tier: long})
 	}
 	e, err := b.Build(clock)
@@ -444,8 +447,8 @@ func TestReview4SecretsAreNotRecorded(t *testing.T) {
 		{"actor name basic", func(b *Builder) {
 			b.Actor(Actor{Type: ActorUser, UID: "u", Name: "Basic dXNlcjpXaW50ZXIyMDI2IQ==", Auth: &ActorAuth{Method: "pw"}})
 		}},
-		{"target name", func(b *Builder) {
-			b.Target(Target{Type: TargetUser, UID: "t9", Name: "dbpassword=Winter2026!"})
+		{"target name token", func(b *Builder) {
+			b.Target(Target{Type: TargetUser, UID: "t9", Name: "svc " + fakeGitHubToken()})
 		}},
 		{"ntlm pair", func(b *Builder) {
 			b.Change("description", OpReplace, nil, "aad3b435b51404eeaad3b435b51404ee:8846f7eaee8fb117ad06bdd830b7586c")
@@ -791,17 +794,38 @@ func TestReview13PseudonymizeEveryAction(t *testing.T) {
 	}
 }
 
-// Finding 17: bidirectional controls, line separators and C1 controls.
-func TestReview17SpoofingCharactersRejected(t *testing.T) {
+// Finding 17: bidirectional controls, line separators and C1 controls are
+// written as visible escapes by Build (round 3, R3-3) and refused by Validate
+// when they reach it raw.
+func TestReview17SpoofingCharactersEscaped(t *testing.T) {
 	t.Parallel()
 	clock := NewManualClock(testEpoch)
 	for _, r := range []rune{0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069, 0x2028, 0x2029, 0x200e, 0x200f, 0x061c, 0x0085, 0x0080, 0x009f} {
 		msg := "User " + string(r) + "nimda added CEF:0|forged"
-		if _, err := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate)).Message(msg).Build(clock); err == nil {
-			t.Errorf("U+%04X accepted in message", r)
+		e, err := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate)).Message(msg).Build(clock)
+		if err != nil {
+			t.Errorf("U+%04X: Build refused the message: %v", r, err)
+			continue
 		}
-		if _, err := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate)).Change("description", OpReplace, "a", "x"+string(r)).Build(clock); err == nil && (r == 0x202e || r == 0x2028) {
-			t.Errorf("U+%04X accepted in a change value", r)
+		if strings.ContainsRune(e.Message, r) || !strings.Contains(e.Message, escapeFor(r)) {
+			t.Errorf("U+%04X: message %q is not escaped", r, e.Message)
+		}
+		if !hasEscape(e, "message", escapeKindOf(r)) {
+			t.Errorf("U+%04X: no privacy.escapes entry: %v", r, e.Privacy.Escapes)
+		}
+		raw := e
+		raw.Message = msg
+		raw.Privacy.Escapes = nil
+		if Validate(raw) == nil {
+			t.Errorf("U+%04X accepted raw in a hand-built message", r)
+		}
+		c, err := sampleBuilder(testDefaults(), mustSpec(t, ActionUserUpdate)).Change("description", OpReplace, "a", "x"+string(r)).Build(clock)
+		if err != nil {
+			t.Errorf("U+%04X: Build refused a change value: %v", r, err)
+			continue
+		}
+		if strings.ContainsRune(fmt.Sprint(c.Changes[0].After), r) {
+			t.Errorf("U+%04X is still raw in a change value", r)
 		}
 	}
 	// Ordinary non-ASCII text is fine.

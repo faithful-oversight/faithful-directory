@@ -4,6 +4,7 @@
 package audit
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -179,7 +180,13 @@ func TestPatternGatesAreNecessary(t *testing.T) {
 	}
 	r := newDeterministicRand(7)
 	matches := 0
-	for range 25000 {
+	// The full 25,000 strings run when FD_EXHAUSTIVE=1 (the nightly job); a
+	// third of them prove the same under -race in the regular run.
+	rounds := 8000
+	if os.Getenv("FD_EXHAUSTIVE") == "1" {
+		rounds = 25000
+	}
+	for range rounds {
 		var b strings.Builder
 		for n := 1 + r.Intn(9); n > 0; n-- {
 			b.WriteString(frags[r.Intn(len(frags))])
@@ -224,7 +231,7 @@ func (r *detRand) Intn(n int) int {
 func FuzzRedactString(f *testing.F) {
 	for _, s := range []string{
 		"", "password=hunter2hunter2", "pw: Tr0ub4dor&3 (ask me)", `temporary password "Winter2026!" issued`, "password [x",
-		"temp password: V2ludGVyMjAyNiE=", "Bearer abcdefghijklmnop1234567890", "ldap://svc:Hunter2Hunter2@dc01/", "api_key=[abc123def456]",
+		"temp password: " + fakeBasicPassword(), fakeBearer(), "ldap://svc:Hunter2Hunter2@dc01/", "api_key=[abc123def456]",
 		"aws sk " + strings.Repeat("A", 40), "-----BEGIN PRIVATE KEY-----", "Basic dXNlcjpwYXNz", "[REDACTED:jwt]", "password [[REDACTED:x]]",
 		"secret = \"a b c d\"", "pw pw pw pw pw pw pw pw: x1!x1!x1!x1!",
 	} {

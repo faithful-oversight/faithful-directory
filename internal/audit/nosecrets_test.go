@@ -6,6 +6,7 @@ package audit
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -76,11 +77,14 @@ func outputsOf(tb testing.TB, e Event) []string {
 // a secret and that secrets in ordinary fields are rejected without echoing them.
 func TestNoSecretsInEvents(t *testing.T) {
 	t.Parallel()
+	exhaustive := os.Getenv("FD_EXHAUSTIVE") == "1"
 	secrets := secretFixtures()
 	for i, a := range DefaultCatalog().Actions() {
-		// The full injection matrix runs for every fifth action; the rest get the
-		// three fields that differ most (the matrix is the slow part of the suite).
-		full := i%5 == 0
+		// The full injection matrix runs for every twelfth action (every fifth,
+		// and the whole catalog's reduced matrix, when FD_EXHAUSTIVE=1 in the
+		// nightly job); the rest get the three fields that differ most. The
+		// matrix is the slow part of the suite under -race.
+		full := i%12 == 0 || (exhaustive && i%5 == 0)
 		t.Run(string(a), func(t *testing.T) {
 			t.Parallel()
 			spec := mustSpec(t, a)
@@ -163,6 +167,9 @@ func TestNoSecretsInEvents(t *testing.T) {
 					continue // the action has no status that carries a detail
 				}
 				for name, s := range strongSecrets() {
+					if name == "aws" && (where == "target name" || where == "actor name") {
+						continue // identity fields take only self-delimiting patterns, and not AWS key IDs (R3-5)
+					}
 					bb := sampleBuilder(testDefaults(), spec)
 					if len(bb.targets) == 0 && spec.Rules.Targets == TargetsRequired {
 						bb.targets = []Target{{Type: TargetUser, UID: "x", Name: "n"}}
@@ -226,6 +233,9 @@ func TestSecretFindingsAreReported(t *testing.T) {
 			"changes[1].after":         "changes[1].after",
 		}
 		for label, path := range cases {
+			if label == "actor.name" && name == "aws" {
+				continue // identity fields take only self-delimiting patterns, and not AWS key IDs (R3-5)
+			}
 			e, err := sampleBuilder(testDefaults(), spec).Change("notes", OpAdd, nil, "ok").Build(NewManualClock(testEpoch))
 			if err != nil {
 				t.Fatal(err)

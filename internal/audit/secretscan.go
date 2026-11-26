@@ -34,8 +34,9 @@ type secretPattern struct {
 	// timestamps, names). A test checks that gate is never false when the
 	// pattern matches.
 	gate func(string) bool
-	// spans returns the byte ranges of s to replace. At most maxMatches are
-	// examined, so the cost on hostile text is bounded.
+	// spans returns the byte ranges of s to replace. It reads s once, left to
+	// right, with a constant amount of work per keyword: there is no budget
+	// of matches that hostile text could use up.
 	spans func(s string) [][2]int
 }
 
@@ -71,16 +72,13 @@ func minLen(n int) func(string) bool {
 	return func(s string) bool { return len(s) >= n }
 }
 
-// maxMatches bounds the work done by one pattern on one string.
-const maxMatches = 64
-
 // groupSpans returns the span of capture group g (0 for the whole match) of
 // each match of re. A group that did not take part is skipped.
 func groupSpans(re *regexp.Regexp, g int) func(string) [][2]int {
 	return func(s string) [][2]int {
 		out := make([][2]int, 0, 1)
-		for _, m := range re.FindAllStringSubmatchIndex(s, maxMatches) {
-			if 2*g+1 < len(m) && m[2*g] >= 0 && !strings.Contains(s[m[2*g]:m[2*g+1]], redactedPrefix) {
+		for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+			if 2*g+1 < len(m) && m[2*g] >= 0 && !hasMarker(s[m[2*g]:m[2*g+1]]) {
 				out = append(out, [2]int{m[2*g], m[2*g+1]})
 			}
 		}
@@ -99,7 +97,7 @@ const credWords = `passw(?:or)?d|pwd|secret|api[_-]?key|token|credential|private
 var secretPatterns = []secretPattern{
 	{"jwt", contains("eyJ"), groupSpans(regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), 0)},
 	{"pem-private-key", contains("-----BEGIN "), pemSpans},
-	{"aws-access-key-id", minLen(20), groupSpans(regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z0-9]{16}\b`), 0)},
+	{"aws-access-key-id", minLen(20), groupSpans(regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z2-7]{16}\b`), 0)},
 	// "aws" and "sk" are whole words, so "AWS help desk" is not a key.
 	{"aws-secret-access-key", both(minLen(45), containsFold("aws")), groupSpans(regexp.MustCompile(`(?i)\baws(?:_|\b).{0,30}?(?:secret|[^a-z0-9]sk(?:[^a-z0-9]|$)).{0,30}?[A-Za-z0-9/+=]{40}`), 0)},
 	{"bearer-token", both(minLen(23), containsFold("bearer")), groupSpans(regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})`), 1)},
@@ -143,29 +141,86 @@ var (
 	passwordWordR = regexp.MustCompile(`(?i)\b(?:passw(?:or)?d|pwd|passcode|passphrase|pw)\b`)
 )
 
-// pemSpans covers a PEM private key from its header through its footer, or to
-// the end of the string when the footer is missing (a cut-off key).
+// pemSpans covers each PEM private key. With its footer the span runs from
+// the header through the footer. Without one (a cut-off key, or only a
+// header typed into a name) it covers the header, and then only what can be
+// key material: legacy "Proc-Type:" and "DEK-Info:" lines and the base64
+// lines that follow. Text after that is never part of the span, so a header
+// planted in a name or message cannot erase the words around it.
 func pemSpans(s string) [][2]int {
 	out := make([][2]int, 0, 1)
-	for _, m := range pemBeginRe.FindAllStringIndex(s, maxMatches) {
-		end := len(s)
-		if i := strings.Index(s[m[1]:], "-----END "); i >= 0 {
-			end = m[1] + i + len("-----END ")
-			if j := strings.Index(s[end:], "-----"); j >= 0 {
-				end += j + len("-----")
-			} else {
-				end = len(s)
-			}
+	for pos := 0; pos < len(s); {
+		loc := pemBeginRe.FindStringIndex(s[pos:])
+		if loc == nil {
+			break
 		}
-		out = append(out, [2]int{m[0], end})
+		start, end := pos+loc[0], pemEnd(s, pos+loc[1])
+		out = append(out, [2]int{start, end})
+		pos = end
 	}
 	return out
+}
+
+// pemFooterMax bounds the text between "-----END " and its closing dashes.
+const pemFooterMax = 48
+
+// pemEnd returns where the key material that follows a PEM header ends.
+func pemEnd(s string, i int) int {
+	for {
+		j := i
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n') {
+			j++
+		}
+		rest := s[j:]
+		switch {
+		case strings.HasPrefix(rest, "-----END "):
+			win := rest[len("-----END "):min(len(rest), len("-----END ")+pemFooterMax)]
+			if k := strings.Index(win, "-----"); k >= 0 {
+				return j + len("-----END ") + k + len("-----")
+			}
+			return i
+		case strings.HasPrefix(rest, "Proc-Type:"), strings.HasPrefix(rest, "DEK-Info:"):
+			n := strings.IndexByte(rest, '\n')
+			if n < 0 || n > 160 {
+				n = min(len(rest), 160)
+			}
+			i = j + n
+		default:
+			n := base64Prefix(rest)
+			if n == 0 {
+				return i
+			}
+			i = j + n
+		}
+	}
+}
+
+// base64Prefix returns the length of the base64 run that starts s when it is
+// long enough to be a line of key material (16 or more characters, or any
+// run of 4 or more that ends in padding, the last line of a key).
+func base64Prefix(s string) int {
+	n := 0
+	for n < len(s) && isBase64Byte(s[n]) {
+		n++
+	}
+	pad := 0
+	for pad < 2 && n+pad < len(s) && s[n+pad] == '=' {
+		pad++
+	}
+	if n >= 16 || (n >= 4 && pad > 0) {
+		return n + pad
+	}
+	return 0
+}
+
+func isBase64Byte(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/'
 }
 
 // basicAuthSpans finds "Basic <base64>" where the base64 decodes to user:password.
 func basicAuthSpans(s string) [][2]int {
 	var out [][2]int
-	for _, m := range basicAuthRe.FindAllStringSubmatchIndex(s, maxMatches) {
+	for _, m := range basicAuthRe.FindAllStringSubmatchIndex(s, -1) {
 		tok := strings.TrimRight(s[m[2]:m[3]], "=")
 		for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
 			if raw, err := enc.DecodeString(tok); err == nil && bytes.IndexByte(raw, ':') > 0 {
@@ -187,14 +242,14 @@ const maxValueScan = 256
 // password. Already-replaced values and masks ("****") do not count.
 func assignmentSpans(s string) [][2]int {
 	var out [][2]int
-	for _, m := range kvKeyRe.FindAllStringSubmatchIndex(s, maxMatches) {
+	for _, m := range kvKeyRe.FindAllStringSubmatchIndex(s, -1) {
 		colon := s[m[2]:m[3]] == ":"
 		start, end, quoted := valueSpan(s, m[1], colon)
 		if start < 0 {
 			continue
 		}
 		v := s[start:end]
-		if strings.Contains(v, redactedPrefix) || isMask(v) {
+		if hasMarker(v) || isMask(v) {
 			continue
 		}
 		switch {
@@ -208,24 +263,39 @@ func assignmentSpans(s string) [][2]int {
 	return out
 }
 
+// maxSpacedQuoted is the longest quoted value that may hold spaces and still
+// be replaced whole. A longer one is a sentence, not a password: only its
+// first word is replaced, so text after a keyword cannot be used to erase
+// the rest of a field.
+const maxSpacedQuoted = 32
+
 // valueSpan reads the value that starts at pos: the inside of a quoted or
-// square-bracketed value, or a bare run up to a space, quote or (after "=") "&".
+// square-bracketed value, or a bare run up to a space, quote, (after "=") "&"
+// or the start of the next distinguished-name component (",CN=").
 func valueSpan(s string, pos int, colon bool) (start, end int, quoted bool) {
 	if pos >= len(s) {
 		return -1, -1, false
 	}
 	window := s[pos:min(len(s), pos+maxValueScan)]
+	if markerPrefixRe.MatchString(window) || (len(window) > 1 && markerPrefixRe.MatchString(window[1:])) {
+		return -1, -1, false // already replaced, with or without a bracket or quote around it
+	}
 	switch window[0] {
 	case '"', '\'', '[':
 		closer := window[0]
 		if closer == '[' {
 			closer = ']'
 		}
-		i := strings.IndexByte(window[1:], closer)
-		if i < 0 {
-			return -1, -1, false
+		if i := strings.IndexByte(window[1:], closer); i >= 0 {
+			if v := window[1 : 1+i]; len(v) > maxSpacedQuoted {
+				if w := strings.IndexAny(v, " \t\r\n"); w >= 0 {
+					i = w // a long quoted sentence: only its first word
+				}
+			}
+			return pos + 1, pos + 1 + i, true
 		}
-		return pos + 1, pos + 1 + i, true
+		// No closing quote or bracket: the value is the word after the opening one.
+		pos, window = pos+1, window[1:]
 	}
 	stop := " \t\r\n\"'"
 	if !colon {
@@ -235,11 +305,32 @@ func valueSpan(s string, pos int, colon bool) (start, end int, quoted bool) {
 	if i < 0 {
 		i = len(window)
 	}
+	if c := rdnBoundary(window[:i]); c >= 0 {
+		i = c
+	}
 	v := strings.TrimRight(window[:i], ".,;)")
 	if v == "" {
 		return -1, -1, false
 	}
 	return pos, pos + len(v), false
+}
+
+// rdnBoundary returns the index of the first "," or ";" in v that is followed
+// by "name=", the start of the next component of a distinguished name, or -1.
+func rdnBoundary(v string) int {
+	for i := range len(v) {
+		if v[i] != ',' && v[i] != ';' {
+			continue
+		}
+		j := i + 1
+		for j < len(v) && (v[j] >= 'A' && v[j] <= 'Z' || v[j] >= 'a' && v[j] <= 'z' || v[j] >= '0' && v[j] <= '9' || v[j] == '-') {
+			j++
+		}
+		if j > i+1 && j < len(v) && v[j] == '=' {
+			return i
+		}
+	}
+	return -1
 }
 
 // isMask reports a value made of one repeated character ("********").
@@ -254,9 +345,25 @@ func isMask(v string) bool {
 
 const redactedPrefix = "REDACTED:"
 
-// isRedactionMarker reports whether s is exactly a "[REDACTED:kind]" marker.
+// markerRe is the one form of redaction marker: "[REDACTED:" and a kind of
+// lower-case ASCII letters and dashes, then "]". Anything else that merely
+// resembles a marker is ordinary text and is scanned like any other.
+var markerRe = regexp.MustCompile(`\[REDACTED:[a-z-]+\]`)
+
+// markerPrefixRe matches a string that starts with a marker.
+var markerPrefixRe = regexp.MustCompile(`^\[REDACTED:[a-z-]+\]`)
+
+// markerExactRe matches a string that is one marker and nothing else.
+var markerExactRe = regexp.MustCompile(`^\[REDACTED:[a-z-]+\]$`)
+
+// isRedactionMarker reports whether s is exactly one "[REDACTED:kind]" marker.
 func isRedactionMarker(s string) bool {
-	return strings.HasPrefix(s, "["+redactedPrefix) && strings.HasSuffix(s, "]")
+	return len(s) >= 12 && s[0] == '[' && markerExactRe.MatchString(s)
+}
+
+// hasMarker reports whether s holds a marker.
+func hasMarker(s string) bool {
+	return strings.Contains(s, "[REDACTED:") && markerRe.MatchString(s)
 }
 
 // phraseWindowTokens is how many words after "password" are examined.
@@ -288,7 +395,7 @@ var kvTokenRe = regexp.MustCompile(`^\w+=\S`)
 // free-text fields only, and redacts instead of rejecting.
 func phraseSpans(s string) [][2]int {
 	var out [][2]int
-	for _, loc := range passwordWordR.FindAllStringIndex(s, maxMatches) {
+	for _, loc := range passwordWordR.FindAllStringIndex(s, -1) {
 		if embeddedWord(s, loc[0], loc[1]) {
 			continue
 		}
@@ -361,7 +468,7 @@ func windowSpan(rest string) ([2]int, bool) {
 
 // phraseCandidate decides whether the word that starts at start is the value.
 func phraseCandidate(rest string, start int, tok string, first, linked bool) ([2]int, bool) {
-	if strings.Contains(tok, redactedPrefix) {
+	if hasMarker(tok) {
 		return [2]int{}, false
 	}
 	if c := tok[0]; c == '"' || c == '\'' || c == '[' {
@@ -403,12 +510,15 @@ func quotedCandidate(rest string, start int, open byte) ([2]int, bool) {
 	}
 	window := rest[start+1:]
 	window = window[:min(len(window), maxValueScan)]
+	if markerPrefixRe.MatchString(window) {
+		return [2]int{}, false
+	}
 	i := strings.IndexByte(window, closer)
 	if i < 0 {
 		return [2]int{}, false
 	}
 	v := window[:i]
-	if strings.Contains(v, redactedPrefix) || !valueLooksSecret(v, 6) {
+	if hasMarker(v) || !valueLooksSecret(v, 6) {
 		return [2]int{}, false
 	}
 	return [2]int{start + 1, start + 1 + i}, true
@@ -429,12 +539,55 @@ func valueLooksSecret(v string, minLen int) bool {
 	return LooksLikePassword(v) || (len(v) >= minLen && strings.ContainsFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }))
 }
 
+// textClass says how much a field's text may be rewritten.
+type textClass uint8
+
+const (
+	// classValue is the default: every high-confidence pattern applies.
+	classValue textClass = iota
+	// classIdentity is for names, distinguished names and identifiers
+	// (targets and the actor). Only patterns that delimit themselves apply:
+	// text such as "CN=pwd=x,OU=Tier0" is a name, not an assignment, and
+	// must keep its structure for the people who search on it.
+	classIdentity
+	// classFree is prose (message, status_detail, justification): every
+	// pattern applies, and so does the password-phrase heuristic.
+	classFree
+)
+
+// identityKinds are the patterns that apply in identity fields.
+var identityKinds = map[string]struct{}{
+	"jwt": {}, "pem-private-key": {}, "github-token": {}, "slack-token": {}, "bearer-token": {}, "basic-auth": {},
+}
+
+func (c textClass) allows(kind string) bool {
+	if c != classIdentity {
+		return true
+	}
+	_, ok := identityKinds[kind]
+	return ok
+}
+
+// classOfPath returns the class of the field at an event path.
+func classOfPath(path string) textClass {
+	if _, ok := freeTextPaths[path]; ok {
+		return classFree
+	}
+	if strings.HasPrefix(path, "targets[") || strings.HasPrefix(path, "actor.") {
+		return classIdentity
+	}
+	return classValue
+}
+
 // ScanSecrets runs the high-confidence patterns over text, for example a
 // serialized event, and returns what matched. It never returns the matches.
-func ScanSecrets(text string) []Finding {
+func ScanSecrets(text string) []Finding { return scanText(text, classValue) }
+
+// scanText is ScanSecrets for one class of field.
+func scanText(text string, c textClass) []Finding {
 	var out []Finding
 	for _, p := range secretPatterns {
-		if p.gate(text) && len(p.spans(text)) > 0 {
+		if c.allows(p.name) && p.gate(text) && len(p.spans(text)) > 0 {
 			out = append(out, Finding{Pattern: p.name})
 		}
 	}
@@ -448,9 +601,18 @@ func ScanSecrets(text string) []Finding {
 // result is safe to run through ScanSecrets again; the replacement is
 // repeated until nothing matches, so joining text cannot hide a secret.
 func RedactString(s string, freeText bool) (string, []string) {
+	if freeText {
+		return redactText(s, classFree)
+	}
+	return redactText(s, classValue)
+}
+
+// redactText is RedactString for one class of field. Only the matched spans
+// are replaced; text outside them is returned unchanged.
+func redactText(s string, c textClass) (string, []string) {
 	kinds := map[string]struct{}{}
 	for range 3 {
-		spans := findSpans(s, freeText)
+		spans := findSpans(s, c)
 		if len(spans) == 0 {
 			break
 		}
@@ -464,20 +626,20 @@ func RedactString(s string, freeText bool) (string, []string) {
 	return s, out
 }
 
-// findSpans collects the spans every pattern finds in s, then those of the
-// phrase heuristic when freeText is set and no pattern covers the same text.
-func findSpans(s string, freeText bool) []kindSpan {
+// findSpans collects the spans every pattern of class c finds in s, then those
+// of the phrase heuristic for free text where no pattern covers the same text.
+func findSpans(s string, c textClass) []kindSpan {
 	var spans []kindSpan
 	for _, p := range secretPatterns {
-		if !p.gate(s) {
+		if !c.allows(p.name) || !p.gate(s) {
 			continue
 		}
 		for _, sp := range p.spans(s) {
 			spans = append(spans, kindSpan{p.name, sp[0], sp[1]})
 		}
 	}
-	if freeText && len(s) >= 14 {
-		strong := spans
+	if c == classFree && len(s) >= 14 {
+		strong := mergeSpans(slices.Clone(spans), map[string]struct{}{})
 		for _, sp := range phraseSpans(s) {
 			if !overlapsAny(strong, sp) {
 				spans = append(spans, kindSpan{kindPasswordPhrase, sp[0], sp[1]})
@@ -487,13 +649,11 @@ func findSpans(s string, freeText bool) []kindSpan {
 	return spans
 }
 
-func overlapsAny(spans []kindSpan, sp [2]int) bool {
-	for _, o := range spans {
-		if sp[0] < o.end && o.start < sp[1] {
-			return true
-		}
-	}
-	return false
+// overlapsAny reports whether sp overlaps one of the merged (sorted,
+// disjoint) spans.
+func overlapsAny(merged []kindSpan, sp [2]int) bool {
+	i := sort.Search(len(merged), func(i int) bool { return merged[i].end > sp[0] })
+	return i < len(merged) && merged[i].start < sp[1]
 }
 
 type kindSpan struct {
@@ -501,27 +661,41 @@ type kindSpan struct {
 	start, end int
 }
 
-// replaceSpans replaces the merged spans, last first so offsets stay valid.
-func replaceSpans(s string, spans []kindSpan, kinds map[string]struct{}) string {
+// mergeSpans sorts spans and joins the ones that overlap; a joined region
+// keeps the kind of its first (widest) span. The kinds of the regions are
+// added to kinds.
+func mergeSpans(spans []kindSpan, kinds map[string]struct{}) []kindSpan {
 	sort.Slice(spans, func(i, j int) bool {
 		if spans[i].start != spans[j].start {
 			return spans[i].start < spans[j].start
 		}
 		return spans[i].end > spans[j].end
 	})
-	var merged []kindSpan
+	merged := spans[:0]
 	for _, sp := range spans {
 		if n := len(merged); n > 0 && sp.start < merged[n-1].end {
 			merged[n-1].end = max(merged[n-1].end, sp.end)
-			continue // the region keeps the kind of its first (widest) span
+			continue
 		}
 		kinds[sp.kind] = struct{}{}
 		merged = append(merged, sp)
 	}
-	for _, m := range slices.Backward(merged) {
-		s = s[:m.start] + "[" + redactedPrefix + m.kind + "]" + s[m.end:]
+	return merged
+}
+
+// replaceSpans replaces the merged spans in one forward pass.
+func replaceSpans(s string, spans []kindSpan, kinds map[string]struct{}) string {
+	merged := mergeSpans(spans, kinds)
+	var b strings.Builder
+	b.Grow(len(s) + len(merged)*24)
+	last := 0
+	for _, m := range merged {
+		b.WriteString(s[last:m.start])
+		b.WriteString("[" + redactedPrefix + m.kind + "]")
+		last = m.end
 	}
-	return s
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 var (
@@ -531,6 +705,12 @@ var (
 	dnLikeRe   = regexp.MustCompile(`^(?i)[a-z]+=[^,]+(?:,\s*[a-z]+=[^,]+)+$`)
 	emailLikeR = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$`)
 	urlLikeRe  = regexp.MustCompile(`^(?i)[a-z][a-z0-9+.-]*://`)
+	// Dates, times and durations are mixtures of digits and punctuation that
+	// look like passwords to an entropy check: "2026-12-31T23:59:59Z",
+	// "42.00:00:00" (a Windows time span), "PT90M".
+	timestampRe     = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:[Zz]|[+-]\d{2}(?::?\d{2})?)?)?$`)
+	clockDurationRe = regexp.MustCompile(`^(?:\d+\.)?\d{1,3}:\d{2}(?::\d{2}(?:[.,]\d+)?)?$`)
+	isoDurationRe   = regexp.MustCompile(`^P(?:\d+[YMWD])*(?:T(?:\d+[HMS])*)?$`)
 )
 
 // LooksLikePassword is a heuristic: a short string with no spaces, mixing at
@@ -552,7 +732,7 @@ func LooksLikePassword(s string) bool {
 }
 
 // notPasswordRes match strings that look like identifiers rather than passwords.
-var notPasswordRes = []*regexp.Regexp{uuidAnyRe, hexOnlyRe, sidRe, dnLikeRe, emailLikeR, urlLikeRe}
+var notPasswordRes = []*regexp.Regexp{uuidAnyRe, hexOnlyRe, sidRe, dnLikeRe, emailLikeR, urlLikeRe, timestampRe, clockDurationRe, isoDurationRe}
 
 // charClassCount counts how many of upper case, lower case, digits and
 // everything else appear in s.
@@ -612,6 +792,20 @@ var nonSecretCredentialAttrs = map[string]struct{}{
 	"msds-userpasswordexpirytimecomputed": {}, "msds-passwordsettings": {},
 	"msds-keyversionnumber": {}, "sshpublickey": {}, "keywords": {}, "keyusage": {},
 	"msds-managedpasswordinterval": {},
+	// Active Directory Certificate Services template settings: policy and
+	// usage metadata whose changes are the evidence of template abuse. The
+	// attributes that hold key material (msPKI-DPAPIMasterKeys,
+	// msPKI-CredentialRoamingTokens, msPKI-AccountCredentials) stay secret.
+	"pkiextendedkeyusage": {}, "pkikeyusage": {}, "pkidefaultkeyspec": {},
+	"pkimaxissuingdepth": {}, "pkicriticalextensions": {}, "pkidefaultcsps": {},
+	"pkiexpirationperiod": {}, "pkioverlapperiod": {},
+	"mspki-certificate-name-flag": {}, "mspki-enrollment-flag": {}, "mspki-private-key-flag": {},
+	"mspki-minimal-key-size": {}, "mspki-ra-signature": {}, "mspki-template-schema-version": {},
+	"mspki-template-minor-revision": {}, "mspki-cert-template-oid": {},
+	"mspki-certificate-application-policy": {}, "mspki-certificate-policy": {},
+	"mspki-ra-application-policies": {}, "mspki-ra-policies": {}, "mspki-supersede-templates": {},
+	// The groups a token grants: a list of SIDs.
+	"tokengroups": {}, "tokengroupsglobalanduniversal": {}, "tokengroupsnogcacceptable": {},
 }
 
 // attributeOIDs maps the object identifiers of credential attributes to their
@@ -684,7 +878,7 @@ func ScanEvent(e Event, opts ScanOptions) []Finding {
 func scanGeneric(g any, opts ScanOptions) []Finding {
 	var out []Finding
 	walkStrings(g, "", func(path string, s string) {
-		for _, f := range ScanSecrets(s) {
+		for _, f := range scanText(s, classOfPath(path)) {
 			f.Path = path
 			out = append(out, f)
 		}
@@ -704,7 +898,7 @@ func scanGeneric(g any, opts ScanOptions) []Finding {
 		if !opts.AllChangeValues && !CredentialLikeAttribute(attr) {
 			continue
 		}
-		for _, side := range []string{"before", "after"} {
+		for _, side := range []string{sideBefore, sideAfter} {
 			found := false
 			walkStrings(cm[side], "", func(_, s string) { found = found || LooksLikePassword(s) })
 			if found {

@@ -94,7 +94,7 @@ var personalLeaves = [][]string{
 }
 
 // personalSubtrees are paths under which any value, at any depth, may be declared.
-var personalSubtrees = [][]string{{"changes", "*", "before"}, {"changes", "*", "after"}}
+var personalSubtrees = [][]string{{"changes", "*", sideBefore}, {"changes", "*", sideAfter}}
 
 // ValidatePersonalPaths checks privacy.personal_data: at most maxPersonalPaths
 // paths, each dotted, well formed, resolving to a string field (or a value

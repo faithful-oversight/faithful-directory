@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
-	"unicode/utf8"
 )
 
 // DefaultMaxValueBytes is the longest change value kept verbatim (spec section 3.3).
@@ -106,6 +105,13 @@ func (r *Redactor) IsSecretAttribute(name string) bool {
 // Apply returns a safe copy of c. When forceSecret is set, or the attribute is
 // in the secret set, or c is already marked redacted, every value is dropped.
 func (r *Redactor) Apply(c Change, forceSecret bool) (Change, error) {
+	return r.apply(c, forceSecret, true)
+}
+
+// apply is Apply with a choice about truncation. Build passes false and
+// truncates last, after secrets are replaced and characters escaped, so that
+// the text it cuts and hashes is the text it stores.
+func (r *Redactor) apply(c Change, forceSecret, cut bool) (Change, error) {
 	if forceSecret || c.Redacted || r.IsSecretAttribute(c.Attribute) {
 		out := Change{Attribute: c.Attribute, Operation: c.Operation, Redacted: true}
 		if r.key != nil {
@@ -126,10 +132,10 @@ func (r *Redactor) Apply(c Change, forceSecret bool) (Change, error) {
 	out := Change{Attribute: c.Attribute, Operation: c.Operation}
 	var err error
 	var bt, at bool
-	if out.Before, bt, out.BeforeSHA256, err = r.limit(c.Before); err != nil {
+	if out.Before, bt, out.BeforeSHA256, err = r.limit(c.Before, cut); err != nil {
 		return Change{}, fmt.Errorf("audit: change %q before: %w", c.Attribute, err)
 	}
-	if out.After, at, out.AfterSHA256, err = r.limit(c.After); err != nil {
+	if out.After, at, out.AfterSHA256, err = r.limit(c.After, cut); err != nil {
 		return Change{}, fmt.Errorf("audit: change %q after: %w", c.Attribute, err)
 	}
 	out.Truncated = bt || at
@@ -150,39 +156,37 @@ func isNilValue(v any) bool {
 	return false
 }
 
-// limit truncates v when it exceeds the byte limit. A string is cut on a rune
-// boundary and hashed as raw bytes; any other value is replaced by a prefix of
-// its canonical JSON text, hashed as that canonical text.
-func (r *Redactor) limit(v any) (out any, truncated bool, sum string, err error) {
+// limit truncates v when cut is set and it exceeds the byte limit. A string
+// is cut on a rune boundary and hashed as raw bytes; any other value is
+// replaced by a prefix of its canonical JSON text, hashed as that canonical
+// text. Length is the length of the canonical JSON text, which is what the
+// validator counts. Without cut, v is only copied.
+func (r *Redactor) limit(v any, cut bool) (out any, truncated bool, sum string, err error) {
 	if isNilValue(v) {
 		return nil, false, "", nil
 	}
-	var full string
-	if s, ok := v.(string); ok {
-		full = s
-	} else {
-		canon, cerr := CanonicalJSON(v)
+	canon, cerr := CanonicalJSON(v)
+	if cerr != nil {
+		return nil, false, "", cerr
+	}
+	if !cut || (len(canon) <= r.max+2 && (isString(v) || len(canon) <= r.max)) {
+		// An independent copy, in the form a stored value has: a caller
+		// that keeps and changes its map or slice cannot change the event.
+		cp, cerr := toGeneric(v)
 		if cerr != nil {
 			return nil, false, "", cerr
 		}
-		if len(canon) <= r.max {
-			// An independent copy, in the form a stored value has: a caller
-			// that keeps and changes its map or slice cannot change the event.
-			cp, cerr := toGeneric(v)
-			if cerr != nil {
-				return nil, false, "", cerr
-			}
-			return cp, false, "", nil
-		}
-		full = string(canon)
+		return cp, false, "", nil
 	}
-	if len(full) <= r.max {
-		return full, false, "", nil
+	full := string(canon)
+	if s, ok := v.(string); ok {
+		full = s
 	}
 	h := sha256.Sum256([]byte(full))
-	cut := r.max
-	for cut > 0 && !utf8.RuneStart(full[cut]) {
-		cut--
-	}
-	return full[:cut], true, hex.EncodeToString(h[:]), nil
+	return cutText(full, r.max), true, hex.EncodeToString(h[:]), nil
+}
+
+func isString(v any) bool {
+	_, ok := v.(string)
+	return ok
 }

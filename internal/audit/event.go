@@ -408,7 +408,18 @@ type Privacy struct {
 	// Redactions lists the values Build replaced with "[REDACTED:<kind>]"
 	// because they matched a secret pattern. See Redaction. Omitted when empty.
 	Redactions []Redaction `json:"redactions,omitempty"`
+	// Escapes lists the other changes Build made to text, in the same shape:
+	// characters it replaced with visible \u{XXXX} escapes (kinds control,
+	// bidi, invisible and line-separator), a literal "[REDACTED:" it wrote as
+	// "[REDACTED\:" (marker) and text it cut to fit (truncated). Omitted when
+	// empty. See Escape.
+	Escapes []Escape `json:"escapes,omitempty"`
 }
+
+// Escape records one place where Build changed text without removing a
+// secret. It has the shape of Redaction: Path as there, and Kind one of
+// EscapeKinds. It never holds the text that was changed.
+type Escape = Redaction
 
 // Redaction records one secret that Build replaced in place. It never holds
 // the secret, or any part of it.
@@ -488,3 +499,9 @@ func ParseEvent(data []byte) (Event, error) {
 	}
 	return e, nil
 }
+
+// The two sides of a change.
+const (
+	sideBefore = "before"
+	sideAfter  = "after"
+)
