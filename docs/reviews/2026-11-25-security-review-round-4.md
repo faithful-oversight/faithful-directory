@@ -297,17 +297,17 @@ When the caller's context ends, `readMetrics` returns without recording the outs
 
 | Finding | Disposition | Fix commit | Proving test |
 |---|---|---|---|
-| R4-1 | | | |
-| R4-2 | | | |
-| R4-3 | | | |
-| R4-4 | | | |
-| R4-5 | | | |
-| R4-6 | | | |
-| R4-7 | | | |
-| R4-8 | | | |
-| R4-9 | | | |
-| R4-10 | | | |
-| R4-11 | | | |
-| R4-12 | | | |
-| R4-13 | | | |
-| R4-14 | | | |
+| R4-1 | Fixed (fail closed: ErrAmbiguousComparison) | e470eac | `TestAmbiguousNonASCIIComparison` |
+| R4-2 | Fixed | 3f7c996 | `TestR4_2PlainLongChangeValueIsTruncated`, `FuzzR4BuildNeverRefuses` |
+| R4-3 | Fixed | 3f7c996 | `TestR4_3And5UnsafeCharactersDoNotHideOrBlock`, `FuzzR4BuildNeverRefuses` |
+| R4-4 | Fixed (fail closed: oversize marker) | fa82413 | `TestRound4OversizeFailsClosed`, `FuzzRedactionNeverLeaks` |
+| R4-5 | Fixed | 3f7c996 | `TestR4_3And5UnsafeCharactersDoNotHideOrBlock` |
+| R4-6 | Fixed | fa82413 | `TestRound4QueryBounded`, `TestRound4JSONReencodingBounded` |
+| R4-7 | Fixed | fa82413, 3f7c996 | `TestRound4EmptyUserURLCredential`, `TestR4_7EmptyUserURLAndBareToken` |
+| R4-8 | Fixed | 6596b97 | `TestCreateRejectsPresetRuntimeFields`, `TestLeaseEpochOverflowIsRefused` |
+| R4-9 | Fixed | fa82413 | `TestRound4TrustedDirsRootSpellings`, `TestRound4IsRootPath`, `TestRound4WindowsVolumeRoots` |
+| R4-10 | Fixed | 3f7c996 | `TestR4_10MarkerNeverStartsAMatch` |
+| R4-11 | Fixed (docs) | 6596b97 | — |
+| R4-12 | Fixed (held flights evaluated until resolved) | 6596b97 | `TestReleaseDuringHeldWatchEndsIt`, `TestHeldWatchKeepsEvaluatingAndRollsBackOnBreach` |
+| R4-13 | Fixed | 6596b97 | `TestCanceledWatchesLeakAtMostOneReadPerFlight` |
+| R4-14 | Accepted (documented in audit-ledger.md) | 3f7c996 | — |
