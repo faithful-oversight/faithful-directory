@@ -179,7 +179,7 @@ Two of the Medium findings are regressions from round-3 fixes:
 - **Proof** (`internal_audit__r4f_attack_test.go`). Each of these builds and is stored with the secret readable (as `pass\u{00AD}word=<SECRET>` and so on):
   - `pass` + U+00AD + `word=<SECRET>`;
   - `password` + U+200B + `=<SECRET>`;
-  - `Bearer ` + U+200B + `<TOKEN>`.
+  - `Bearer` + space + U+200B + `<TOKEN>`.
 
   A character between `=` and the value fails closed instead (R4-3).
 - **Impact:** text copied from documents or web pages, where soft hyphens and zero-width spaces are common, can carry a credential into the append-only ledger and the SIEM.
@@ -244,7 +244,7 @@ Two of the Medium findings are regressions from round-3 fixes:
     - For some inputs, redaction stops while a match still remains, and `ScanSecrets` on the output still reports `aws-secret-access-key`.
 - **Proof:**
   - `FuzzRedactString` at `2ef46f0` found the failing input in under 45 seconds. It is saved as `/tmp/fd-review4-attack/fuzzcorpus/FuzzRedactString/3d30f1e91f98eb28`, and the property "nothing a high-confidence pattern finds survives" fails on it.
-  - `internal_audit__r4i_fuzzresidue_test.go` makes the input valid UTF-8 and replaces its control characters with spaces. The result is all ASCII apart from one U+FFFD: `aws sk ` and a 42-character key-like run, then a long `=` run broken by runs of spaces. `Build` refuses that change value with `changes[1].after: matches secret pattern aws-secret-access-key`.
+  - `internal_audit__r4i_fuzzresidue_test.go` makes the input valid UTF-8 and replaces its control characters with spaces. The result is all ASCII apart from one U+FFFD: `aws sk` plus a space and a 42-character key-like run, then a long `=` run broken by runs of spaces. `Build` refuses that change value with `changes[1].after: matches secret pattern aws-secret-access-key`.
   - The simpler shapes in `internal_audit__r4j_test.go` build, but show the erased trailing text.
 - **Impact:**
   - Only crafted or unusual input triggers it, so this is Low.

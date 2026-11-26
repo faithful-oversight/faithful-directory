@@ -692,7 +692,7 @@ func TestR3_CanonicalIDIgnoresUnsafeCharacters(t *testing.T) {
 	}
 }
 
-// Fuzz crasher d3966ac9dde6f235: a long run after an AWS keyword was cut at 40
+// Fuzz failure input d3966ac9dde6f235: a long run after an AWS keyword was cut at 40
 // characters, and the marker's own text ("aws-secret-access-key") started a
 // new match, so markers nested and a second pass changed the output.
 func TestRedactStringLongRunsAndNestedMarkers(t *testing.T) {
