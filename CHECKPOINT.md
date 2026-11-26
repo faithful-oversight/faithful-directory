@@ -23,15 +23,15 @@ Contracts and audit schema (revision 3); compliance requirements matrix (10 fram
 
 - Round 1: [findings](docs/reviews/2026-11-22-security-review-round-1.md); all accepted and fixed.
 - Round 2: [findings](docs/reviews/2026-11-24-security-review-round-2.md); all accepted and fixed (through `3d2ffd6`).
-- Round 3: [findings](docs/reviews/2026-11-24-security-review-round-3.md) on `3d2ffd6`: no Critical, 2 High (R3-1 log redaction weakened by percent decoding; R3-2 a hold disarmed automatic rollback), several Medium availability issues. Root cause of the content findings settled by audit schema principle 7 (never refuse an event for its content; transform and record). All accepted and fixed except R3-18 and R3-19 (Info, deferred to Phase 1); see the dispositions table. A full local run after the fixes found one more audit redaction bug by fuzzing (nested markers on long AWS-key-like runs); fix in progress.
+- Round 3: [findings](docs/reviews/2026-11-24-security-review-round-3.md) on `3d2ffd6`: no Critical, 2 High (R3-1 log redaction weakened by percent decoding; R3-2 a hold disarmed automatic rollback), several Medium availability issues. Root cause of the content findings settled by audit schema principle 7 (never refuse an event for its content; transform and record). All accepted and fixed except R3-18 and R3-19 (Info, deferred to Phase 1); see the dispositions table. A full local run after the fixes found one more audit redaction bug by fuzzing (nested markers on long AWS-key-like runs), fixed in `c44646f`.
 
 Convergence rule for further rounds: stop reviewing a component once a round finds nothing above Low there; the PR opens when a round finds no Critical or High anywhere.
 
 ## Next
 
-1. Commit the `FuzzRedactString` fix; rerun `scripts/check.sh all` (expect only the network and govulncheck SKIPs).
-2. Add `Signed-off-by` trailers to the round-3 fix commits (the `dco` stage requires them): `git rebase --signoff` on this branch, then push with lease.
-3. Security review round 4, scoped to audit, flight, logging and ldapx (each had a finding above Low in round 3).
+1. Security review round 4 (running), scoped to audit, flight, logging and ldapx (each had a finding above Low in round 3). Record: `docs/reviews/2026-11-25-security-review-round-4.md`.
+2. Fix any Critical or High from round 4; rerun `scripts/check.sh all`.
+3. **Sign-off trailers [CONFIRM WITH FILIP]:** commits `0fe8572`, `307022d`, `82254b2`, `39824de` and `b9109d9` lack `Signed-off-by`, so the `dco` stage fails. A re-signed copy of the branch is kept locally as `claude/phase-0-foundation-signed`. Publishing it needs a force push, which needs Filip's approval. The alternative is a squash merge into `integration/v1`.
 4. Open the pull request `claude/phase-0-foundation` → `integration/v1` with the check summary; hand to ChatGPT.
 5. Phase 1 (directory read core) per the [roadmap](docs/roadmap.md).
 

@@ -363,7 +363,7 @@ Each of these is kept verbatim (`TestR3d_N5Messages`):
 | R3-1 | Fixed | 82254b2 | `TestRound3PercentDecodingNeverWeakensRedaction`, `TestRound3DecodeDoesNotRewriteOrdinaryText`, `FuzzRedactionNeverLeaks` |
 | R3-2 | Fixed | 307022d | `TestMetricsBlipThenBreachStillRollsBack`, `TestOperatorHoldThenBreachStillRollsBack`, `TestHeldWatchKeepsEvaluatingAndRollsBackOnBreach`, `TestHungMetricsSourceDoesNotBlockOperatorRollback` |
 | R3-3 | Fixed | b9109d9 | `TestR3_3RawErrorTextBuilds`, `TestR3_3EscapesShape`, `TestR3_3JoinersStayLiteral`, `TestR3_3EscapedEventIsAppended` |
-| R3-4 | Fixed | b9109d9 | `TestR3_4NoKeywordBudget` |
+| R3-4 | Fixed | b9109d9, c44646f | `TestR3_4NoKeywordBudget`, `TestRedactStringLongRunsAndNestedMarkers` |
 | R3-5 | Fixed (identity fields use only self-delimiting patterns) | b9109d9 | `TestR3_5RedactionStaysInsideTheSecret` |
 | R3-6 | Fixed | 0fe8572 | `TestStrictChecksOnlyComparedComponents` |
 | R3-7 | Fixed | b9109d9 | `TestR3_7TransformedValuesFit` |
