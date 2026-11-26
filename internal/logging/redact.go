@@ -4,6 +4,8 @@
 package logging
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -24,6 +26,8 @@ const (
 
 	maxDepth      = 16
 	maxQueryBytes = 1024
+	// maxQueryInput is how much of a raw query RedactQuery examines.
+	maxQueryInput = 4096
 )
 
 // sensitiveKeyTokens are matched, as substrings, against the lower-cased key
@@ -126,7 +130,7 @@ var (
 	jwtRe    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 	bearerRe = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*`)
 	basicRe  = regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/]{8,}={0,2})`)
-	userRe   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)\S+@`)
+	userRe   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@]*:)\S+@`)
 	// kvRe finds name=value, name: value and "name":"value" where the name
 	// contains a secret word. No leading \b: dbpassword=x and PGPASSWORD=x
 	// must match. The value may be quoted (JSON or shell) or bare.
@@ -153,28 +157,26 @@ func isBasicCredential(tok string) bool {
 	return strings.ContainsAny(tok, "0123456789+/=ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 }
 
-// maxRedactBytes bounds the work RedactString does on one value. Longer
-// values are cut (see truncateForRedaction) before any pattern runs, so the
-// cost of logging a value is constant however large the input is.
+// maxRedactBytes bounds the work RedactString does on one value. A longer
+// value is not scanned at all: cutting it first would let a secret straddle the
+// cut (or a JSON document lose its key-based redaction when truncation made it
+// invalid), and scanning all of it costs too much. It is replaced by
+// oversizeMarker instead, which fails closed.
 const maxRedactBytes = 64 << 10
 
-// truncateForRedaction cuts s to maxRedactBytes and appends a marker with the
-// original length. The cut backs up to the last whitespace (within 256 bytes)
-// so a secret is not split into a prefix that no pattern recognizes.
-func truncateForRedaction(s string) string {
-	if len(s) <= maxRedactBytes {
-		return s
-	}
-	cut := maxRedactBytes
-	if i := strings.LastIndexAny(s[cut-256:cut], " \t\r\n"); i >= 0 {
-		cut = cut - 256 + i
-	}
-	return s[:cut] + " ...[TRUNCATED " + strconv.Itoa(len(s)) + " bytes]"
+// oversizeMarker replaces a value above maxRedactBytes. It carries the length
+// and a short digest (enough to tell two such values apart, not to recover
+// one) so the event can still be correlated.
+func oversizeMarker(n int, sum [32]byte) string {
+	return "[REDACTED:oversize " + strconv.Itoa(n) + " bytes sha256=" + hex.EncodeToString(sum[:4]) + "]"
 }
 
+func oversize(s string) string { return oversizeMarker(len(s), sha256.Sum256([]byte(s))) }
+
 // RedactString removes secrets recognizable by value pattern from s. A
-// string that is itself a JSON document is parsed and redacted by key. Values
-// longer than 64 KiB are truncated first.
+// string that is itself a JSON document is parsed and redacted by key. A value
+// longer than 64 KiB, or a JSON document that re-encodes to more than that, is
+// replaced by an oversize marker without being scanned.
 //
 // Percent-encoding can hide the delimiter a pattern looks for
 // ("password%3Dhunter2"), so the already-redacted text is also decoded and
@@ -186,12 +188,17 @@ func RedactString(s string) string {
 	if s == "" {
 		return s
 	}
-	s = truncateForRedaction(s)
+	if len(s) > maxRedactBytes {
+		return oversize(s)
+	}
 	if t := strings.TrimSpace(s); t != "" && (t[0] == '{' || t[0] == '[') && json.Valid([]byte(t)) {
 		var doc any
 		if err := json.Unmarshal([]byte(t), &doc); err == nil {
-			if out, err := json.Marshal(redactValue(doc, 1)); err == nil {
-				s = string(out)
+			if out, ok := marshalNoEscape(redactValue(doc, 1)); ok {
+				if len(out) > maxRedactBytes { // control characters expand sixfold
+					return oversize(s)
+				}
+				s = out
 			}
 		}
 	}
@@ -216,6 +223,18 @@ func revealsSecret(s string, decode func(string) string) bool {
 		s = next
 	}
 	return false
+}
+
+// marshalNoEscape encodes v as compact JSON without escaping <, > and & (which
+// would grow each to six bytes).
+func marshalNoEscape(v any) (string, bool) {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", false
+	}
+	return strings.TrimSuffix(b.String(), "\n"), true
 }
 
 // redactPatterns applies every value-pattern rule to s as written.
@@ -247,6 +266,18 @@ func RedactQuery(raw string) string {
 	if raw == "" {
 		return ""
 	}
+	suffix := ""
+	if len(raw) > maxQueryInput {
+		// Bound the work before splitting. The cut backs up to the last '&' so
+		// a half parameter (a secret prefix) is dropped, not logged.
+		suffix = "&...[TRUNCATED " + strconv.Itoa(len(raw)) + " bytes]"
+		raw = raw[:maxQueryInput]
+		if i := strings.LastIndexByte(raw, '&'); i >= 0 {
+			raw = raw[:i]
+		} else {
+			raw = ""
+		}
+	}
 	parts := strings.Split(raw, "&")
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
@@ -265,7 +296,10 @@ func RedactQuery(raw string) string {
 	if len(s) > maxQueryBytes {
 		s = s[:maxQueryBytes] + "..."
 	}
-	return s
+	if s == "" {
+		return strings.TrimPrefix(suffix, "&")
+	}
+	return s + suffix
 }
 
 // redactEscaped applies value-pattern redaction to a percent-encoded query

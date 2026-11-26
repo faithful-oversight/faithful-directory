@@ -108,8 +108,13 @@ func openResolved(path string, strict bool, trusted []string) (*os.File, error) 
 // link still matches. A directory that cannot be resolved matches nothing.
 func insideAny(p string, dirs []string) bool {
 	for _, d := range dirs {
+		// Re-checked here because FD_SECRETS_TRUSTED_DIRS also reaches the
+		// configuration file's symlink check before Validate runs.
+		if !filepath.IsAbs(d) || isRootPath(d) {
+			continue
+		}
 		rd, err := filepath.EvalSymlinks(d)
-		if err != nil {
+		if err != nil || isRootPath(rd) {
 			continue
 		}
 		rel, err := filepath.Rel(rd, p)
@@ -200,4 +205,12 @@ func ReadSecretFileTrusted(path string, trusted []string) ([]byte, error) {
 		b = b[:len(b)-1]
 	}
 	return b, nil
+}
+
+// isRootPath reports whether p, once cleaned, is a filesystem or volume root:
+// "/", "/.", "//", "/tmp/..", and on Windows "C:\\" or a bare UNC share root.
+func isRootPath(p string) bool {
+	c := filepath.Clean(p)
+	rest := c[len(filepath.VolumeName(c)):]
+	return rest == "" || rest == string(filepath.Separator)
 }

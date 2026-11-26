@@ -316,3 +316,49 @@ func TestRound3SymlinkedConfigFile(t *testing.T) {
 		t.Errorf("Source = %q", cfg.Meta.Source)
 	}
 }
+
+// R4-9: every spelling of the root, and a link that resolves to it, is refused
+// as a trusted directory, in the config and in the environment.
+func TestRound4TrustedDirsRootSpellings(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "target", "s3cret\n", 0o600)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(dir, "target"), link); err != nil {
+		t.Fatal(err)
+	}
+	rootLink := filepath.Join(t.TempDir(), "rootlink")
+	if err := os.Symlink("/", rootLink); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"/", "/.", "//", "///", "/tmp/..", "/tmp/../.", "/a/b/../..", rootLink} {
+		cfg := `{"server":{"dev_mode":true},"secrets":{"session_key_file":` + quote(link) + `,"trusted_dirs":[` + quote(d) + `]}}`
+		if _, err := decode(t, cfg); err == nil || !errors.Is(err, ErrInvalid) {
+			t.Errorf("trusted_dirs %q accepted: %v", d, err)
+		}
+		// Defense in depth: even unvalidated, the root trusts nothing.
+		if _, err := ReadSecretFileTrusted(link, []string{d}); err == nil {
+			t.Errorf("ReadSecretFileTrusted trusted the root spelled %q", d)
+		}
+		cfgFile := writeFile(t, dir, "c.json", `{"server":{"dev_mode":true}}`, 0o600)
+		cl := filepath.Join(t.TempDir(), "cfglink")
+		if err := os.Symlink(cfgFile, cl); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(cl, []string{"FD_SECRETS_TRUSTED_DIRS=" + d}); err == nil {
+			t.Errorf("config symlink accepted with FD_SECRETS_TRUSTED_DIRS=%q", d)
+		}
+	}
+	// A real directory that merely contains "..": cleaned, then accepted.
+	ok := filepath.Join(dir, "x", "..")
+	if _, err := ReadSecretFileTrusted(link, []string{ok}); err != nil {
+		t.Errorf("cleaned non-root dir refused: %v", err)
+	}
+}
+
+func TestRound4IsRootPath(t *testing.T) {
+	for p, want := range map[string]bool{"/": true, "/.": true, "//": true, "/tmp/..": true, "/tmp": false, "/a/b": false, "": false} {
+		if got := isRootPath(p); got != want && p != "" {
+			t.Errorf("isRootPath(%q) = %v, want %v", p, got, want)
+		}
+	}
+}

@@ -59,8 +59,10 @@ func (c *Config) Validate() error {
 		p.addf("logging.level must be one of debug, info, warn, error (got %q)", c.Logging.Level)
 	}
 	for i, d := range c.Secrets.TrustedDirs {
-		if !filepath.IsAbs(d) || filepath.Dir(d) == d {
-			p.addf("secrets.trusted_dirs[%d]: must be an absolute directory other than the filesystem root", i)
+		if !filepath.IsAbs(d) || isRootPath(d) {
+			p.addf("secrets.trusted_dirs[%d]: must be an absolute directory other than a filesystem or volume root", i)
+		} else if rd, err := filepath.EvalSymlinks(d); err == nil && isRootPath(rd) {
+			p.addf("secrets.trusted_dirs[%d]: resolves to a filesystem or volume root", i)
 		}
 	}
 	for name, path := range map[string]string{

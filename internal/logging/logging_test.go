@@ -299,7 +299,7 @@ func TestRedactQuery(t *testing.T) {
 		}
 	}
 	long := RedactQuery("a=" + strings.Repeat("x", 5000))
-	if len(long) > maxQueryBytes+3 || !strings.HasSuffix(long, "...") {
+	if len(long) > maxQueryBytes+40 || !strings.HasSuffix(long, "bytes]") {
 		t.Errorf("not truncated: %d", len(long))
 	}
 	if got := RedactQuery("ey" + "JhbGciOiJIUzI1NiJ9.ey" + "JzdWIiOiIxIn0.sigsigsig"); strings.Contains(got, "sigsigsig") {
@@ -662,28 +662,110 @@ func TestRound3DecodeDoesNotRewriteOrdinaryText(t *testing.T) {
 	}
 }
 
-// TestRound3RedactionCostIsBounded: values over 64 KiB are cut, with a marker
-// and the original length, before any pattern runs.
+// TestRound3RedactionCostIsBounded: a value over 64 KiB is not scanned or cut
+// (a cut could split a secret); it is replaced by an oversize marker.
 func TestRound3RedactionCostIsBounded(t *testing.T) {
 	t.Parallel()
-	big := strings.Repeat("x-forwarded-for: 10.0.0.1 password=planted ", 5000) // ~1.2 MB
+	big := strings.Repeat("x-forwarded-for: 10.0.0.1 password=planted ", 5000) // ~220 KB
 	out := RedactString(big)
-	if len(out) > 2*maxRedactBytes { // redaction markers can lengthen the text
-		t.Fatalf("output %d bytes, want at most %d", len(out), 2*maxRedactBytes)
+	if want := "[REDACTED:oversize " + strconv.Itoa(len(big)) + " bytes sha256="; !strings.HasPrefix(out, want) || len(out) > 100 {
+		t.Fatalf("oversize value = %q", out)
 	}
-	if want := "[TRUNCATED " + strconv.Itoa(len(big)) + " bytes]"; !strings.HasSuffix(out, want) {
-		t.Errorf("missing marker %q at the end: ...%s", want, out[len(out)-60:])
+	if RedactString(big) != out {
+		t.Error("marker is not deterministic")
 	}
-	if strings.Contains(out, "planted") {
-		t.Error("secret survived in truncated output")
+	if RedactString(big+"x") == out {
+		t.Error("marker does not distinguish values")
 	}
-	// The cut backs up to whitespace, so a secret is not split mid-token.
-	cut := strings.Repeat("a ", maxRedactBytes/2-10) + "password=" + strings.Repeat("S", 400)
-	if got := RedactString(cut); strings.Contains(got, "SSS") {
-		t.Errorf("truncated secret tail visible: %q", got[len(got)-120:])
+	if got := RedactString(strings.Repeat("a", maxRedactBytes)); strings.Contains(got, "oversize") {
+		t.Error("a value of exactly the limit was replaced")
 	}
-	if got := RedactString(strings.Repeat("a", maxRedactBytes)); strings.Contains(got, "TRUNCATED") {
-		t.Error("a value of exactly the limit was truncated")
+	if got := RedactString(strings.Repeat("a", maxRedactBytes+1)); !strings.Contains(got, "oversize") {
+		t.Error("a value over the limit was scanned")
+	}
+}
+
+// TestRound4OversizeFailsClosed holds R4-4: past the cap, nothing of the value
+// may be logged, whatever its shape: JSON with sensitive keys, a quoted secret
+// or URL credential across the old cut point, or a secret anywhere.
+func TestRound4OversizeFailsClosed(t *testing.T) {
+	t.Parallel()
+	secret := "S3cr" + "etVal" + "ue9"
+	pad := strings.Repeat("a", 70000)
+	cases := map[string]string{
+		"json":       `{"masterkey":"` + secret + `","filler":"` + pad + `"}`,
+		"json last":  `{"filler":"` + pad + `","otp_code":"` + secret + `"}`,
+		"quoted":     strings.Repeat("x", maxRedactBytes-30) + `,"password":"` + secret + strings.Repeat("Q", 100) + `","n":1`,
+		"url":        strings.Repeat("y", maxRedactBytes-40) + ",ldaps://svc-ldap:" + secret + strings.Repeat("Z", 60) + "@dc01:636",
+		"before cut": "password=" + secret + " " + pad,
+		"after cut":  pad + " password=" + secret,
+	}
+	for name, in := range cases {
+		var buf bytes.Buffer
+		l := New(Options{Writer: &buf})
+		l.Info("resp", slog.String("v", in), slog.Any("e", errors.New(in)), slog.Any("m", map[string]string{in: "k"}))
+		if strings.Contains(buf.String(), secret) || strings.Contains(buf.String(), "aaaaaaaa") || buf.Len() > 2000 {
+			t.Errorf("%s: oversize value reached the log (%d bytes)", name, buf.Len())
+		}
+		if !strings.Contains(buf.String(), "REDACTED:oversize") {
+			t.Errorf("%s: no marker: %s", name, buf.String())
+		}
+	}
+}
+
+// R4-6: JSON re-encoding must not expand <, > and & sixfold, and a value that
+// still grows past the cap (invalid UTF-8 re-encodes from 1 byte to 3) is
+// replaced instead of emitted.
+func TestRound4JSONReencodingBounded(t *testing.T) {
+	t.Parallel()
+	lt := `["` + strings.Repeat("<>&", 10000) + `"]`
+	if got := RedactString(lt); got != lt {
+		t.Errorf("html characters were escaped or the value rewritten: %d bytes from %d", len(got), len(lt))
+	}
+	bad := `["` + strings.Repeat("\xff", 25000) + `"]` // 25 KB in, 75 KB of U+FFFD out
+	if out := RedactString(bad); len(out) > maxRedactBytes || !strings.Contains(out, "oversize") {
+		t.Errorf("re-encoded value of %d bytes escaped the cap: %.60s", len(out), out)
+	}
+}
+
+// R4-6: RedactQuery examines a fixed budget of the raw query.
+func TestRound4QueryBounded(t *testing.T) {
+	t.Parallel()
+	big := strings.Repeat("v="+strings.Repeat("password%25253D", 4000)+"&", 20) // 1.2 MB
+	start := time.Now()
+	out := RedactQuery(big)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("1.2 MB query took %v", d)
+	}
+	if len(out) > maxQueryBytes+100 || !strings.Contains(out, "[TRUNCATED "+strconv.Itoa(len(big))+" bytes]") {
+		t.Errorf("output %d bytes: %.120s", len(out), out)
+	}
+	// The half parameter at the cut is dropped, not logged.
+	secret := "Winter2026Secret"
+	q := "a=1&" + strings.Repeat("b=2&", maxQueryInput/4) + "note=" + secret
+	if out := RedactQuery(q); strings.Contains(out, "Winter") {
+		t.Errorf("query tail leaked: %.200s", out)
+	}
+	if out := RedactQuery(strings.Repeat("z", maxQueryInput+10)); !strings.HasPrefix(out, "...[TRUNCATED") {
+		t.Errorf("single huge parameter: %.80s", out)
+	}
+}
+
+// R4-7: an empty user name is the normal form of a Redis URL.
+func TestRound4EmptyUserURLCredential(t *testing.T) {
+	t.Parallel()
+	for _, u := range []string{"redis://:Hunter2Secret@cache01:6379/0", "rediss://:Hunter2Secret@cache01", "amqp://:Hunter2Secret@mq01/", "redis://:p%40ss%3Aword@cache01"} {
+		var buf bytes.Buffer
+		l := New(Options{Writer: &buf})
+		l.Info("dial "+u+" failed", slog.String("url", u), slog.Any("e", errors.New(u)))
+		for _, leak := range []string{"Hunter2", "ss%3Aword", "p%40"} {
+			if strings.Contains(buf.String(), leak) {
+				t.Errorf("%q leaked %q: %s", u, leak, buf.String())
+			}
+		}
+	}
+	if got := RedactString("see http://host:8080/path and a://b"); got != "see http://host:8080/path and a://b" {
+		t.Errorf("ordinary URLs rewritten: %q", got)
 	}
 }
 

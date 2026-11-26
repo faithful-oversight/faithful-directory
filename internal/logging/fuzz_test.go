@@ -73,10 +73,12 @@ func splitSafe(form uint8) bool {
 // FuzzRedactionNeverLeaks plants a unique secret into randomly shaped
 // attribute structures and asserts it never reaches the output.
 func FuzzRedactionNeverLeaks(f *testing.F) {
-	f.Add([]byte{1, 2, 3}, uint8(0), uint8(0), uint8(0), "k")
-	f.Add([]byte("seed"), uint8(1), uint8(3), uint8(7), "Some-Key")
-	f.Add([]byte{255, 0}, uint8(4), uint8(5), uint8(200), "")
-	f.Fuzz(func(t *testing.T, seed []byte, form, shape, keyIdx uint8, randomKey string) {
+	f.Add([]byte{1, 2, 3}, uint8(0), uint8(0), uint8(0), uint8(1), "k")
+	f.Add([]byte("seed"), uint8(1), uint8(3), uint8(7), uint8(0), "Some-Key")
+	f.Add([]byte("big"), uint8(4), uint8(0), uint8(2), uint8(6), "k")
+	f.Add([]byte("big2"), uint8(5), uint8(4), uint8(0), uint8(12), "k")
+	f.Add([]byte{255, 0}, uint8(4), uint8(5), uint8(200), uint8(3), "")
+	f.Fuzz(func(t *testing.T, seed []byte, form, shape, keyIdx, big uint8, randomKey string) {
 		secret := "pl4nted" + hex.EncodeToString(seed) + "x"
 		tail := "t4il" + hex.EncodeToString(seed) + "y"
 		planted := secret
@@ -84,6 +86,19 @@ func FuzzRedactionNeverLeaks(f *testing.F) {
 			planted = secret + tailSeparators[int(keyIdx)%len(tailSeparators)] + tail
 		}
 		val, keyed := plant(form, planted)
+		if big%6 == 0 {
+			// Over the size cap, with the secret before, across or after the
+			// old 64 KiB cut point.
+			pad := strings.Repeat("a", maxRedactBytes-20-int(big)%40)
+			switch big / 6 % 3 {
+			case 0:
+				val = pad + " " + val
+			case 1:
+				val += " " + pad
+			default:
+				val = pad[:len(pad)/2] + " " + val + " " + pad[len(pad)/2:]
+			}
+		}
 		key := randomKey
 		if keyed || shape%2 == 0 {
 			key = sensitiveKeys[int(keyIdx)%len(sensitiveKeys)]
