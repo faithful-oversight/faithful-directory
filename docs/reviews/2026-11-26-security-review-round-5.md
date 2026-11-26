@@ -56,7 +56,7 @@
 | R4-1 | VERIFIED-FIXED (fail closed) | • Every row of `TestR4_StrictMissesADEquivalentSpelling` now returns `ErrAmbiguousComparison`: `Tíer0`, `Tïer0`, `Tier0 Acceß`, `Ädmins` and `DC=cörp`.<br>• Identical non-ASCII components, and components that differ only in case, still compare cleanly.<br>• Leaf RDNs are never examined.<br>• Residue: the rule covers letters only (R5-6, Low, PLAUSIBLE).<br>• The domain-controller test that would settle R4-1 is still open for Phase 1. |
 | R4-2 | VERIFIED-FIXED | • `TestR4_PlainLongChangeValueRefused` builds plain 4,097-byte and 6,000-byte strings and a 120-DN `member` list, all truncated.<br>• `TestR4_MapChangeValueGrowth` truncates plain 6 KB maps and lists.<br>• The aligned fuzz of structured change values passes for 60 s. |
 | R4-3 | VERIFIED-FIXED | • `TestR4_EscapeCreatesSecretMatch` and `TestR4_ObjectNameInErrorText` pass: `pwd=` followed by NUL or U+0010, `password=` followed by LF, `secret=` followed by U+200B, and the `0000208D` error text all build.<br>• `Build` and `Validate` both read the same scan view. |
-| R4-5 | VERIFIED-FIXED, with residue | • `pass` + U+00AD + `word=`, `password` + U+200B + `=`, and `Bearer ` + U+200B are redacted.<br>• Residue: invisible characters that Build does not escape still hide a keyword (R5-2, Low). |
+| R4-5 | VERIFIED-FIXED, with residue | • `pass` + U+00AD + `word=`, `password` + U+200B + `=`, and `Bearer` plus a space + U+200B are redacted.<br>• Residue: invisible characters that Build does not escape still hide a keyword (R5-2, Low). |
 | R4-6 | VERIFIED-FIXED | • `RedactQuery` looks at only the first 4 KiB and drops the partial parameter at the cut. A 1 MB query now costs microseconds (`TestR4_QueryCost`).<br>• JSON is re-encoded without HTML escaping, and output over 64 KiB becomes the oversize marker.<br>• A 64 KiB plain value still costs up to 355 ms under load (the `pct-layers` shape). No pre-authentication field reaches that size: the path is cut at 2,048 bytes, the user agent at 256 and the query at 4 KiB. |
 | R4-4 | VERIFIED-FIXED | • A value over 64 KiB is replaced whole by `[REDACTED:oversize <n> bytes sha256=<8 hex>]` without being scanned.<br>• `TestR4_LargeJSONLosesKeyRedaction` and `TestR4_TruncationSplitsQuotedSecret` pass.<br>• Residue: key rules still need the value to be exactly one valid JSON document (R5-5, Low, pre-existing). |
 | R4-7 | VERIFIED-FIXED, with residue | • Logging and audit both redact `redis://:<SECRET>@cache01`, `rediss://` and `amqp://` URLs with an empty user name.<br>• Audit redacts a bare `token=`.<br>• Residue: compound names such as `session_token=` and `AWS_SESSION_TOKEN=` are not covered (R5-3, Low). |
@@ -86,11 +86,11 @@
 
   | Field | Tail of the text (the cut falls inside it) | Pattern reported |
   |---|---|---|
-  | `message`, `status_detail`, `authorization.justification` | `ASIA` + 17 letters + ` rest` (cut after 16 letters) | `aws-access-key-id` |
+  | `message`, `status_detail`, `authorization.justification` | `ASIA` + 17 letters + a space and `rest` (cut after 16 letters) | `aws-access-key-id` |
   | `message` | 32 hex + `:` + 33 hex (cut to 32:32) | `ntlm-hash-pair` |
-  | `message` | `nt hash ` + 33 hex (cut after 32) | `named-nt-hash` |
+  | `message` | `nt hash` plus a space + 33 hex (cut after 32) | `named-nt-hash` |
   | `message` | `password: 2026-12-31T23:59:59Z` (cut after `T23:`) | `secret-assignment` |
-  | `targets[].name` (identity class) | `Basic ` + an unpadded base64 of `user:password` + `xyz` (cut before `xyz`) | `basic-auth` |
+  | `targets[].name` (identity class) | `Basic` plus a space + an unpadded base64 of `user:password` + `xyz` (cut before `xyz`) | `basic-auth` |
 
   `FuzzR5BuildNeverRefusesAligned` in `internal_audit__r5_fuzz_test.go` places a fuzzed tail at a fuzzed offset from the cut. It fails on its first seed.
 - **Impact:**
@@ -141,8 +141,8 @@
 
   | Input shape | Build time |
   |---|---|
-  | `pwd=a ` repeated | 662 ms |
-  | `the password is x ` repeated | 170 ms |
+  | `pwd=a` plus a space repeated | 662 ms |
+  | `the password is x` plus a space repeated | 170 ms |
   | 1 MiB of `a` | 119 ms |
   | U+200B repeated | 60 ms |
 
