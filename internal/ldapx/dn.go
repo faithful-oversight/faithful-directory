@@ -237,9 +237,13 @@ func checkRDNs(rdns []RDN) error {
 }
 
 // EqualStrict is Equal for security decisions. DNs with different numbers of
-// RDNs are simply unequal; otherwise every component of both is compared, and
-// ErrNonCanonical is returned if any cannot be canonicalized. Callers must
-// treat an error as "deny".
+// RDNs are simply unequal. Otherwise every component of both is compared and:
+//   - ErrNonCanonical is returned if any component cannot be canonicalized;
+//   - ErrAmbiguousComparison is returned if a pair of components differs after
+//     canonicalization and either side contains a non-ASCII letter (see
+//     IsDescendantOfStrict).
+//
+// Callers must treat an error as "deny".
 func EqualStrict(a, b DN) (bool, error) {
 	if len(a.rdns) != len(b.rdns) {
 		return false, nil
@@ -250,7 +254,32 @@ func EqualStrict(a, b DN) (bool, error) {
 	if err := checkRDNs(b.rdns); err != nil {
 		return false, err
 	}
+	if err := checkAmbiguity(a.rdns, b.rdns); err != nil {
+		return false, err
+	}
 	return a.Equal(b), nil
+}
+
+// checkAmbiguity compares two equally long RDN lists pairwise. A pair that is
+// canonically identical is fine, whatever it contains. A pair that differs
+// while either side holds a non-ASCII letter is ambiguous: AD's name
+// comparison treats some different spellings as equal (for example Müller and
+// Muller, Meißner and Meissner, İ and I, ı and i; Microsoft KB 938447), and the
+// standard library cannot reproduce those rules, so "different" cannot be
+// trusted.
+func checkAmbiguity(x, y []RDN) error {
+	for i := range x {
+		cx, _ := x[i].canon()
+		cy, _ := y[i].canon()
+		if cx != cy && (hasNonASCIILetter(cx) || hasNonASCIILetter(cy)) {
+			return fmt.Errorf("%w: %q vs %q", ErrAmbiguousComparison, clip(x[i].String()), clip(y[i].String()))
+		}
+	}
+	return nil
+}
+
+func hasNonASCIILetter(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r >= utf8.RuneSelf && unicode.IsLetter(r) })
 }
 
 // strictBelow implements the Strict descendant checks. Only the components
@@ -265,7 +294,11 @@ func strictBelow(child, parent DN, orSelf bool) (bool, error) {
 	if len(child.rdns) < n {
 		return false, nil
 	}
-	if err := checkRDNs(child.rdns[len(child.rdns)-n:]); err != nil {
+	tail := child.rdns[len(child.rdns)-n:]
+	if err := checkRDNs(tail); err != nil {
+		return false, err
+	}
+	if err := checkAmbiguity(tail, parent.rdns); err != nil {
 		return false, err
 	}
 	if orSelf {
@@ -275,20 +308,30 @@ func strictBelow(child, parent DN, orSelf bool) (bool, error) {
 }
 
 // IsDescendantOfStrict is IsDescendantOf for security decisions such as
-// "never touch objects under this OU". It returns ErrNonCanonical if a
-// compared component (any RDN of parent, or the corresponding trailing RDNs
-// of child) cannot be canonicalized. Callers must treat an error as "deny";
-// the boolean is false whenever err is non-nil.
+// "never touch objects under this OU". Only compared components are examined:
+// all of parent and the corresponding trailing RDNs of child; extra leaf RDNs
+// of child are never examined. It returns:
+//   - ErrNonCanonical if a compared component cannot be canonicalized;
+//   - ErrAmbiguousComparison if a compared pair of components differs after
+//     canonicalization and either side contains a non-ASCII letter. AD treats
+//     some different spellings as equal (Müller = Muller, Meißner = Meissner;
+//     KB 938447) and this package cannot reproduce those rules, so a "not
+//     under" answer would be untrustworthy. Pairs that are canonically
+//     identical, non-ASCII included, are fine, as are pairs that differ but
+//     are pure ASCII.
 //
-// Recommended mitigation for names that trigger an error (for example values
-// with combining marks): resolve the object and compare objectGUID, or compare
-// against the DN returned by the server, instead of comparing DN strings.
+// Callers must treat any error as "deny"; the boolean is false whenever err is
+// non-nil.
+//
+// Recommended mitigation for names that trigger an error: resolve the object
+// and compare objectGUID, or compare against the DN returned by the server,
+// instead of comparing DN strings.
 func IsDescendantOfStrict(child, parent DN) (bool, error) {
 	return strictBelow(child, parent, false)
 }
 
-// IsSelfOrDescendantOfStrict is IsSelfOrDescendantOf with the same fail-closed
-// behavior and compared-components rule as IsDescendantOfStrict.
+// IsSelfOrDescendantOfStrict is IsSelfOrDescendantOf with the same errors,
+// fail-closed behavior and compared-components rule as IsDescendantOfStrict.
 func IsSelfOrDescendantOfStrict(child, parent DN) (bool, error) {
 	return strictBelow(child, parent, true)
 }

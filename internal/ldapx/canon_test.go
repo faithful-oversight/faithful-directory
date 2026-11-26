@@ -263,3 +263,74 @@ func TestStrictChecksOnlyComparedComponents(t *testing.T) {
 		t.Fatal("bad b")
 	}
 }
+
+// TestAmbiguousNonASCIIComparison covers review finding R4-1.
+func TestAmbiguousNonASCIIComparison(t *testing.T) {
+	t.Parallel()
+	pairs := []struct{ parent, child string }{
+		{"OU=Tier0", "OU=T\u00ecer0"},
+		{"OU=Tier0", "OU=T\u00eder0"}, // Tíer0
+		{"OU=Tier0", "OU=T\u00efer0"},
+		{"OU=Admins", "OU=\u00c4dmins"},
+		{"OU=Boss", "OU=B\u00f6ss"},
+		{"OU=Weiss", "OU=Wei\u00df"},
+		{"OU=Tier0 Access", "OU=Tier0 Acce\u00df"},
+		{"OU=Ilker", "OU=\u0130lker"},
+		{"OU=ilker", "OU=\u0131lker"},
+		{"OU=Tier0", "OU=Tier\u00d8"},
+		{"OU=Tier0+CN=a", "CN=a+OU=T\u00eder0"},
+		{"OU=Tier0", "OU=" + tlv(0x0c, []byte("T\u00eder0"))},
+	}
+	for _, p := range pairs {
+		for _, swap := range []bool{false, true} {
+			par, ch := p.parent, p.child
+			if swap {
+				par, ch = ch, par // non-ASCII in the parent
+			}
+			child := mustDN(t, "CN=Domain Admins,"+ch+",DC=corp,DC=example")
+			parentDN := mustDN(t, par+",DC=corp,DC=example")
+			if ok, err := IsDescendantOfStrict(child, parentDN); ok || !errors.Is(err, ErrAmbiguousComparison) {
+				t.Errorf("%q under %q: %v %v", ch, par, ok, err)
+			}
+			if ok, err := IsSelfOrDescendantOfStrict(child, parentDN); ok || !errors.Is(err, ErrAmbiguousComparison) {
+				t.Errorf("self-or %q under %q: %v %v", ch, par, ok, err)
+			}
+			if ok, err := EqualStrict(mustDN(t, ch), mustDN(t, par)); ok || !errors.Is(err, ErrAmbiguousComparison) {
+				t.Errorf("EqualStrict %q %q: %v %v", ch, par, ok, err)
+			}
+		}
+	}
+	// The DC component is compared too.
+	if _, err := IsDescendantOfStrict(mustDN(t, "CN=x,OU=Tier0,DC=c\u00f6rp"), mustDN(t, "OU=Tier0,DC=corp")); !errors.Is(err, ErrAmbiguousComparison) {
+		t.Fatalf("DC: %v", err)
+	}
+	// Identical non-ASCII components (also differing only by case) compare cleanly.
+	for _, v := range []string{"T\u00eder0", "Wei\u00df", "\u0130lker", "\u0131s\u0131k", "\u0e2a\u0e33", "\u4e2d\u6587"} {
+		par := mustDN(t, "OU="+v+",DC=corp")
+		child := mustDN(t, "CN=x,OU="+v+",DC=corp")
+		if ok, err := IsDescendantOfStrict(child, par); !ok || err != nil {
+			t.Errorf("identical %q: %v %v", v, ok, err)
+		}
+		if ok, err := EqualStrict(par, mustDN(t, "ou="+strings.ToUpper(v)+",dc=CORP")); err != nil && !errors.Is(err, ErrAmbiguousComparison) {
+			t.Errorf("%q: %v %v", v, ok, err)
+		}
+	}
+	if ok, err := EqualStrict(mustDN(t, "OU=T\u00eder0"), mustDN(t, "ou=t\u00cdER0")); !ok || err != nil {
+		t.Fatalf("case-only difference: %v %v", ok, err)
+	}
+	// Pure-ASCII differences are a definite "no".
+	if ok, err := IsDescendantOfStrict(mustDN(t, "CN=x,OU=Other,DC=corp"), mustDN(t, "OU=Tier0,DC=corp")); ok || err != nil {
+		t.Fatalf("ascii: %v %v", ok, err)
+	}
+	// A non-letter non-ASCII difference is not ambiguous by this rule.
+	if ok, err := EqualStrict(mustDN(t, "OU=a\u2019b"), mustDN(t, "OU=ab")); ok || err != nil {
+		t.Fatalf("punctuation: %v %v", ok, err)
+	}
+	// Leaf RDNs are never examined.
+	for _, leaf := range []string{"CN=T\u00eder0", "CN=Wei\u00df", "OU=\u0130", "CN=\u0906"} {
+		child := mustDN(t, leaf+",OU=Tier0,DC=corp")
+		if ok, err := IsDescendantOfStrict(child, mustDN(t, "OU=Tier0,DC=corp")); !ok || err != nil {
+			t.Errorf("leaf %q: %v %v", leaf, ok, err)
+		}
+	}
+}
