@@ -296,6 +296,31 @@ func TestBreachDuringWatchRollsBackAutomatically(t *testing.T) {
 	}
 }
 
+// watchHeldPastWindow runs Watch on a flight that holds, cancels it after n
+// metrics calls and returns the stored flight. A held flight is watched past
+// its window until released, so the only way out here is the cancellation.
+func watchHeldPastWindow(t *testing.T, r *rig, id string, n int) *Flight {
+	t.Helper()
+	ctx, cancel := context.WithCancel(bg)
+	defer cancel()
+	inner := r.met.gen
+	r.met.gen = func(now time.Time, calls int) ([]Sample, error) {
+		if calls >= n {
+			cancel()
+		}
+		return inner(now, calls)
+	}
+	if _, err := r.runner.Watch(ctx, id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a held watch must run until canceled, got %v", err)
+	}
+	r.met.gen = inner
+	got := r.load(id)
+	if !got.Held || !got.WatchComplete(r.clk.Now()) || got.Stage != StageObserve {
+		t.Fatalf("expected a held flight past its window in observe: %+v", got)
+	}
+	return got
+}
+
 func TestStaleDataHoldsAndNeverPasses(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, nil)
@@ -307,11 +332,7 @@ func TestStaleDataHoldsAndNeverPasses(t *testing.T) {
 	if err := r.runner.Start(bg, f.ID, "mchen", "go"); err != nil {
 		t.Fatal(err)
 	}
-	out, err := r.runner.Watch(bg, f.ID)
-	if err != nil || out != OutcomeHeld {
-		t.Fatalf("watch: %v %v", out, err)
-	}
-	got := r.load(f.ID)
+	got := watchHeldPastWindow(t, r, f.ID, 40)
 	if !got.Held || got.HeldBy != RunnerActor || got.Stage != StageObserve {
 		t.Fatalf("not held: %+v", got)
 	}
@@ -337,10 +358,7 @@ func TestMetricsFailureHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.met.gen = func(time.Time, int) ([]Sample, error) { return nil, errors.New("prometheus unreachable") }
-	out, err := r.runner.Watch(bg, f.ID)
-	if err != nil || out != OutcomeHeld {
-		t.Fatalf("watch: %v %v", out, err)
-	}
+	watchHeldPastWindow(t, r, f.ID, 40)
 	if r.sink.count(EventMetricsFailed) == 0 {
 		t.Fatal("metrics failure not reported")
 	}
@@ -356,10 +374,7 @@ func TestWarnAtWindowEndHolds(t *testing.T) {
 	if err := r.runner.Start(bg, f.ID, "mchen", "go"); err != nil {
 		t.Fatal(err)
 	}
-	out, err := r.runner.Watch(bg, f.ID)
-	if err != nil || out != OutcomeHeld {
-		t.Fatalf("watch: %v %v", out, err)
-	}
+	watchHeldPastWindow(t, r, f.ID, 40)
 	if !strings.Contains(r.load(f.ID).HeldReason, "warning") {
 		t.Fatal("hold reason")
 	}
@@ -375,14 +390,11 @@ func TestOperatorHoldThenReleaseThenEligible(t *testing.T) {
 	if err := r.runner.Hold(bg, f.ID, "sam", "maintenance window"); err != nil {
 		t.Fatal(err)
 	}
-	out, err := r.runner.Watch(bg, f.ID)
-	if err != nil || out != OutcomeHeld {
-		t.Fatalf("watch: %v %v", out, err)
-	}
+	watchHeldPastWindow(t, r, f.ID, 40)
 	if err := r.runner.Release(bg, f.ID, "sam", "window over"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err = r.runner.Watch(bg, f.ID); err != nil || out != OutcomeEligible {
+	if out, err := r.runner.Watch(bg, f.ID); err != nil || out != OutcomeEligible {
 		t.Fatalf("after release: %v %v", out, err)
 	}
 	if err := r.runner.Release(bg, f.ID, "sam", "again"); !errors.Is(err, ErrIllegalTransition) {

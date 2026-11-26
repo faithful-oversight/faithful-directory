@@ -53,15 +53,17 @@
 //
 // A hold pauses forward progress but never disarms automatic rollback: Watch
 // keeps evaluating a held canary or observe flight each tick, and a breach
-// still rolls it back. Resume of a held flight resumes watching. Each metrics
+// still rolls it back. That continues past the watch window until the hold is
+// released, the flight is rolled back, or the context ends. Resume of a held flight resumes watching. Each metrics
 // read runs under RunnerConfig.MetricsTimeout (default half the interval), so
 // a hung source is "unknown" for that tick, never a stall; an outstanding read
 // is not repeated. An operator Rollback records a preempt request, the watcher
 // yields the lease within one tick, and a request that times out is cleared.
 //
-// Every claim increments Flight.LeaseEpoch, a monotonic fencing token that is
-// passed to Executor Apply, Rollback and Verify through the context (read it
-// with FencingToken). An executor should refuse a call whose token is lower
+// Every claim increments Flight.LeaseEpoch, a per-flight monotonic fencing
+// token (epochs of different flights are not comparable) that is passed to
+// Executor Apply, Rollback and Verify through the context (read it with
+// FencingToken). An executor should refuse a call whose token is lower
 // than one it has already seen, so a stale run that lost its lease cannot act.
 //
 // # Threat-relevant behavior

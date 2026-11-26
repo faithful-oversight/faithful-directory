@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"slices"
 	"strings"
@@ -41,7 +42,9 @@ const (
 	// OutcomeEligible means the watch window completed with all gates ok. The
 	// flight is still in Observe; Promote is an explicit step.
 	OutcomeEligible Outcome = "eligible"
-	// OutcomeHeld means the window ended (or the run stopped) with the flight held.
+	// OutcomeHeld is reported when a held flight's watch ends because the hold
+	// was released but a gate is still not ok. A held flight is otherwise
+	// watched until released, rolled back or canceled, even past the window.
 	OutcomeHeld Outcome = "held"
 	// OutcomeRolledBack means the flight was rolled back.
 	OutcomeRolledBack Outcome = "rolled_back"
@@ -142,6 +145,9 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 		now := r.cfg.Engine.clock.Now()
 		if f.LeaseToken != "" && now.Before(f.LeaseExpires) {
 			return fmt.Errorf("%w: held by %s until %s", ErrLeased, f.LeaseToken, f.LeaseExpires.Format(time.RFC3339))
+		}
+		if f.LeaseEpoch == math.MaxInt64 {
+			return fmt.Errorf("%w: lease epoch exhausted", ErrInvalid)
 		}
 		f.LeaseEpoch++
 		epoch = f.LeaseEpoch
@@ -261,10 +267,37 @@ func (r *Runner) Create(ctx context.Context, f *Flight) error {
 	if err := f.Validate(); err != nil {
 		return err
 	}
+	if err := runtimeFieldsClear(f); err != nil {
+		return err
+	}
+	f.Rev = 0 // the Store owns the revision
 	if err := r.cfg.Store.Create(ctx, f); err != nil {
 		return err
 	}
 	return r.emit(ctx, f, EventFlightCreated, func(e *Event) { e.Actor, e.Reason = f.CreatedBy, f.Title })
+}
+
+// runtimeFieldsClear rejects a new flight that arrives with state only the
+// runner may own: lease, preempt request, progress or rollback records. The
+// revision is not rejected; Create resets it because the Store owns it.
+func runtimeFieldsClear(f *Flight) error {
+	checks := []struct {
+		dirty bool
+		what  string
+	}{
+		{f.LeaseToken != "" || f.LeaseEpoch != 0 || !f.LeaseExpires.IsZero(), "lease fields are runner-owned"},
+		{f.PreemptBy != "" || f.PreemptReason != "", "preempt fields are runner-owned"},
+		{f.Held || f.HeldBy != "" || f.HeldReason != "", "hold state is engine-owned"},
+		{f.ApprovedBy != "" || !f.ApprovedAt.IsZero() || f.ReadBackOK, "approval and read-back state are engine-owned"},
+		{!f.WatchStart.IsZero() || len(f.Applied) != 0 || len(f.Verified) != 0 || f.Promoting, "execution progress is runner-owned"},
+		{f.Rollback != nil || f.RollbackVerified, "rollback state is runner-owned"},
+	}
+	for _, c := range checks {
+		if c.dirty {
+			return fmt.Errorf("%w: %s", ErrInvalid, c.what)
+		}
+	}
+	return nil
 }
 
 // Approve records an approval (never by the creator).
@@ -875,10 +908,12 @@ func (r *Runner) readMetrics(ctx context.Context, id string, metrics []string) (
 	case res := <-ch:
 		return res.samples, res.err
 	case <-mctx.Done():
-		if ctx.Err() != nil {
-			return nil, ctx.Err() // the caller gave up; nothing to track
-		}
+		// Track the read even when the caller gave up, so a source that
+		// ignores cancellation costs at most one goroutine per flight.
 		r.setPending(id, ch)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("flight: metrics read exceeded %s: %w", r.cfg.MetricsTimeout, mctx.Err())
 	}
 }
@@ -910,10 +945,13 @@ func (r *Runner) watchVerdict(ctx context.Context, id string, ev Evaluation, now
 		if err := r.autoHold(ctx, id, "watch window ended with a gate in warning: "+strings.Join(ev.Reasons, "; ")); err != nil {
 			return "", true, err
 		}
-		return OutcomeHeld, true, nil
+		return "", false, nil
 	}
 	if f.Held {
-		return OutcomeHeld, true, nil
+		// A hold must never disarm safety: evaluation continues past the
+		// window until the hold is released (the watch then ends), a gate
+		// breaches (automatic rollback), an operator rolls back, or ctx ends.
+		return "", false, nil
 	}
 	return OutcomeEligible, true, nil
 }

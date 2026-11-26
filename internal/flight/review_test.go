@@ -6,12 +6,16 @@ package flight
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -849,4 +853,135 @@ func TestIntentIDValidation(t *testing.T) {
 			t.Errorf("New with IntentID %q: %v", id, err)
 		}
 	}
+}
+
+// R4-8: runtime-owned fields set by a caller are refused at Create.
+func TestCreateRejectsPresetRuntimeFields(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	mods := map[string]func(*Flight){
+		"lease token":   func(f *Flight) { f.LeaseToken = "ghost#1" },
+		"lease epoch":   func(f *Flight) { f.LeaseEpoch = math.MaxInt64 },
+		"lease expiry":  func(f *Flight) { f.LeaseExpires = t0.Add(100 * 365 * 24 * time.Hour) },
+		"preempt by":    func(f *Flight) { f.PreemptBy = "sam" },
+		"preempt why":   func(f *Flight) { f.PreemptReason = "x" },
+		"held":          func(f *Flight) { f.Held = true },
+		"held by":       func(f *Flight) { f.HeldBy = "sam" },
+		"approved by":   func(f *Flight) { f.ApprovedBy = "sam" },
+		"approved at":   func(f *Flight) { f.ApprovedAt = t0 },
+		"read back":     func(f *Flight) { f.ReadBackOK = true },
+		"watch start":   func(f *Flight) { f.WatchStart = t0 },
+		"applied":       func(f *Flight) { f.Applied = []string{"c1"} },
+		"verified":      func(f *Flight) { f.Verified = []string{"c1"} },
+		"promoting":     func(f *Flight) { f.Promoting = true },
+		"rollback":      func(f *Flight) { f.Rollback = &RollbackState{} },
+		"rollback done": func(f *Flight) { f.RollbackVerified = true },
+	}
+	i := 0
+	for name, mod := range mods {
+		i++
+		s := testSpec()
+		s.ID = fmt.Sprintf("FLT-%d", 100+i)
+		f, err := New(s, r.clk.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		mod(f)
+		if err := r.runner.Create(bg, f); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := r.store.Load(bg, s.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: flight was stored", name)
+		}
+	}
+	// A preset revision is reset, not trusted.
+	f, _ := New(testSpec(), r.clk.Now())
+	f.Rev = 99
+	if err := r.runner.Create(bg, f); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, r.load(f.ID).Rev, int64(1))
+}
+
+func TestLeaseEpochOverflowIsRefused(t *testing.T) {
+	t.Parallel()
+	r, f := startedRig(t, nil)
+	stored := r.load(f.ID)
+	stored.LeaseEpoch = math.MaxInt64
+	if err := r.store.Save(bg, stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.runner.claim(bg, f.ID); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("claim at max epoch: %v", err)
+	}
+	if _, err := r.runner.Watch(bg, f.ID); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("watch at max epoch: %v", err)
+	}
+	eq(t, r.load(f.ID).LeaseEpoch, int64(math.MaxInt64))
+}
+
+// R4-12: a hold released while the watch runs ends it; the flight is eligible.
+func TestReleaseDuringHeldWatchEndsIt(t *testing.T) {
+	t.Parallel()
+	r, f := startedRig(t, nil)
+	if err := r.runner.Hold(bg, f.ID, "sam", "maintenance"); err != nil {
+		t.Fatal(err)
+	}
+	inner := r.met.gen
+	released := false
+	r.met.gen = func(now time.Time, calls int) ([]Sample, error) {
+		if calls == 30 && !released {
+			released = true
+			if err := r.runner.Release(bg, f.ID, "sam", "done"); err != nil {
+				t.Error(err)
+			}
+		}
+		return inner(now, calls)
+	}
+	out, err := r.runner.Watch(bg, f.ID)
+	if err != nil || out != OutcomeEligible {
+		t.Fatalf("%v %v", out, err)
+	}
+	if !released {
+		t.Fatal("the held watch ended before the release")
+	}
+}
+
+// R4-13: a source that ignores cancellation costs one goroutine per flight,
+// however many watches are canceled.
+func TestCanceledWatchesLeakAtMostOneReadPerFlight(t *testing.T) {
+	r, f := startedRig(t, nil)
+	h := &hangSource{entered: make(chan struct{}), release: make(chan struct{})}
+	run, err := NewRunner(RunnerConfig{Engine: r.eng, Store: r.store, Executor: r.exec, Metrics: h,
+		Interval: time.Minute, MetricsTimeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads atomic.Int64
+	counting := &countingSource{inner: h, n: &reads}
+	run.cfg.Metrics = counting
+	before := runtime.NumGoroutine()
+	for range 20 {
+		ctx, cancel := context.WithCancel(bg)
+		go func() { <-h.entered; time.Sleep(time.Millisecond); cancel() }()
+		_, _ = run.Watch(ctx, f.ID)
+		cancel()
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("%d reads started against one hung source, want 1", got)
+	}
+	if grew := runtime.NumGoroutine() - before; grew > 3 {
+		t.Fatalf("goroutines grew by %d", grew)
+	}
+	close(h.release)
+}
+
+type countingSource struct {
+	inner MetricsSource
+	n     *atomic.Int64
+}
+
+func (c *countingSource) Samples(ctx context.Context, m []string) ([]Sample, error) {
+	c.n.Add(1)
+	return c.inner.Samples(ctx, m)
 }
