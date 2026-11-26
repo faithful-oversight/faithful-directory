@@ -136,6 +136,45 @@ func inputBound(path string, keepWS bool) int {
 	return 4 * limitFor(path)
 }
 
+// boundFreeText cuts every free-text field to its input bound before the
+// event is converted for sanitizing, so the conversion, redaction and escaping
+// all cost time in proportion to the bound, not to the input. Slices are
+// copied first: the caller's event is never changed.
+func boundFreeText(e Event) Event {
+	b := func(v *string, path string) {
+		if bound := inputBound(path, false); len(*v) > bound {
+			*v = cutRunes(*v, bound)
+		}
+	}
+	b(&e.Message, "message")
+	b(&e.StatusDetail, "status_detail")
+	b(&e.Authorization.Justification, "authorization.justification")
+	b(&e.Actor.Name, "actor.name")
+	if e.Actor.OnBehalfOf != nil {
+		p := *e.Actor.OnBehalfOf
+		b(&p.Name, "actor.on_behalf_of.name")
+		e.Actor.OnBehalfOf = &p
+	}
+	if e.Actor.DelegatedBy != nil {
+		p := *e.Actor.DelegatedBy
+		b(&p.Name, "actor.delegated_by.name")
+		e.Actor.DelegatedBy = &p
+	}
+	if len(e.Targets) > 0 {
+		e.Targets = append([]Target(nil), e.Targets...)
+		for i := range e.Targets {
+			b(&e.Targets[i].Name, "targets[0].name")
+		}
+	}
+	if len(e.Authorization.Approvals) > 0 {
+		e.Authorization.Approvals = append([]Approval(nil), e.Authorization.Approvals...)
+		for i := range e.Authorization.Approvals {
+			b(&e.Authorization.Approvals[i].Name, "authorization.approvals[0].name")
+		}
+	}
+	return e
+}
+
 // cutAndRescan cuts s to lim bytes and scans the cut again until the text is
 // stable. A cut can create a match that the whole text did not have (a key ID
 // that needs a boundary after it, a hash that needs a non-hex character, a
@@ -209,6 +248,7 @@ func cutText(s string, n int) string {
 // final text, so they cannot disagree with it. Text outside a matched secret
 // or character is never changed.
 func sanitizeEvent(e Event, red *Redactor) (Event, error) {
+	e = boundFreeText(e)
 	g, err := toGeneric(e)
 	if err != nil {
 		return Event{}, fmt.Errorf("%w: %w", ErrInvalidEvent, err)

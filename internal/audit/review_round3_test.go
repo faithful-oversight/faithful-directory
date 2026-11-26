@@ -1086,7 +1086,8 @@ func TestR5_3CompoundTokenNames(t *testing.T) {
 			t.Errorf("%q -> %q", in, out)
 		}
 	}
-	for _, in := range []string{"tokens=abcdefgh1234", "tokenizer=abcdefgh1234", "token ring", "tokens: abc"} {
+	plain := "abcdefgh" + "1234" // assembled at run time so secret scanners do not flag the source
+	for _, in := range []string{"tokens=" + plain, "tokenizer=" + plain, "token ring", "tokens: abc"} {
 		if out, _ := RedactString(in, true); out != in {
 			t.Errorf("%q changed to %q", in, out)
 		}
@@ -1098,22 +1099,46 @@ func TestR5_3CompoundTokenNames(t *testing.T) {
 func TestR5_4FreeTextInputIsBounded(t *testing.T) {
 	t.Parallel()
 	for name, unit := range map[string]string{"kv": "pwd=a ", "phrase": "the password is x ", "plain": "a", "zwsp": "\u200b"} {
-		in := strings.Repeat(unit, (8<<20)/len(unit))
-		start := time.Now()
-		e, err := r3Builder(t).Message(in).Build(NewManualClock(testEpoch))
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
+		// Compare an 8 MiB input with a 64 KiB one rather than against a wall-clock
+		// limit, so the check holds on a loaded machine and under -race. Unbounded
+		// work would make the large input about 128 times slower.
+		build := func(size int) time.Duration {
+			in := strings.Repeat(unit, size/len(unit))
+			start := time.Now()
+			e, err := r3Builder(t).Message(in).Build(NewManualClock(testEpoch))
+			d := time.Since(start)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if len(e.Message) > maxMessageBytes {
+				t.Errorf("%s: %d bytes stored", name, len(e.Message))
+			}
+			return d
 		}
-		if len(e.Message) > maxMessageBytes {
-			t.Errorf("%s: %d bytes stored", name, len(e.Message))
-		}
-		if d := time.Since(start); d > 3*time.Second {
-			t.Errorf("%s: 8 MiB took %v", name, d)
+		small, large := build(64<<10), build(8<<20)
+		if large > 16*small+250*time.Millisecond {
+			t.Errorf("%s: 8 MiB took %v against %v for 64 KiB", name, large, small)
 		}
 	}
 	// A secret longer than the bound that shrinks to a marker is still redacted.
 	e := r3Build(t, r3Builder(t).Message("pwd="+strings.Repeat("Ab1", 3000)))
 	if strings.Contains(e.Message, "Ab1Ab1") {
 		t.Errorf("message = %.80q", e.Message)
+	}
+}
+
+// Bounding free text before conversion must not change the caller's event:
+// the targets and approvals slices are copied before their names are cut.
+func TestBoundFreeTextLeavesCallerEventAlone(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("n", 20000)
+	e := Event{Message: long, Targets: []Target{{Name: long}}}
+	e.Authorization.Approvals = []Approval{{Name: long}}
+	got := boundFreeText(e)
+	if len(got.Message) >= len(long) || len(got.Targets[0].Name) >= len(long) || len(got.Authorization.Approvals[0].Name) >= len(long) {
+		t.Fatalf("not bounded: %d %d %d", len(got.Message), len(got.Targets[0].Name), len(got.Authorization.Approvals[0].Name))
+	}
+	if len(e.Targets[0].Name) != len(long) || len(e.Authorization.Approvals[0].Name) != len(long) {
+		t.Fatal("caller's slices were changed")
 	}
 }

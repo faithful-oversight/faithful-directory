@@ -23,3 +23,5 @@ cf47f30e42e962185eac74ba27dd1c578ff1c3c7:internal/audit/review_round2_test.go:pr
 cf47f30e42e962185eac74ba27dd1c578ff1c3c7:internal/audit/review_round2_test.go:private-key:701
 cf47f30e42e962185eac74ba27dd1c578ff1c3c7:internal/audit/secretscan_test.go:generic-api-key:227
 d81e0b16eac5fffd869f89ee7170cf3dc59c1819:docs/reviews/2026-11-24-security-review-round-2.md:generic-api-key:143
+# 2026-11-26: synthetic non-secret ("tokenizer=" + placeholder) in a negative test; the source now assembles it at run time.
+5e64f7825f22ad2ebc96e3ee14e7df292cc9a67c:internal/audit/review_round3_test.go:generic-api-key:1089
