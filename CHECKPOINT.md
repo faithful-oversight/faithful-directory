@@ -32,7 +32,8 @@ Convergence rule for further rounds: stop reviewing a component once a round fin
 1. Round 4 fixes are committed with dispositions. Round 5 ([findings](docs/reviews/2026-11-26-security-review-round-5.md)) found 0 Critical, 0 High, 1 Medium (R5-1 audit), 5 Low and 1 Info. Logging, config and ldapx have converged; the gate to open the PR is met. The R5 fixes are dispatched (audit R5-1 to R5-4, logging R5-5, ldapx R5-6 and R5-7).
 2. Commit the R5 fixes and fill in the dispositions table. Then run a scoped round 6 on the audit R5-1 fix only, rerun `scripts/check.sh all`, and open the pull request `claude/phase-0-foundation` → `integration/v1` with the check summary for ChatGPT.
 3. **Sign-off trailers (decided by Filip, 2026-11-26): squash-merge.** Pull requests into `integration/v1` are squash-merged; the PR body ends with `Signed-off-by: Claude <noreply@anthropic.com>`, so the single squashed commit carries the trailer. History on this branch is not rewritten; the local `claude/phase-0-foundation-signed` copy can be deleted.
-4. Phase 1: run a domain-controller test of accent and digit folding (R4-1, R5-6) and the deferred R3-18 and R3-19, then the directory read core per the [roadmap](docs/roadmap.md).
+4. After PR #1: build org repos `faithful-oversight/repo-template` (template: license, AGENTS.md and CLAUDE.md, gated pipeline, lint configs) and `faithful-oversight/.github` (org-wide SECURITY, CONTRIBUTING, conduct, issue and PR templates) from this repository's files. Filip has a `fo-new-repo` Termux script for per-repo settings.
+5. Phase 1: run a domain-controller test of accent and digit folding (R4-1, R5-6) and the deferred R3-18 and R3-19, then the directory read core per the [roadmap](docs/roadmap.md).
 
 ## Usage-limit protocol (Filip, 2026-11-26)
 
