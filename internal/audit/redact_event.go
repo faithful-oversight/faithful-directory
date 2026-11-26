@@ -170,9 +170,11 @@ func sanitizeEvent(e Event, red *Redactor) (Event, error) {
 	}
 	s := &sanitizer{cut: map[string]struct{}{}}
 	root = s.object(root, "", false)
-	if err := truncateChanges(root, red); err != nil {
+	cutAny, err := truncateChanges(root, red)
+	if err != nil {
 		return Event{}, err
 	}
+	s.changed = s.changed || cutAny
 	w := newClaimWalker()
 	w.object(root, "", false)
 	for p := range s.cut {
@@ -182,6 +184,20 @@ func sanitizeEvent(e Event, red *Redactor) (Event, error) {
 	if len(reds) == 0 && len(escs) == 0 && !s.changed {
 		return e, nil
 	}
+	setClaims(root, reds, escs)
+	raw, err := marshalRecord(root)
+	if err != nil {
+		return Event{}, fmt.Errorf("%w: %w", ErrInvalidEvent, err)
+	}
+	n, err := ParseEvent(raw)
+	if err != nil {
+		return Event{}, fmt.Errorf("%w: the event does not survive a write and read: %w", ErrInvalidEvent, err)
+	}
+	return n, nil
+}
+
+// setClaims writes the two lists into the privacy block of the tree.
+func setClaims(root map[string]any, reds, escs []Redaction) {
 	priv, _ := root["privacy"].(map[string]any)
 	if priv == nil {
 		priv = map[string]any{}
@@ -197,15 +213,6 @@ func sanitizeEvent(e Event, red *Redactor) (Event, error) {
 		}
 		priv[key] = out
 	}
-	raw, err := marshalRecord(root)
-	if err != nil {
-		return Event{}, fmt.Errorf("%w: %w", ErrInvalidEvent, err)
-	}
-	n, err := ParseEvent(raw)
-	if err != nil {
-		return Event{}, fmt.Errorf("%w: the event does not survive a write and read: %w", ErrInvalidEvent, err)
-	}
-	return n, nil
 }
 
 // claimList sorts a set of claims and applies the length bound.
@@ -228,7 +235,8 @@ func claimList(set map[Redaction]struct{}) []Redaction {
 
 // truncateChanges cuts each change value longer than the limit, last (after
 // redaction and escaping), and records the SHA-256 of the value it cut.
-func truncateChanges(root map[string]any, red *Redactor) error {
+func truncateChanges(root map[string]any, red *Redactor) (bool, error) {
+	cutAny := false
 	changes, _ := root["changes"].([]any)
 	for _, c := range changes {
 		m, ok := c.(map[string]any)
@@ -242,16 +250,22 @@ func truncateChanges(root map[string]any, red *Redactor) error {
 			}
 			out, cut, sum, err := red.limit(v, true)
 			if err != nil {
-				return fmt.Errorf("%w: %w", ErrInvalidEvent, err)
+				return false, fmt.Errorf("%w: %w", ErrInvalidEvent, err)
 			}
 			if cut {
+				cutAny = true
+				if str, ok := out.(string); ok {
+					// A cut of structured text is JSON text ("pwd": ...) that the
+					// structure hid from the patterns; the cut text is scanned again.
+					out, _ = redactText(str, classValue)
+				}
 				m[side] = out
 				m[side+"_sha256"] = sum
 				m["truncated"] = true
 			}
 		}
 	}
-	return nil
+	return cutAny, nil
 }
 
 // sanitizer rewrites the text of a generic event tree.

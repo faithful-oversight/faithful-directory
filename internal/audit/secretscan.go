@@ -10,8 +10,10 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Finding is one secret-pattern match. It names the pattern and never carries
@@ -99,12 +101,12 @@ var secretPatterns = []secretPattern{
 	{"pem-private-key", contains("-----BEGIN "), pemSpans},
 	{"aws-access-key-id", minLen(20), groupSpans(regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z2-7]{16}\b`), 0)},
 	// "aws" and "sk" are whole words, so "AWS help desk" is not a key.
-	{"aws-secret-access-key", both(minLen(45), containsFold("aws")), groupSpans(regexp.MustCompile(`(?i)\baws(?:_|\b).{0,30}?(?:secret|[^a-z0-9]sk(?:[^a-z0-9]|$)).{0,30}?[A-Za-z0-9/+=]{40,}`), 0)},
+	{"aws-secret-access-key", both(minLen(45), containsFold("aws")), awsSecretSpans},
 	{"bearer-token", both(minLen(23), containsFold("bearer")), groupSpans(regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})`), 1)},
 	{"github-token", contains("_"), groupSpans(regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})`), 0)},
 	{"slack-token", contains("xox"), groupSpans(regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`), 0)},
 	// The password in scheme://user:password@host.
-	{"url-credentials", contains("://"), groupSpans(regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:([^\s/@]+)@`), 1)},
+	{"url-credentials", contains("://"), groupSpans(regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:([^\s/@]+)@`), 1)},
 	// "unicodePwd":"value" and friends: a quoted key that ends in a credential word.
 	{"secret-json-member", contains(`"`), groupSpans(regexp.MustCompile(`(?i)`+q+`[a-z0-9_.-]*(?:`+credWords+`)`+q+`\s*:\s*`+q+`([^"\\]{4,})`), 1)},
 	// password=value, pw: value, secret = "value", api_key=[value].
@@ -137,9 +139,25 @@ var (
 	pemBeginRe  = regexp.MustCompile(`-{5}BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-{5}`)
 	basicAuthRe = regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/_-]{12,}={0,2})`)
 	// The key words of key=value credentials. "pw" must stand alone.
-	kvKeyRe       = regexp.MustCompile(`(?i)(?:passw(?:or)?d|pwd|passphrase|passcode|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|\bpw)\s*([=:])\s*`)
+	kvKeyRe       = regexp.MustCompile(`(?i)(?:passw(?:or)?d|pwd|passphrase|passcode|secret|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|\btoken|private[_-]?key|\bpw)\s*([=:])\s*`)
 	passwordWordR = regexp.MustCompile(`(?i)\b(?:passw(?:or)?d|pwd|passcode|passphrase|pw)\b`)
 )
+
+var awsSecretRe = regexp.MustCompile(`(?i)\baws(?:_|\b).{0,30}?(?:secret|[^a-z0-9]sk(?:[^a-z0-9]|$)).{0,30}?[A-Za-z0-9/+]{40,}={0,2}`)
+
+// awsSecretSpans finds an AWS secret access key after its keyword. Redaction
+// markers are masked first: the text of "[REDACTED:aws-secret-access-key]"
+// holds both keywords, and must never start a match on what follows it.
+func awsSecretSpans(s string) [][2]int {
+	if strings.Contains(s, "[REDACTED:") {
+		s = markerRe.ReplaceAllStringFunc(s, func(m string) string { return strings.Repeat("\x01", len(m)) })
+	}
+	out := make([][2]int, 0, 1)
+	for _, m := range awsSecretRe.FindAllStringIndex(s, -1) {
+		out = append(out, [2]int{m[0], m[1]})
+	}
+	return out
+}
 
 // pemSpans covers each PEM private key. With its footer the span runs from
 // the header through the footer. Without one (a cut-off key, or only a
@@ -585,16 +603,17 @@ func ScanSecrets(text string) []Finding { return scanText(text, classValue) }
 
 // scanText is ScanSecrets for one class of field.
 func scanText(text string, c textClass) []Finding {
+	view, _ := scanView(text)
 	var out []Finding
 	for _, p := range secretPatterns {
-		if !c.allows(p.name) || !p.gate(text) {
+		if !c.allows(p.name) || !p.gate(view) {
 			continue
 		}
 		var ks []kindSpan
-		for _, sp := range p.spans(text) {
+		for _, sp := range p.spans(view) {
 			ks = append(ks, kindSpan{p.name, sp[0], sp[1]})
 		}
-		if len(dropMarkerOverlaps(text, ks)) > 0 {
+		if len(dropMarkerOverlaps(view, ks)) > 0 {
 			out = append(out, Finding{Pattern: p.name})
 		}
 	}
@@ -633,9 +652,70 @@ func redactText(s string, c textClass) (string, []string) {
 	return s, out
 }
 
+// scanView returns the text that detection reads, and for each byte of it the
+// offset of that byte in s. Characters that Build escapes (control, bidi,
+// invisible), raw or already written as \u{XXXX}, are removed from the view,
+// so "pass<soft hyphen>word=" is the keyword it looks like; line breaks and
+// the line separators become one space. orig is nil when the view is s.
+func scanView(s string) (view string, orig []int) {
+	if firstUnsafe(s, false) == "" && !strings.Contains(s, `\u{`) {
+		return s, nil
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	orig = make([]int, 0, len(s))
+	for i := 0; i < len(s); {
+		r, w, unsafe := unsafeAt(s, i)
+		if !unsafe {
+			for j := range w {
+				b.WriteByte(s[i+j])
+				orig = append(orig, i+j)
+			}
+		} else if isBreakSpace(r) {
+			b.WriteByte(' ')
+			orig = append(orig, i)
+		}
+		i += w
+	}
+	return b.String(), orig
+}
+
+// unsafeAt reads the character at s[i]: a raw character that Build escapes, or
+// an escape sequence it wrote, or an ordinary character. It returns the
+// character, the bytes it takes and whether it is unsafe.
+func unsafeAt(s string, i int) (r rune, width int, unsafe bool) {
+	if s[i] == '\\' {
+		if m := escapeSeqRe.FindStringSubmatchIndex(s[i:min(len(s), i+12)]); len(m) > 3 && m[0] == 0 {
+			if n, err := strconv.ParseInt(s[i+m[2]:i+m[3]], 16, 32); err == nil && escapeKindOf(rune(n)) != "" {
+				return rune(n), m[1], true
+			}
+		}
+	}
+	r, width = utf8.DecodeRuneInString(s[i:])
+	return r, width, escapeKindOf(r) != ""
+}
+
+// isBreakSpace reports the characters that separate words in the view.
+func isBreakSpace(r rune) bool {
+	return keepsLineBreaks(r) || r == 0x85 || r == 0x2028 || r == 0x2029
+}
+
 // findSpans collects the spans every pattern of class c finds in s, then those
 // of the phrase heuristic for free text where no pattern covers the same text.
 func findSpans(s string, c textClass) []kindSpan {
+	view, orig := scanView(s)
+	spans := findViewSpans(view, c)
+	if orig == nil {
+		return spans
+	}
+	for i, sp := range spans {
+		spans[i].start, spans[i].end = orig[sp.start], orig[sp.end-1]+1
+	}
+	return spans
+}
+
+// findViewSpans is findSpans on text that holds nothing to see through.
+func findViewSpans(s string, c textClass) []kindSpan {
 	var spans []kindSpan
 	for _, p := range secretPatterns {
 		if !c.allows(p.name) || !p.gate(s) {

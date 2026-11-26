@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // Round 3 review tests: R3-3 to R3-17 and the info items.
@@ -710,4 +711,168 @@ func TestRedactStringLongRunsAndNestedMarkers(t *testing.T) {
 			}
 		}
 	}
+}
+
+// R4-2: a plain change value over 4 KiB builds, truncated, with the hash of the full value.
+func TestR4_2PlainLongChangeValueIsTruncated(t *testing.T) {
+	t.Parallel()
+	members := make([]any, 120)
+	for i := range members {
+		members[i] = fmt.Sprintf("CN=User %03d,OU=Staff,OU=Corp,DC=corp,DC=example", i)
+	}
+	for name, v := range map[string]any{
+		"4097 bytes": strings.Repeat("a", 4097), "6000 bytes": strings.Repeat("b", 6000), "list": members,
+		"map": map[string]any{"k": strings.Repeat("c", 6000)},
+	} {
+		e := r3Build(t, r3Builder(t).Change("member", OpAdd, nil, v))
+		ch := e.Changes[len(e.Changes)-1]
+		if !ch.Truncated || ch.AfterSHA256 == "" {
+			t.Errorf("%s: truncated=%v sha=%q", name, ch.Truncated, ch.AfterSHA256)
+		}
+	}
+}
+
+// R4-3 and R4-5: detection sees through unsafe characters, raw or escaped, so
+// nothing is refused and nothing is hidden.
+func TestR4_3And5UnsafeCharactersDoNotHideOrBlock(t *testing.T) {
+	t.Parallel()
+	secret := "Hunter2xyz!"
+	for _, c := range []struct {
+		in       string
+		redacted bool
+	}{
+		{"password=\n" + secret, true}, {"password=\x00" + secret, true}, {"pwd=\x10" + secret, true},
+		{"secret=\u200b" + secret, true}, {"password=\u202e" + secret, true},
+		{"pass\u00adword=" + secret, true}, {"password\u200b=" + secret, true},
+		{"api_key=\u200bsk_" + "live_abcdef123456", true}, {"Bearer \u200b" + "abcdefghijklmnop1234", true},
+		{"ldap error 49: pwd=\r\n", false}, {"bind failed: password=\x00\n", false}, {"secret=\u200b", false},
+		{"CN=secret:\u200bx,OU=Staff,DC=corp", false},
+	} {
+		for name, set := range map[string]func(*Builder, string){
+			"message": func(b *Builder, s string) { b.Message(s) },
+			"status":  func(b *Builder, s string) { b.Outcome(StatusFailure, "E1", s) },
+			"change":  func(b *Builder, s string) { b.Change("description", OpReplace, nil, s) },
+		} {
+			b := r3Builder(t)
+			set(b, c.in)
+			e, err := b.Build(NewManualClock(testEpoch))
+			if err != nil {
+				t.Errorf("%s %q refused: %v", name, c.in, err)
+				continue
+			}
+			raw, _ := json.Marshal(e)
+			for _, leak := range []string{"Hunter2", "sk_live", "abcdefghijklmnop"} {
+				if strings.Contains(string(raw), leak) {
+					t.Errorf("%s %q stored a secret: %s", name, c.in, raw)
+				}
+			}
+			if c.redacted && len(e.Privacy.Redactions) == 0 {
+				t.Errorf("%s %q: nothing redacted", name, c.in)
+			}
+			if err := Validate(e); err != nil {
+				t.Errorf("%s %q: Validate: %v", name, c.in, err)
+			}
+		}
+	}
+	// Validate sees through escapes already written into a hand-built event.
+	e := r3Build(t, r3Builder(t).Message("x"))
+	e.Message = `pass\u{00AD}word=` + secret
+	if Validate(e) == nil {
+		t.Error("an escaped soft hyphen hid a password from Validate")
+	}
+}
+
+// R4-10: the text of a marker never starts a match on what follows it, and
+// text after a redacted key is kept.
+func TestR4_10MarkerNeverStartsAMatch(t *testing.T) {
+	t.Parallel()
+	key := strings.Repeat("A", 20) + strings.Repeat("y", 20)
+	in := "aws sk " + key + " " + strings.Repeat("q", 45) + " " + strings.Repeat("=", 80) + " tail"
+	out, _ := RedactString(in, true)
+	if out != "[REDACTED:aws-secret-access-key] "+strings.Repeat("q", 45)+" "+strings.Repeat("=", 80)+" tail" {
+		t.Errorf("out = %q", out)
+	}
+	again, _ := RedactString(out, true)
+	if again != out || len(ScanSecrets(out)) != 0 {
+		t.Errorf("not stable: %q", again)
+	}
+	// The reviewer's fuzz residue, as a change value.
+	resid := "aws sk AAAAAAAAAAAAAyyyyyyyyAAAAAAAAAAAAAAAAAAAAAyy" + strings.Repeat("=", 300) + " \ufffd " + strings.Repeat("=", 300) + "yyyy"
+	e := r3Build(t, r3Builder(t).Change("blob", OpReplace, nil, resid))
+	if a, _ := e.Changes[len(e.Changes)-1].After.(string); !strings.Contains(a, "=====") || strings.Contains(a, "AAAAAAAAAAAAAyy") {
+		t.Errorf("after = %.120q", a)
+	}
+}
+
+// R4-7: URLs with an empty user, and bare token=.
+func TestR4_7EmptyUserURLAndBareToken(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		"redis://:" + "Hunter2xyz@cache01:6379/0", "rediss://:" + "Hunter2xyz@cache01", "amqp://:" + "Hunter2xyz@mq01/",
+		"call failed token=" + "Hunter2xyz", "refresh_token=" + "Hunter2xyz", "id_token=" + "Hunter2xyz",
+	} {
+		out, kinds := RedactString(in, false)
+		if strings.Contains(out, "Hunter2") || len(kinds) == 0 {
+			t.Errorf("%q -> %q", in, out)
+		}
+	}
+	for _, in := range []string{"tokens=a,b", "token ring network", "see https://host/path:80/x"} {
+		if out, _ := RedactString(in, true); out != in {
+			t.Errorf("%q was changed to %q", in, out)
+		}
+	}
+}
+
+// Principle 7 as a property: whatever one text field holds, Build succeeds and
+// Validate accepts the result.
+func FuzzR4BuildNeverRefuses(f *testing.F) {
+	seeds := []string{
+		"plain", `\u{200B}`, "a\u200bb", `[REDACTED\:jwt]`, "[REDACTED:jwt]",
+		"x[REDACTED:\u200bjwt]", strings.Repeat("\u200b", 400), strings.Repeat("\x00", 300),
+		"pwd=" + strings.Repeat("a", 2040), strings.Repeat("ab ", 680) + "password=Hunter2xyz!",
+		"CN=pwd=x,OU=Tier0,DC=corp,DC=example", "-----BEGIN " + "PRIVATE KEY-----",
+		"\u202e\u2066\u2028\r\n\t", `\u{0041}\u{202E}`, "[REDACTED:" + strings.Repeat("a", 60) + "]",
+		"password=\n", "pass\u00adword=Hunter2xyz!", "secret=\u200b", strings.Repeat("a", 6000),
+	}
+	for _, s := range seeds {
+		f.Add(s, uint8(0))
+		f.Add(s, uint8(3))
+	}
+	f.Fuzz(func(t *testing.T, s string, which uint8) {
+		s = cutRunes(s, 2048)
+		if !utf8.ValidString(s) || strings.ContainsRune(s, utf8.RuneError) {
+			t.Skip("invalid UTF-8 is a structure problem, not content")
+		}
+		if which%6 == 0 || which%6 == 4 {
+			s = cutRunes(s, 1024)
+			if strings.TrimSpace(s) == "" {
+				t.Skip("a blank message or status detail is a missing field, which is structure")
+			}
+		}
+		b := r3Builder(t)
+		switch which % 6 {
+		case 0:
+			b.Message(s)
+		case 1:
+			b.Target(Target{Type: TargetUser, UID: "t2", Name: s, DN: "CN=x,DC=corp,DC=example"})
+		case 2:
+			b.Target(Target{Type: TargetUser, UID: "t2", Name: "n", DN: s})
+		case 3:
+			b.Change("description", OpReplace, s, s)
+		case 4:
+			b.Outcome(StatusFailure, "E1", s)
+		case 5:
+			b.Change("info", OpReplace, nil, map[string]any{s: s, "k": s})
+		}
+		e, err := b.Build(NewManualClock(testEpoch))
+		if err != nil {
+			if which%6 == 2 && strings.Contains(err.Error(), "dn") {
+				return // a DN that does not parse is structure
+			}
+			t.Fatalf("Build refused content (case %d) %q: %v", which%6, s, err)
+		}
+		if err := Validate(e); err != nil {
+			t.Fatalf("Validate refused a built event (case %d) %q: %v", which%6, s, err)
+		}
+	})
 }
