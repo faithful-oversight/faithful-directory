@@ -124,8 +124,18 @@ func cutRunes(s string, n int) string {
 // maxCutBack is the most cutText moves a cut back: for a rune boundary or a marker.
 const maxCutBack = 64
 
+// isFreeTextPath reports the fields whose length is content, not structure:
+// prose and display names. Identifiers, distinguished names and enumerations
+// are structure: one that is too long is refused, not cut.
+func isFreeTextPath(path string) bool {
+	if _, ok := freeTextPaths[path]; ok {
+		return true
+	}
+	return strings.HasSuffix(path, ".name") && (strings.HasPrefix(path, "actor.") || strings.HasPrefix(path, "targets[") || strings.HasPrefix(path, "authorization.approvals["))
+}
+
 // cutText cuts s to at most n bytes, on a rune boundary and never inside a
-// redaction marker: half a marker ("[REDACT") after a keyword would look like
+// redaction marker or a \u{XXXX} escape: half a marker ("[REDACT") after a keyword would look like
 // a value, and a marker is all that is left of a secret.
 func cutText(s string, n int) string {
 	if len(s) <= n {
@@ -134,6 +144,11 @@ func cutText(s string, n int) string {
 	cut := cutRunes(s, n)
 	if i := strings.LastIndexByte(cut, '['); i >= 0 && len(cut)-i < maxCutBack {
 		if m := markerPrefixRe.FindStringIndex(s[i:min(len(s), i+maxCutBack)]); len(m) == 2 && i+m[1] > len(cut) {
+			cut = cut[:i]
+		}
+	}
+	if i := strings.LastIndexByte(cut, '\\'); i >= 0 && len(cut)-i < maxCutBack {
+		if m := escapeSeqRe.FindStringIndex(s[i:min(len(s), i+maxCutBack)]); len(m) == 2 && m[0] == 0 && i+m[1] > len(cut) {
 			cut = cut[:i]
 		}
 	}
@@ -285,7 +300,7 @@ func (s *sanitizer) text(v, path string, keepWS bool) string {
 	}
 	out, _ = redactText(out, classOfPath(path))
 	out = escapeText(out, keepWS)
-	if lim := limitFor(path); !keepWS && in <= lim && len(out) > lim {
+	if lim := limitFor(path); !keepWS && len(out) > lim && (in <= lim || isFreeTextPath(path)) {
 		out = cutText(out, lim)
 		s.cut[path] = struct{}{}
 	}

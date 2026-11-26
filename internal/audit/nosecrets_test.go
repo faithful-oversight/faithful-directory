@@ -6,6 +6,7 @@ package audit
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -78,6 +79,7 @@ func outputsOf(tb testing.TB, e Event) []string {
 func TestNoSecretsInEvents(t *testing.T) {
 	t.Parallel()
 	exhaustive := os.Getenv("FD_EXHAUSTIVE") == "1"
+	sampledKinds := slices.Sorted(maps.Keys(strongSecrets()))
 	secrets := secretFixtures()
 	for i, a := range DefaultCatalog().Actions() {
 		// The full injection matrix runs for every twelfth action (every fifth,
@@ -167,6 +169,9 @@ func TestNoSecretsInEvents(t *testing.T) {
 					continue // the action has no status that carries a detail
 				}
 				for name, s := range strongSecrets() {
+					if !full && !exhaustive && name != sampledKinds[i%len(sampledKinds)] {
+						continue // one kind of secret per action; every kind across the catalog (FD_EXHAUSTIVE=1 runs all)
+					}
 					if name == "aws" && (where == "target name" || where == "actor name") {
 						continue // identity fields take only self-delimiting patterns, and not AWS key IDs (R3-5)
 					}

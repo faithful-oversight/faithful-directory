@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -246,9 +247,13 @@ func TestR3_10RedactionUnderAttributePath(t *testing.T) {
 func TestR3_4NoKeywordBudget(t *testing.T) {
 	t.Parallel()
 	key := "api" + "_key=sk_live_" + "abcdef123456"
+	decoyCount := 1000 // 5,000 in the nightly run
+	if os.Getenv("FD_EXHAUSTIVE") == "1" {
+		decoyCount = 5000
+	}
 	cases := map[string]string{
 		"decoys then key":  strings.Repeat("secret: no ", 64) + key,
-		"many decoys":      strings.Repeat("secret: no ", 5000) + key,
+		"many decoys":      strings.Repeat("secret: no ", decoyCount) + key,
 		"decoys of pw":     strings.Repeat("pw=abcdef ", 204),
 		"redacted decoys":  strings.Repeat("password=[REDACTED:secret-assignment] ", 300) + key,
 		"phrase decoys":    strings.Repeat("password is no ", 300) + "password Winter2026!",
@@ -838,16 +843,21 @@ func FuzzR4BuildNeverRefuses(f *testing.F) {
 		f.Add(s, uint8(0))
 		f.Add(s, uint8(3))
 	}
+	// Over the field limit on input (which >= 128): cut, never refused.
+	f.Add(strings.Repeat("ab ", 500)+"password=Hunter2xyz!", uint8(128))
+	f.Add(strings.Repeat("\x01", 1500), uint8(132))
+	f.Add(strings.Repeat("\u200b", 700), uint8(129))
+	f.Add(strings.Repeat("x", 1020)+"pwd=abc123def", uint8(128))
 	f.Fuzz(func(t *testing.T, s string, which uint8) {
 		s = cutRunes(s, 2048)
 		if !utf8.ValidString(s) || strings.ContainsRune(s, utf8.RuneError) {
 			t.Skip("invalid UTF-8 is a structure problem, not content")
 		}
-		if which%6 == 0 || which%6 == 4 {
+		if (which%6 == 0 || which%6 == 4) && which < 128 { // from 128 up the input may be over the limit
 			s = cutRunes(s, 1024)
-			if strings.TrimSpace(s) == "" {
-				t.Skip("a blank message or status detail is a missing field, which is structure")
-			}
+		}
+		if (which%6 == 0 || which%6 == 4) && strings.TrimSpace(s) == "" {
+			t.Skip("a blank message or status detail is a missing field, which is structure")
 		}
 		b := r3Builder(t)
 		switch which % 6 {
@@ -875,4 +885,88 @@ func FuzzR4BuildNeverRefuses(f *testing.F) {
 			t.Fatalf("Validate refused a built event (case %d) %q: %v", which%6, s, err)
 		}
 	})
+}
+
+// Length of prose and display names is content: over-limit input is cut after
+// redaction and escaping, recorded as "truncated", never inside a marker or an
+// escape. Identifiers and DNs are structure and are still refused.
+func TestOverLimitFreeTextIsCutNotRefused(t *testing.T) {
+	t.Parallel()
+	secret := "pw" + "d=Hunter2" + "xyz"
+	inputs := map[string]string{
+		"plain":             strings.Repeat("word ", 600),
+		"secret at the cut": strings.Repeat("a", 1015) + " " + secret + " tail " + strings.Repeat("b", 500),
+		"controls":          strings.Repeat("\x01", 1500),
+		"invisible":         strings.Repeat("\u200b", 700),
+		"mixed":             strings.Repeat("x\u202e", 600) + secret,
+	}
+	fields := map[string]struct {
+		path string
+		lim  int
+		set  func(*Builder, string)
+		get  func(Event) string
+	}{
+		"message":       {"message", maxMessageBytes, func(b *Builder, s string) { b.Message(s) }, func(e Event) string { return e.Message }},
+		"status_detail": {"status_detail", maxStringBytes, func(b *Builder, s string) { b.Outcome(StatusFailure, "E1", s) }, func(e Event) string { return e.StatusDetail }},
+		"actor.name": {"actor.name", maxStringBytes, func(b *Builder, s string) {
+			b.Actor(Actor{Type: ActorUser, UID: "u-admin", Name: s, Auth: &ActorAuth{Method: "pw"}})
+		}, func(e Event) string { return e.Actor.Name }},
+		"target name": {"targets[1].name", maxStringBytes, func(b *Builder, s string) {
+			b.Target(Target{Type: TargetUser, UID: "t2", Name: s, DN: "CN=a,DC=corp,DC=example"})
+		}, func(e Event) string { return e.Targets[1].Name }},
+	}
+	for fname, f := range fields {
+		for iname, in := range inputs {
+			in := strings.Repeat(in, f.lim/len(in)+2) // over this field's limit
+			b := r3Builder(t)
+			f.set(b, in)
+			e, err := b.Build(NewManualClock(testEpoch))
+			if err != nil {
+				t.Errorf("%s/%s: %d bytes refused: %v", fname, iname, len(in), err)
+				continue
+			}
+			got := f.get(e)
+			if len(got) > f.lim || !hasEscape(e, f.path, escapeTruncated) {
+				t.Errorf("%s/%s: %d bytes stored, escapes %v", fname, iname, len(got), e.Privacy.Escapes)
+			}
+			if strings.Contains(got, "Hunter2") && f.path != "actor.name" && f.path != "targets[1].name" { // names take only self-delimiting patterns (R3-5)
+				t.Errorf("%s/%s: a secret survived the cut", fname, iname)
+			}
+			// The cut is never inside a marker or an escape.
+			if i := strings.LastIndex(got, "[REDACTED:"); i >= 0 && !strings.Contains(got[i:], "]") {
+				t.Errorf("%s/%s: cut inside a marker: %q", fname, iname, got[len(got)-40:])
+			}
+			if i := strings.LastIndex(got, `\u{`); i >= 0 && !strings.Contains(got[i:], "}") {
+				t.Errorf("%s/%s: cut inside an escape: %q", fname, iname, got[len(got)-40:])
+			}
+			if err := Validate(e); err != nil {
+				t.Errorf("%s/%s: Validate: %v", fname, iname, err)
+			}
+		}
+	}
+	// The cut can fall exactly inside an escape or a marker: try every offset.
+	for pad := range 20 {
+		for _, filler := range []string{"\x01", " " + secret + " "} {
+			in := strings.Repeat("a", maxMessageBytes-pad-3) + strings.Repeat(filler, 10)
+			e, err := r3Builder(t).Message(in).Build(NewManualClock(testEpoch))
+			if err != nil {
+				t.Fatalf("pad %d: %v", pad, err)
+			}
+			if err := Validate(e); err != nil {
+				t.Errorf("pad %d: %v", pad, err)
+			}
+		}
+	}
+	// Identifiers and DNs stay structural.
+	long := strings.Repeat("a", maxStringBytes+1)
+	b := r3Builder(t)
+	b.Target(Target{Type: TargetUser, UID: long, Name: "n", DN: "CN=a,DC=corp,DC=example"})
+	if _, err := b.Build(NewManualClock(testEpoch)); err == nil {
+		t.Error("a UID over the limit was accepted")
+	}
+	b = r3Builder(t)
+	b.Target(Target{Type: TargetUser, UID: "t2", Name: "n", DN: "CN=" + long + ",DC=corp,DC=example"})
+	if _, err := b.Build(NewManualClock(testEpoch)); err == nil {
+		t.Error("a DN over the limit was accepted")
+	}
 }
