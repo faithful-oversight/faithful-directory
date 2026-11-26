@@ -17,7 +17,7 @@ Goal: the first merge to `main` is as close to a final, polished product as poss
 
 ## Done (committed and pushed)
 
-Contracts and audit schema (revision 3); compliance requirements matrix (10 frameworks); docs and policy files; `internal/ldapx`; `internal/flight`; `internal/intent`; server skeleton (`internal/server`, `config`, `logging`, `version`); audit ledger (`internal/audit`, `cmd/fdirctl`, OCSF, CEF and LEEF encoders); gated pipeline; first cleanup round; shared `internal/correlation`.
+Workspace PR #105 merged by Filip (2026-11-26). Contracts and audit schema (revision 3); compliance requirements matrix (10 frameworks); docs and policy files; `internal/ldapx`; `internal/flight`; `internal/intent`; server skeleton (`internal/server`, `config`, `logging`, `version`); audit ledger (`internal/audit`, `cmd/fdirctl`, OCSF, CEF and LEEF encoders); gated pipeline; first cleanup round; shared `internal/correlation`.
 
 ## Review status
 
@@ -31,7 +31,7 @@ Convergence rule for further rounds: stop reviewing a component once a round fin
 
 1. Round 4 fixes are committed with dispositions. Round 5 ([findings](docs/reviews/2026-11-26-security-review-round-5.md)) found 0 Critical, 0 High, 1 Medium (R5-1 audit), 5 Low and 1 Info. Logging, config and ldapx have converged; the gate to open the PR is met. The R5 fixes are dispatched (audit R5-1 to R5-4, logging R5-5, ldapx R5-6 and R5-7).
 2. Commit the R5 fixes and fill in the dispositions table. Then run a scoped round 6 on the audit R5-1 fix only, rerun `scripts/check.sh all`, and open the pull request `claude/phase-0-foundation` → `integration/v1` with the check summary for ChatGPT.
-3. **Sign-off trailers [CONFIRM WITH FILIP]:** commits `0fe8572`, `307022d`, `82254b2`, `39824de` and `b9109d9` lack `Signed-off-by`, so the `dco` stage fails. A re-signed copy is kept locally as `claude/phase-0-foundation-signed`, but it predates the later commits. Options: approve a force push of a re-signed branch, or squash-merge into `integration/v1` (recommended).
+3. **Sign-off trailers (decided by Filip, 2026-11-26): squash-merge.** Pull requests into `integration/v1` are squash-merged; the PR body ends with `Signed-off-by: Claude <noreply@anthropic.com>`, so the single squashed commit carries the trailer. History on this branch is not rewritten; the local `claude/phase-0-foundation-signed` copy can be deleted.
 4. Phase 1: run a domain-controller test of accent and digit folding (R4-1, R5-6) and the deferred R3-18 and R3-19, then the directory read core per the [roadmap](docs/roadmap.md).
 
 ## Usage-limit protocol (Filip, 2026-11-26)
