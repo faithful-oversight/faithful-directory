@@ -29,8 +29,8 @@ Convergence rule for further rounds: stop reviewing a component once a round fin
 
 ## Next
 
-1. Rounds 1 to 5 are closed. Round 5 found no Critical or High anywhere, which meets the gate to open the PR. Every round-5 finding is fixed (see its dispositions table) and was verified against the reviewer's own round-5 attack tests. All remaining failures in those tests are gap checks that assert the old behavior. No separate round 6 was run; the convergence rule does not require one.
-2. Run `scripts/check.sh all`. Then open the pull request `claude/phase-0-foundation` → `integration/v1` with the check summary and a `Signed-off-by` trailer in its body (squash merge), and hand it to ChatGPT for review.
+1. Rounds 1 to 5 are closed (no Critical or High in round 5; every finding is fixed, see the dispositions tables).
+2. **PR #1 is open** (https://github.com/faithful-oversight/faithful-directory/pull/1): `claude/phase-0-foundation` → `integration/v1`, local check at `ae50dfb` (33 PASS, 4 SKIP, dco FAIL as expected). It is waiting on ChatGPT review. Fix the review findings on this branch, then Filip squash-merges.
 3. **Sign-off trailers (decided by Filip, 2026-11-26): squash-merge.** Pull requests into `integration/v1` are squash-merged; the PR body ends with `Signed-off-by: Claude <noreply@anthropic.com>`, so the single squashed commit carries the trailer. History on this branch is not rewritten; the local `claude/phase-0-foundation-signed` copy can be deleted.
 4. After PR #1: build org repos `faithful-oversight/repo-template` (template: license, AGENTS.md and CLAUDE.md, gated pipeline, lint configs) and `faithful-oversight/.github` (org-wide SECURITY, CONTRIBUTING, conduct, issue and PR templates) from this repository's files. Filip has a `fo-new-repo` phone script for per-repo settings.
 5. Phase 1: run a domain-controller test of accent and digit folding (R4-1, R5-6) and the deferred R3-18 and R3-19, then the directory read core per the [roadmap](docs/roadmap.md).
