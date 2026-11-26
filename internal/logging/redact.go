@@ -237,8 +237,151 @@ func marshalNoEscape(v any) (string, bool) {
 	return strings.TrimSuffix(b.String(), "\n"), true
 }
 
+// maxMemberName bounds the quoted text examined as a member name.
+const maxMemberName = 1024
+
+// redactMembers redacts the value of every `"<sensitive key>" : <value>` it
+// finds, wherever it sits in s. It does not need s to be valid JSON, so two
+// documents, a prefixed or truncated document, a trailing comma and an error
+// that wraps a body are all covered. The value is a quoted string (up to its
+// closing quote, or the end if unterminated), a bracketed object or array
+// (to its matching close, or the end), or a bare token. The keys are those of
+// IsSensitiveKey, the same rule the JSON path uses.
+//
+// One pass: each quote is tried as the opening of a name, and the scan for the
+// closing quote never passes the next quote, so the work is linear.
+func redactMembers(s string) string {
+	if !strings.Contains(s, `"`) {
+		return s
+	}
+	var b strings.Builder
+	last := 0 // s[:last] has been copied to b
+	for i := 0; i < len(s); {
+		if s[i] != '"' {
+			i++
+			continue
+		}
+		closeQ := skipString(s, i+1)
+		if closeQ >= len(s) {
+			break // no closing quote: not a name
+		}
+		k := skipSpace(s, closeQ+1)
+		if k >= len(s) || s[k] != ':' || closeQ-i-1 > maxMemberName || !isSensitiveMember(s[i:closeQ+1]) {
+			i = closeQ // the closing quote may open the next name
+			continue
+		}
+		k = skipSpace(s, k+1)
+		end, quoted := memberValueEnd(s, k)
+		b.WriteString(s[last:k])
+		if quoted {
+			b.WriteString(`"` + Redacted + `"`)
+		} else {
+			b.WriteString(Redacted)
+		}
+		last, i = end, end
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// skipString returns the index of the first unescaped quote at or after i, or
+// len(s) when there is none.
+func skipString(s string, i int) int {
+	for i < len(s) && s[i] != '"' {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+		}
+		i++
+	}
+	return i
+}
+
+func skipSpace(s string, i int) int {
+	for i < len(s) && isJSONSpace(s[i]) {
+		i++
+	}
+	return i
+}
+
+func isJSONSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+// isSensitiveMember reports whether the quoted member name q (with its
+// quotes) is a sensitive key, after resolving JSON escapes ("mast\u0065rkey").
+func isSensitiveMember(q string) bool {
+	name := q[1 : len(q)-1]
+	if strings.Contains(name, `\`) {
+		var u string
+		if err := json.Unmarshal([]byte(q), &u); err == nil {
+			name = u
+		}
+	}
+	return IsSensitiveKey(name)
+}
+
+// memberValueEnd returns where the value starting at s[k] ends, and whether
+// it was a quoted string. An empty value (the end of s, or a delimiter)
+// ends at k.
+func memberValueEnd(s string, k int) (end int, quoted bool) {
+	if k >= len(s) {
+		return k, false
+	}
+	switch s[k] {
+	case '"':
+		return min(skipString(s, k+1)+1, len(s)), true
+	case '{', '[':
+		return bracketEnd(s, k), false
+	}
+	j := k
+	for j < len(s) && !isJSONSpace(s[j]) && s[j] != ',' && s[j] != '}' && s[j] != ']' {
+		j++
+	}
+	return j, false
+}
+
+// bracketEnd returns the index just past the bracket that closes the one at
+// s[k] (strings are skipped), or len(s) if it is never closed.
+func bracketEnd(s string, k int) int {
+	depth := 0
+	for j := k; j < len(s); j++ {
+		switch s[j] {
+		case '"':
+			j = skipString(s, j+1)
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				return j + 1
+			}
+		}
+	}
+	return len(s)
+}
+
+// secretNameHints are substrings (lower case) that every name in
+// sensitiveNames contains, so a text with none of them cannot match kvRe.
+var secretNameHints = []string{"pass", "pwd", "secret", "token", "key", "credential", "session", "cookie", "authorization"}
+
+// mayNameSecret is a cheap, case-insensitive test that s could hold a name
+// from sensitiveNames.
+func mayNameSecret(s string) bool {
+	// (?i) also folds U+212A (Kelvin) to k and U+017F (long s) to s; lower-casing
+	// maps the first, upper-casing the second, and no hint holds both letters.
+	lower, upper := strings.ToLower(s), strings.ToUpper(s)
+	for _, h := range secretNameHints {
+		if strings.Contains(lower, h) || strings.Contains(upper, strings.ToUpper(h)) {
+			return true
+		}
+	}
+	return false
+}
+
 // redactPatterns applies every value-pattern rule to s as written.
 func redactPatterns(s string) string {
+	s = redactMembers(s)
 	s = pemRe.ReplaceAllString(s, Redacted)
 	s = jwtRe.ReplaceAllString(s, Redacted)
 	s = bearerRe.ReplaceAllString(s, "Bearer "+Redacted)
@@ -249,7 +392,9 @@ func redactPatterns(s string) string {
 		return m
 	})
 	s = userRe.ReplaceAllString(s, "${1}"+Redacted+"@")
-	s = kvRe.ReplaceAllString(s, "${1}"+Redacted)
+	if mayNameSecret(s) { // kvRe is the costliest rule; skip it when no name can match
+		s = kvRe.ReplaceAllString(s, "${1}"+Redacted)
+	}
 	s = shortKVRe.ReplaceAllString(s, "${1}"+Redacted)
 	s = phraseRe.ReplaceAllString(s, "${1}"+Redacted)
 	s = quotedPhraseRe.ReplaceAllString(s, "${1}"+Redacted)

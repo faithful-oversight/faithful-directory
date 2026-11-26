@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -800,5 +801,103 @@ func BenchmarkRedactString(b *testing.B) {
 				_ = RedactString(in)
 			}
 		})
+	}
+}
+
+// TestRound5MembersRedactedWithoutValidJSON holds R5-5: key rules applied only
+// to a value that was exactly one valid JSON document. The members must be
+// redacted wherever they sit in the text.
+func TestRound5MembersRedactedWithoutValidJSON(t *testing.T) {
+	t.Parallel()
+	const a, b, c, d = "S3cretValueA", "4321x", "S3cretValueB", "908172x"
+	doc := `{"masterkey":"` + a + `","pin":"` + b + `","creds":"` + c + `","otp_code":"` + d + `"}`
+	variants := map[string]string{
+		"single":             doc,
+		"two documents":      doc + "\n" + doc,
+		"prefixed":           "upstream response: " + doc,
+		"trailing comma":     strings.TrimSuffix(doc, "}") + `,}`,
+		"truncated":          doc[:len(doc)-1],
+		"truncated mid":      doc[:len(doc)-4],
+		"wrapped error":      fmt.Sprintf("upstream: %s (status 502)", doc),
+		"spaces":             strings.NewReplacer(`":`, `" :  `, `,"`, " ,\n\t\"").Replace(doc),
+		"stray quote first":  `he said "oops ` + doc,
+		"escaped key":        `{"masterkey":"` + a + `","pin":"` + b + `","creds":"` + c + `","otp_code":"` + d + `"}`,
+		"escaped quote":      `{"masterkey":"a\"` + a + `","pin":"` + b + `","creds":"` + c + `","otp_code":"` + d + `"}`,
+		"percent encoded":    url.QueryEscape(doc),
+		"bare values":        `{"masterkey":` + a + `,"pin":` + b + `,"creds": ` + c + ` ,"otp_code":` + d + `}`,
+		"array and object":   `{"masterkey":["` + a + `"],"pin":{"x":"` + b + `"},"creds":[{"y":"` + c + `"}],"otp_code":"` + d + `"`,
+		"unterminated value": `{"x":1,"masterkey":"` + a + `","pin":"` + b + `","creds":"` + c + `","otp_code":"` + d,
+	}
+	for name, v := range variants {
+		var buf bytes.Buffer
+		l := New(Options{Writer: &buf})
+		l.Info("m "+v, slog.String("v", v), slog.Any("e", errors.New(v)))
+		out := buf.String()
+		for _, secret := range []string{a, b, c, d} {
+			if strings.Contains(out, secret) {
+				t.Errorf("%s leaked %q: %s", name, secret, out)
+			}
+		}
+		if got := RedactString(v); strings.Contains(got, a) || strings.Contains(got, d) {
+			t.Errorf("%s: RedactString leaked: %s", name, got)
+		}
+	}
+}
+
+// Members that are not sensitive, and the text around redacted values, stay.
+func TestRound5MembersLeaveOtherTextAlone(t *testing.T) {
+	t.Parallel()
+	in := `status 502 from {"user":"alice","author":"bob","n":7,"masterkey":"xx","ok":true} end`
+	got := RedactString(in)
+	for _, keep := range []string{`status 502 from {`, `"user":"alice"`, `"author":"bob"`, `"n":7`, `"ok":true} end`} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("lost %q: %s", keep, got)
+		}
+	}
+	if strings.Contains(got, `"xx"`) || !strings.Contains(got, `"masterkey":"[REDACTED]"`) {
+		t.Errorf("masterkey not redacted: %s", got)
+	}
+	// A quoted word followed by a colon in prose is only redacted when the word
+	// is a sensitive key.
+	if got := RedactString(`say "hello": world and "pin": 4`); strings.Contains(got, "4") || !strings.Contains(got, `"hello": world`) {
+		t.Errorf("prose: %s", got)
+	}
+	// Idempotent.
+	if again := RedactString(got); again != got {
+		t.Errorf("not idempotent:\n%s\n%s", got, again)
+	}
+}
+
+// The member scan is linear: worst-case shapes at the cap stay fast.
+func TestRound5MembersScanIsLinear(t *testing.T) {
+	shapes := map[string]string{
+		"many quotes":      strings.Repeat(`"a`, maxRedactBytes/2),
+		"quote colon":      strings.Repeat(`"a":`, maxRedactBytes/4),
+		"unclosed sens":    strings.Repeat(`"pin":`, maxRedactBytes/6),
+		"nested brackets":  `{"pin":` + strings.Repeat("[", maxRedactBytes-10),
+		"escaped runs":     strings.Repeat(`"\\`, maxRedactBytes/3),
+		"long name":        `"` + strings.Repeat("k", maxRedactBytes-10) + `":1`,
+		"sensitive repeat": strings.Repeat(`"masterkey":"x",`, maxRedactBytes/16),
+	}
+	for name, in := range shapes {
+		start := time.Now()
+		_ = redactMembers(in)
+		if d := time.Since(start); d > 500*time.Millisecond {
+			t.Errorf("%s: redactMembers took %v on %d bytes", name, d, len(in))
+		}
+	}
+}
+
+// The kv rule's cheap pre-filter must not skip names that (?i) matches through
+// Unicode case folding (Kelvin sign for k, long s for s).
+func TestRound5KVPrefilterKeepsFolding(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{"paſſword=Hunter2zz", "toKen=Hunter2zz", "PASSWORD=Hunter2zz", "api_Key: Hunter2zz"} {
+		if got := RedactString(in); strings.Contains(got, "Hunter2zz") {
+			t.Errorf("%q leaked: %q", in, got)
+		}
+	}
+	if mayNameSecret("plain text with no names") {
+		t.Error("hint matched plain text")
 	}
 }
