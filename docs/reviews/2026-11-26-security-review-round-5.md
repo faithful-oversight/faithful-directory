@@ -230,10 +230,10 @@ The harness calls `ParseDN` on `"OU=" + EscapeDNValue(v)` and fails on any error
 
 | Finding | Disposition | Fix commit | Proving test |
 |---|---|---|---|
-| R5-1 | | | |
-| R5-2 | | | |
-| R5-3 | | | |
-| R5-4 | | | |
-| R5-5 | | | |
-| R5-6 | | | |
-| R5-7 | | | |
+| R5-1 | Fixed | 5e64f78 | `TestR5_1CutTextIsScannedAgain`; reviewer's `r5_cut` and `r5_cutsweep` attacks no longer refuse |
+| R5-2 | Fixed | 5e64f78 | `TestR5_2InvisibleCharactersDoNotHideKeywords`; reviewer's `r5_invis` attack finds no leak |
+| R5-3 | Fixed | 5e64f78 | `TestR5_3CompoundTokenNames` |
+| R5-4 | Fixed | 5e64f78 | `TestR5_4FreeTextInputIsBounded`; reviewer's cost test about 20 ms per MiB |
+| R5-5 | Fixed | 75cdf69 | `TestRound5MembersRedactedWithoutValidJSON`, `TestRound5MembersScanIsLinear`, `FuzzRedactionNeverLeaks` |
+| R5-6 | Fixed (any non-ASCII difference is ambiguous) | d5ff8bc | `TestAmbiguousNonASCIIComparison` |
+| R5-7 | Fixed | d5ff8bc | `FuzzDNEquivalence` |
