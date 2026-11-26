@@ -685,3 +685,29 @@ func TestR3_CanonicalIDIgnoresUnsafeCharacters(t *testing.T) {
 		t.Error("an escape of an ordinary letter is ordinary text")
 	}
 }
+
+// Fuzz crasher d3966ac9dde6f235: a long run after an AWS keyword was cut at 40
+// characters, and the marker's own text ("aws-secret-access-key") started a
+// new match, so markers nested and a second pass changed the output.
+func TestRedactStringLongRunsAndNestedMarkers(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		"Aws sk " + strings.Repeat("0", 160),
+		"aws secret " + strings.Repeat("A1", 200),
+		"password=abc" + "[REDACTED:jwt]" + "def",
+	} {
+		for _, free := range []bool{true, false} {
+			once, _ := RedactString(in, free)
+			twice, _ := RedactString(once, free)
+			if once != twice {
+				t.Errorf("not idempotent: %q then %q", once, twice)
+			}
+			if strings.Count(once, "[REDACTED:") != strings.Count(once, "]") || strings.Contains(once, "[REDACTED:[") || strings.Contains(once, "000") || strings.Contains(once, "abc") {
+				t.Errorf("RedactString(%.30q) = %q", in, once)
+			}
+			if fs := ScanSecrets(once); len(fs) != 0 {
+				t.Errorf("still matches %s: %q", patternNames(fs), once)
+			}
+		}
+	}
+}

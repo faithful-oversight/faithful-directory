@@ -78,7 +78,7 @@ func groupSpans(re *regexp.Regexp, g int) func(string) [][2]int {
 	return func(s string) [][2]int {
 		out := make([][2]int, 0, 1)
 		for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
-			if 2*g+1 < len(m) && m[2*g] >= 0 && !hasMarker(s[m[2*g]:m[2*g+1]]) {
+			if 2*g+1 < len(m) && m[2*g] >= 0 {
 				out = append(out, [2]int{m[2*g], m[2*g+1]})
 			}
 		}
@@ -99,7 +99,7 @@ var secretPatterns = []secretPattern{
 	{"pem-private-key", contains("-----BEGIN "), pemSpans},
 	{"aws-access-key-id", minLen(20), groupSpans(regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z2-7]{16}\b`), 0)},
 	// "aws" and "sk" are whole words, so "AWS help desk" is not a key.
-	{"aws-secret-access-key", both(minLen(45), containsFold("aws")), groupSpans(regexp.MustCompile(`(?i)\baws(?:_|\b).{0,30}?(?:secret|[^a-z0-9]sk(?:[^a-z0-9]|$)).{0,30}?[A-Za-z0-9/+=]{40}`), 0)},
+	{"aws-secret-access-key", both(minLen(45), containsFold("aws")), groupSpans(regexp.MustCompile(`(?i)\baws(?:_|\b).{0,30}?(?:secret|[^a-z0-9]sk(?:[^a-z0-9]|$)).{0,30}?[A-Za-z0-9/+=]{40,}`), 0)},
 	{"bearer-token", both(minLen(23), containsFold("bearer")), groupSpans(regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})`), 1)},
 	{"github-token", contains("_"), groupSpans(regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})`), 0)},
 	{"slack-token", contains("xox"), groupSpans(regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`), 0)},
@@ -249,7 +249,7 @@ func assignmentSpans(s string) [][2]int {
 			continue
 		}
 		v := s[start:end]
-		if hasMarker(v) || isMask(v) {
+		if isMask(v) {
 			continue
 		}
 		switch {
@@ -587,7 +587,14 @@ func ScanSecrets(text string) []Finding { return scanText(text, classValue) }
 func scanText(text string, c textClass) []Finding {
 	var out []Finding
 	for _, p := range secretPatterns {
-		if c.allows(p.name) && p.gate(text) && len(p.spans(text)) > 0 {
+		if !c.allows(p.name) || !p.gate(text) {
+			continue
+		}
+		var ks []kindSpan
+		for _, sp := range p.spans(text) {
+			ks = append(ks, kindSpan{p.name, sp[0], sp[1]})
+		}
+		if len(dropMarkerOverlaps(text, ks)) > 0 {
 			out = append(out, Finding{Pattern: p.name})
 		}
 	}
@@ -646,7 +653,32 @@ func findSpans(s string, c textClass) []kindSpan {
 			}
 		}
 	}
-	return spans
+	return dropMarkerOverlaps(s, spans)
+}
+
+// dropMarkerOverlaps cuts the markers already in s out of the spans. A marker
+// is all that is left of a secret, and text inside it ("aws-secret-access-key")
+// must never start a new match: markers do not nest. What a span covers on
+// either side of a marker is still replaced.
+func dropMarkerOverlaps(s string, spans []kindSpan) []kindSpan {
+	if len(spans) == 0 || !strings.Contains(s, "[REDACTED:") {
+		return spans
+	}
+	locs := markerRe.FindAllStringIndex(s, -1)
+	out := make([]kindSpan, 0, len(spans))
+	for _, sp := range spans {
+		start := sp.start
+		for i := sort.Search(len(locs), func(i int) bool { return locs[i][1] > start }); i < len(locs) && locs[i][0] < sp.end; i++ {
+			if locs[i][0] > start {
+				out = append(out, kindSpan{sp.kind, start, locs[i][0]})
+			}
+			start = max(start, locs[i][1])
+		}
+		if start < sp.end {
+			out = append(out, kindSpan{sp.kind, start, sp.end})
+		}
+	}
+	return out
 }
 
 // overlapsAny reports whether sp overlaps one of the merged (sorted,
