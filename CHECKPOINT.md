@@ -34,6 +34,15 @@ Convergence rule for further rounds: stop reviewing a component once a round fin
 3. **Sign-off trailers [CONFIRM WITH FILIP]:** commits `0fe8572`, `307022d`, `82254b2`, `39824de` and `b9109d9` lack `Signed-off-by`, so the `dco` stage fails. A re-signed copy is kept locally as `claude/phase-0-foundation-signed`, but it predates the later commits. Options: approve a force push of a re-signed branch, or squash-merge into `integration/v1` (recommended).
 4. Phase 1: run a domain-controller test of accent and digit folding (R4-1, R5-6) and the deferred R3-18 and R3-19, then the directory read core per the [roadmap](docs/roadmap.md).
 
+## Usage-limit protocol (Filip, 2026-11-26)
+
+Work continues across usage limits without Filip prompting:
+
+- Every agent works on uncommitted files only, and the main session commits verified work promptly, so a stop at any moment loses at most the agent's in-progress edit. That edit is kept in the agent transcript.
+- The main session keeps a scheduled check-in in this conversation (`send_later`). The check-in runs every 60 minutes while work is in flight. When a limit is hit, it runs at the stated reset time plus 5 minutes.
+- Each check-in restarts any agent a limit stopped, using SendMessage (never a duplicate agent), commits finished work, continues the next step here, and schedules the next check-in.
+- Scheduling stops once nothing remains except items waiting on Filip.
+
 ## Environment notes
 
 - The Go module proxy is unreachable from the agent sandbox: standard library only; `govulncheck`, OSV, Trivy and Semgrep run in CI only.
