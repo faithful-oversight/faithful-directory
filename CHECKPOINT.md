@@ -29,8 +29,8 @@ Convergence rule for further rounds: stop reviewing a component once a round fin
 
 ## Next
 
-1. Security review round 4 (running), scoped to audit, flight, logging and ldapx (each had a finding above Low in round 3). Record: `docs/reviews/2026-11-25-security-review-round-4.md`.
-2. Fix any Critical or High from round 4; rerun `scripts/check.sh all`.
+1. Round 4 ([findings](docs/reviews/2026-11-25-security-review-round-4.md)): 0 Critical, 1 High (R4-1, PLAUSIBLE, latent ldapx accent folding), 3 Medium (R4-2 and R4-3 audit, R4-4 logging), 6 Low, 4 Info. Flight converged. Fixes dispatched to the owners of ldapx, audit, logging and config, and flight (the flight items are Low and Info only).
+2. Commit the round-4 fixes, fill in the dispositions table, and rerun `scripts/check.sh all`. Round 5 covers audit, logging and ldapx only.
 3. **Sign-off trailers [CONFIRM WITH FILIP]:** commits `0fe8572`, `307022d`, `82254b2`, `39824de` and `b9109d9` lack `Signed-off-by`, so the `dco` stage fails. A re-signed copy of the branch is kept locally as `claude/phase-0-foundation-signed`. Publishing it needs a force push, which needs Filip's approval. The alternative is a squash merge into `integration/v1`.
 4. Open the pull request `claude/phase-0-foundation` → `integration/v1` with the check summary; hand to ChatGPT.
 5. Phase 1 (directory read core) per the [roadmap](docs/roadmap.md).
