@@ -255,17 +255,17 @@ func defaultSpecs() []ActionSpec {
 	in := []specInput{
 		// Sign-in to Faithful Directory.
 		{ActionAuthLogin, "auth", "Sign-in succeeded", clsAuthentication, activity{1, "Logon"}, SeverityInformational, PurposeSecurity, retStandard,
-			Rules{ActorTypes: humanOrAPI, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
+			Rules{ActorIsSubject: true, ActorTypes: humanOrAPI, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
 		{ActionAuthLogout, "auth", "Sign-out", clsAuthentication, activity{2, "Logoff"}, SeverityInformational, PurposeSecurity, retStandard,
-			Rules{ActorTypes: humanOrAPI, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
+			Rules{ActorIsSubject: true, ActorTypes: humanOrAPI, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
 		{ActionAuthStepUp, "auth", "Step-up authentication", clsAuthentication, actOther("Step Up"), SeverityInformational, PurposeSecurity, retStandard,
-			Rules{ActorTypes: humanOrAPI, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
+			Rules{ActorIsSubject: true, ActorTypes: humanOrAPI, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
 		{ActionAuthFailure, "auth", "Sign-in failed", clsAuthentication, activity{1, "Logon"}, SeverityMedium, PurposeSecurity, retStandard,
-			Rules{ActorTypes: humanOrAPI, Unauthenticated: true, Statuses: []Status{StatusFailure, StatusDenied}, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
+			Rules{ActorIsSubject: true, ActorTypes: humanOrAPI, Unauthenticated: true, Statuses: []Status{StatusFailure, StatusDenied}, Targets: TargetsOptional, TargetTypes: userT, Changes: ChangesForbidden}},
 		{ActionSessionRevoke, "auth", "Session revoked", clsAuthentication, actOther("Session Revoke"), SeverityLow, PurposeSecurity, retStandard,
 			Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesForbidden}},
 		{ActionBreakGlassUse, "auth", "Break-glass access used", clsAuthorizeSess, activity{1, "Assign Privileges"}, SeverityCritical, PurposeSecurity, retPrivileged,
-			Rules{ActorTypes: humanOrAPI, Targets: TargetsRequired, BreakGlass: true, JustificationRequired: true}},
+			Rules{ActorIsSubject: true, ActorTypes: humanOrAPI, Targets: TargetsRequired, BreakGlass: true, JustificationRequired: true}},
 
 		// Identity lifecycle.
 		{ActionUserCreate, grpIdentity, "User created", clsAccountChange, activity{1, nameCreate}, SeverityLow, PurposeAccessManagement, retStandard,
@@ -319,7 +319,7 @@ func defaultSpecs() []ActionSpec {
 		{ActionGroupMemberRemove, grpAccess, "Group member removed", clsGroupMgmt, activity{4, "Remove User"}, SeverityLow, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: members, RequireTargetTypes: groupT, Changes: ChangesRequired})},
 		{ActionAccessRequest, grpAccess, "Access requested", clsUserAccessMgmt, actOther("Access Request"), SeverityInformational, PurposeAccessManagement, retStandard,
-			Rules{Targets: TargetsRequired, Changes: ChangesForbidden, JustificationRequired: true}},
+			Rules{ActorIsSubject: true, Targets: TargetsRequired, Changes: ChangesForbidden, JustificationRequired: true}},
 		{ActionAccessDecision, grpAccess, "Access request decided", clsUserAccessMgmt, actOther("Access Decision"), SeverityLow, PurposeAccessManagement, retStandard,
 			Rules{Targets: TargetsRequired, ApprovalsOnAllow: true}},
 		{ActionAccessExpire, grpAccess, "Access expired", clsUserAccessMgmt, activity{2, "Revoke Privileges"}, SeverityLow, PurposeAccessManagement, retStandard,

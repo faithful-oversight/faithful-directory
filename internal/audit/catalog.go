@@ -77,6 +77,11 @@ type Rules struct {
 	RequireTargetTypes []TargetType
 	// Changes says whether changes are required or forbidden.
 	Changes ChangesRule
+	// ActorIsSubject says the actor is the account the OCSF user attribute
+	// describes when the event names no user target: the account that signs in
+	// or out, steps up, invokes break-glass or requests access for itself. Every
+	// other action never reports the actor as the user (see audit-events 6.1).
+	ActorIsSubject bool
 	// Unauthenticated lets a user actor carry no auth block, for events that
 	// happen before authentication succeeds: a failed sign-in, or a request
 	// rejected before it was authenticated. See AnonymousActor.

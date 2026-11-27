@@ -342,8 +342,8 @@ func checkOCSFObject(fx ocsfFixture, path string, schema ocsfObjectFixture, m ma
 
 // checkConformance requires an export to satisfy its class, unless it carries
 // the documented partial marker. A marked export must really be non-conformant
-// (the marker is never decoration), must be Group Management, and may fail only
-// on the group and the user-or-privileges requirement.
+// (the marker is never decoration), and may fail only on a missing group or a
+// missing user.
 func checkConformance(t *testing.T, fx ocsfFixture, label string, class ocsfClassFixture, m map[string]any) {
 	t.Helper()
 	probs := checkOCSFObject(fx, "", class.ocsfObjectFixture, m)
@@ -361,11 +361,16 @@ func checkConformance(t *testing.T, fx ocsfFixture, label string, class ocsfClas
 	if len(probs) == 0 {
 		t.Errorf("%s: marked partial but conforms to the schema", label)
 	}
-	if m["class_uid"] != float64(3006) {
-		t.Errorf("%s: only Group Management may be partial, class %v", label, m["class_uid"])
+	switch m["class_uid"] {
+	case float64(3001), float64(3002), float64(3003), float64(3005), float64(3006):
+	default:
+		t.Errorf("%s: class %v may not be partial", label, m["class_uid"])
 	}
 	for _, p := range probs {
-		if p != "needs at least one of privileges,user" && p != "required attribute group is missing or empty" {
+		switch p {
+		case "needs at least one of privileges,user", "required attribute group is missing or empty", "required attribute user is missing or empty",
+			"required attribute privileges is missing or empty", "needs exactly one of privileges,group":
+		default:
 			t.Errorf("%s: partial export has an unexpected problem: %s", label, p)
 		}
 	}
@@ -851,6 +856,151 @@ func TestCatalogOCSFDocsPinSameVersion(t *testing.T) {
 		for _, m := range found {
 			if m[1] != OCSFVersion {
 				t.Errorf("%s names OCSF %s, the code pins %s", f, m[1], OCSFVersion)
+			}
+		}
+	}
+}
+
+// actorSubjectActions is the reviewed list of actions whose actor is the OCSF
+// user when the event names no user target: the actor signs in, signs out, steps
+// up, invokes break-glass, or requests access for itself. It is deliberately
+// independent of the catalog flag it checks.
+var actorSubjectActions = []Action{
+	ActionAuthLogin, ActionAuthLogout, ActionAuthStepUp, ActionAuthFailure,
+	ActionBreakGlassUse, ActionAccessRequest,
+}
+
+// subjectClasses are the classes whose OCSF user is the subject of the event.
+var subjectClasses = []int{3001, 3002, 3003, 3005}
+
+// looseSubjectCatalog drops the target-shape rules, so a test can build the
+// event shapes that the write path refuses but that older records or other
+// callers could carry.
+func looseSubjectCatalog(t *testing.T) *Catalog {
+	t.Helper()
+	cat := DefaultCatalog().Clone()
+	for _, a := range cat.Actions() {
+		s := mustSpec(t, a)
+		s.Rules.TargetTypes, s.Rules.RequireTargetTypes, s.Rules.Targets = nil, nil, TargetsOptional
+		s.Rules.ClassifiedAny, s.Rules.SecretAction, s.Rules.SelfService = nil, false, false
+		s.Rules.Unauthenticated = true
+		if err := cat.Set(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cat
+}
+
+func subjectEvent(t *testing.T, cat *Catalog, action Action, mutate func(*Builder), targets ...Target) Event {
+	t.Helper()
+	d := testDefaults()
+	d.Catalog = cat
+	b := sampleBuilder(d, mustSpec(t, action))
+	b.targets = nil
+	for _, tg := range targets {
+		b.Target(tg)
+	}
+	if mutate != nil {
+		mutate(b)
+	}
+	e, err := b.Build(NewManualClock(testEpoch))
+	if err != nil {
+		t.Fatalf("%s: %v", action, err)
+	}
+	return e
+}
+
+// TestCatalogOCSFSubjectUserShapes checks, for every action in Account Change,
+// Authentication, Authorize Session and User Access Management, that OCSF user
+// is the subject and never just whoever acted, in both profiles: with a user
+// target, with only a non-user target, with no target, with an anonymous actor,
+// and with an actor acting on behalf of someone.
+func TestCatalogOCSFSubjectUserShapes(t *testing.T) {
+	t.Parallel()
+	fx := loadOCSFFixture(t)
+	cat := looseSubjectCatalog(t)
+	ex := loadExpectedActions(t)
+	for _, a := range DefaultCatalog().Actions() {
+		if got := mustSpec(t, a).Rules.ActorIsSubject; got != slices.Contains(actorSubjectActions, a) {
+			t.Errorf("%s: ActorIsSubject=%v disagrees with the reviewed list", a, got)
+		}
+	}
+	nonUser := Target{Type: TargetGroup, UID: "g-9", Name: "Finance Budget"}
+	member := Target{Type: TargetUser, UID: "u-9", Name: "Subject Nine"}
+	for _, a := range DefaultCatalog().Actions() {
+		class := ex.Actions[a].ClassUID
+		if !slices.Contains(subjectClasses, class) {
+			continue
+		}
+		actorIsSubject := slices.Contains(actorSubjectActions, a)
+		schema := fx.Classes[strconv.Itoa(class)]
+		for _, p := range []Profile{ProfileFull, ProfileMinimal} {
+			label := string(a) + "/" + string(p)
+			wantUID := func(uid string) string {
+				if p == ProfileMinimal {
+					return ocsfWithheld
+				}
+				return uid
+			}
+
+			// A user target is the subject, never the actor.
+			m := encodeEvent(t, subjectEvent(t, cat, a, nil, member), p)
+			checkConformance(t, fx, label+"/user-target", schema, m)
+			if r := projectionReasons(t, m); r != nil {
+				t.Errorf("%s: user target marked partial: %v", label, r)
+			}
+			if u := jobj(t, m["user"]); u["uid"] != wantUID("u-9") {
+				t.Errorf("%s: user %v is not the target", label, u)
+			}
+
+			// Only a non-user target, and no target at all.
+			for name, targets := range map[string][]Target{"non-user-target": {nonUser}, "no-target": nil} {
+				m = encodeEvent(t, subjectEvent(t, cat, a, nil, targets...), p)
+				checkConformance(t, fx, label+"/"+name, schema, m)
+				r := projectionReasons(t, m)
+				u, hasUser := m["user"]
+				var noPriv []string // these classes also need privileges, which come from targets
+				if len(targets) == 0 && (class == 3003 || class == 3005) {
+					noPriv = []string{ocsfNoPrivileges}
+				}
+				switch {
+				case actorIsSubject:
+					if !slices.Equal(r, noPriv) || !hasUser || jobj(t, u)["uid"] != wantUID("u-admin") {
+						t.Errorf("%s/%s: the actor is the subject here: user %v reasons %v", label, name, u, r)
+					}
+				default:
+					want := ocsfNoSubjectUser
+					if name == "non-user-target" {
+						want = ocsfSubjectNotUser
+					}
+					if hasUser || !slices.Equal(r, append([]string{want}, noPriv...)) {
+						t.Errorf("%s/%s: the actor must not stand in for the subject: user %v reasons %v", label, name, u, r)
+					}
+				}
+			}
+
+			// Acting on behalf of someone: that person is the subject.
+			if actorIsSubject {
+				m = encodeEvent(t, subjectEvent(t, cat, a, func(b *Builder) {
+					act := b.actor
+					act.OnBehalfOf = &Principal{UID: "u-caller", Name: "Cal Caller"}
+					b.Actor(act)
+				}), p)
+				checkConformance(t, fx, label+"/on-behalf", schema, m)
+				if u := jobj(t, m["user"]); u["uid"] != wantUID("u-caller") {
+					t.Errorf("%s: on-behalf user %v", label, u)
+				}
+
+				// An anonymous caller is nobody: no user, marked partial.
+				m = encodeEvent(t, subjectEvent(t, cat, a, func(b *Builder) { b.Actor(AnonymousActor()) }), p)
+				checkConformance(t, fx, label+"/anonymous", schema, m)
+				wantAnon := []string{ocsfNoSubjectUser}
+				if class == 3003 || class == 3005 {
+					wantAnon = append(wantAnon, ocsfNoPrivileges)
+				}
+				if _, ok := m["user"]; ok || !slices.Equal(projectionReasons(t, m), wantAnon) {
+					t.Errorf("%s: anonymous actor: user %v reasons %v", label, m["user"], projectionReasons(t, m))
+				}
 			}
 		}
 	}

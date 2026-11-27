@@ -169,7 +169,7 @@ func (c *Catalog) EncodeOCSF(e Event, profile Profile) ([]byte, error) {
 	if e.DurationMS != nil {
 		out["duration"] = *e.DurationMS
 	}
-	reasons := ocsfClassObjects(out, proj.classUID, e, minimal)
+	reasons := ocsfClassObjects(out, proj.classUID, c.rulesFor(e.Action), e, minimal)
 
 	var ext any
 	if minimal {
@@ -230,27 +230,27 @@ const (
 // the class. An attribute the class does not define is never emitted at the top
 // level; its content is still in unmapped.fd. It returns the reasons the result
 // is not conformant to the class, if any; it never invents an object to hide one.
-func ocsfClassObjects(out map[string]any, classUID int, e Event, minimal bool) []string {
+func ocsfClassObjects(out map[string]any, classUID int, spec Rules, e Event, minimal bool) []string {
 	switch classUID {
 	case 3001: // Account Change: user is required.
-		out["user"] = ocsfSubjectUser(e, minimal)
 		out["actor"] = ocsfActor(e, minimal)
 		ocsfSrcIfPresent(out, e, minimal)
+		return ocsfSetSubject(out, e, minimal, spec.ActorIsSubject)
 	case 3002: // Authentication: user is required; service or dst_endpoint is required.
-		out["user"] = ocsfSubjectUser(e, minimal)
 		out["actor"] = ocsfActor(e, minimal)
 		out["service"] = map[string]any{"name": ProductName}
 		ocsfSrcIfPresent(out, e, minimal)
 		ocsfDst(out, e, minimal)
+		return ocsfSetSubject(out, e, minimal, spec.ActorIsSubject)
 	case 3003: // Authorize Session: user is required; exactly one of privileges and group.
-		out["user"] = ocsfSubjectUser(e, minimal)
-		out["privileges"] = ocsfPrivileges(e, minimal)
+		reasons := ocsfSetPrivileges(out, e, minimal)
 		ocsfSrcIfPresent(out, e, minimal)
 		ocsfDst(out, e, minimal)
+		return append(ocsfSetSubject(out, e, minimal, spec.ActorIsSubject), reasons...)
 	case 3005: // User Access Management: user and privileges are required.
-		out["user"] = ocsfSubjectUser(e, minimal)
-		out["privileges"] = ocsfPrivileges(e, minimal)
+		reasons := ocsfSetPrivileges(out, e, minimal)
 		ocsfSrcIfPresent(out, e, minimal)
+		return append(ocsfSetSubject(out, e, minimal, spec.ActorIsSubject), reasons...)
 	case 3006: // Group Management: group is required; one of privileges and user is required.
 		return ocsfGroupManagement(out, e, minimal)
 	case 6002: // Application Lifecycle: app is required.
@@ -332,16 +332,64 @@ func targetID(t Target, minimal bool) string {
 	return ""
 }
 
-// ocsfSubjectUser is the OCSF user object of Account Change, Authentication,
-// Authorize Session and User Access Management: the first user target (the
-// account that was changed, signed in or granted access), and when the event
-// has none, the actor, who is then the account that signed in or received the
-// access. Group Management does not use it: there user is only the member.
-func ocsfSubjectUser(e Event, minimal bool) map[string]any {
-	if t, ok := firstTarget(e.Targets, TargetUser); ok {
-		return ocsfTargetUser(t, minimal)
+// rulesFor returns the rules of the action, or zero rules for an action the
+// catalog does not know.
+func (c *Catalog) rulesFor(a Action) Rules {
+	if spec, ok := c.specs[a]; ok {
+		return spec.Rules
 	}
-	return ocsfActorUser(e.Actor, minimal)
+	return Rules{}
+}
+
+// Reasons for classes whose OCSF user is the subject of the event.
+const (
+	// ocsfNoSubjectUser: the event names no user it is about, and the actor is
+	// not that user (or is anonymous).
+	ocsfNoSubjectUser = "no_subject_user"
+	// ocsfNoPrivileges: the event has no target, so there is nothing to list as
+	// the privileges that Authorize Session and User Access Management need.
+	ocsfNoPrivileges = "no_privileges"
+	// ocsfSubjectNotUser: the event is about a target that is not a user (a
+	// group, computer or other object), and the actor is not the subject.
+	ocsfSubjectNotUser = "subject_not_a_user"
+)
+
+// ocsfSetSubject sets user, the subject of the event, for Account Change,
+// Authentication, Authorize Session and User Access Management. OCSF describes
+// it as the account to authenticate, the account whose password or factor
+// changed, or the account that was given privileges; it is never "whoever
+// acted". The rule:
+//
+//  1. The first user target, when there is one.
+//  2. Otherwise, for actions flagged ActorIsSubject (the actor signs in, steps
+//     up, invokes break-glass or requests access for itself): the person the
+//     actor acts on behalf of, or the actor itself unless it is the anonymous
+//     caller.
+//  3. Otherwise no user, and the returned reason marks the export partial.
+func ocsfSetSubject(out map[string]any, e Event, minimal, actorIsSubject bool) []string {
+	if t, ok := firstTarget(e.Targets, TargetUser); ok {
+		out["user"] = ocsfTargetUser(t, minimal)
+		return nil
+	}
+	if actorIsSubject {
+		switch p := e.Actor.OnBehalfOf; {
+		case p != nil:
+			u := map[string]any{}
+			putIf(u, "uid", p.UID)
+			if !minimal {
+				putIf(u, "name", p.Name)
+			}
+			out["user"] = ocsfIdentified(u)
+			return nil
+		case e.Actor.UID != AnonymousActorUID:
+			out["user"] = ocsfActorUser(e.Actor, minimal)
+			return nil
+		}
+	}
+	if len(e.Targets) > 0 {
+		return []string{ocsfSubjectNotUser}
+	}
+	return []string{ocsfNoSubjectUser}
 }
 
 // ocsfTargetUser is the OCSF user object for a user target.
@@ -379,6 +427,17 @@ func ocsfGroup(t Target, minimal bool) map[string]any {
 		putIf(g, "domain", t.Domain)
 	}
 	return g
+}
+
+// ocsfSetPrivileges sets privileges for the classes that need it. An event with
+// no target has nothing to list, and the export is then marked partial.
+func ocsfSetPrivileges(out map[string]any, e Event, minimal bool) []string {
+	p := ocsfPrivileges(e, minimal)
+	if len(p) == 0 {
+		return []string{ocsfNoPrivileges}
+	}
+	out["privileges"] = p
+	return nil
 }
 
 // ocsfPrivileges lists what an access event applies to: one "type:id" entry per

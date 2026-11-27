@@ -33,6 +33,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - OCSF Group Management export no longer puts the operator in `user` (review finding FD-PR1-R2-05). `user` is now only the member that was added or removed. A non-user member, a missing member or a missing group target keeps class 3006 and its correct activity, leaves the missing object out, and is marked `unmapped.fd_projection.ocsf_conformance: "partial"` with reasons. The operator is preserved under `unmapped.fd.actor` for classes with no OCSF actor attribute, in both profiles. The group-target rule for `group.member.*` now applies to new events only, so signed user-only membership records stay valid under `ValidateSealed`. The legacy sample gained two such records. See audit schema revision 7 and ADR 0009.
 
+- OCSF `user` is now the subject of the event for Account Change, Authentication, Authorize Session and User Access Management, never just whoever acted. The actor stands in only for sign-in, sign-out, step-up, failed sign-in, break-glass and requesting access for oneself. For decisions, expiries, grants, reviews and session revocation without a user target, `user` is left out and the export is marked `unmapped.fd_projection.ocsf_conformance: "partial"` (reasons `subject_not_a_user`, `no_subject_user`, `no_privileges`). The per-action table is in audit schema revision 7, section 6.1.
+
 ### Changed
 
 - Cleanup from the first full pipeline run: Windows-portable server tests (signal test moved to a Unix-only file), lint findings fixed across the core packages, REUSE annotations for `go.mod` and the Cedar golden files, Markdown code-fence languages, Vale wording and vocabulary fixes, and CI now also runs on pushes to `integration/**`.

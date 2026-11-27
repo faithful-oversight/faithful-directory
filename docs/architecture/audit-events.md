@@ -122,14 +122,34 @@ The OCSF JSON export (`EncodeOCSF`) projects an `fd.audit.v1` event into OCSF 1.
 | Class | Required by the schema | How Faithful Directory fills it |
 |---|---|---|
 | 3001 Account Change | `user` | the first `user` target (the account that changed); the actor is in `actor` |
-| 3002 Authentication | `user`; `service` or `dst_endpoint` | `user` is the first `user` target, otherwise the actor; `service` names Faithful Directory |
-| 3003 Authorize Session | `user`; exactly one of `privileges` and `group` | `user` as for 3002; `privileges` lists the targets as `type:id` |
-| 3005 User Access Management | `user`, `privileges` | `user` as for 3002; `privileges` lists the targets as `type:id`, because Faithful Directory has no separate privilege vocabulary |
+| 3002 Authentication | `user`; `service` or `dst_endpoint` | `user` is the subject by the rule below; `service` names Faithful Directory |
+| 3003 Authorize Session | `user`; exactly one of `privileges` and `group` | `user` is the subject by the rule below; `privileges` lists the targets as `type:id` |
+| 3005 User Access Management | `user`, `privileges` | `user` is the subject by the rule below; `privileges` lists the targets as `type:id`, because Faithful Directory has no separate privilege vocabulary |
 | 3006 Group Management | `group`; at least one of `privileges` and `user` | `group` is the first `group` target; `user` is the member that was added or removed (the first `user` target) and nothing else. The actor is never put in `user`; it is kept under `unmapped.fd` (see below). Records with no user member are partial |
 | 6002 Application Lifecycle | `app` | Faithful Directory itself |
 | 6003 API Activity | `actor`, `api`, `src_endpoint` | `api.operation` is the action; `src_endpoint` is the caller, or this node for system and workflow actors, or `unknown` |
 
 New `group.member.add` and `group.member.remove` events must carry a group target (the write path, `Validate`, refuses them otherwise), so the required `group` object exists for every new event. Where a schema constraint needs an identifier that the minimal profile removed (a user, group or resource identifier, or a source endpoint), the export writes the marker `[REDACTED:minimal-profile]`. It is a marker, never data.
+
+**The subject of the event (OCSF `user`).** For Account Change, Authentication, Authorize Session and User Access Management, OCSF `user` is the subject: the account to authenticate, the user who received new privileges, or the account whose credentials changed. It is never just whoever acted. The export sets it by this rule:
+
+1. The first `user` target, when the event has one.
+2. Otherwise, only for the actions marked "actor" in the table below: the person the actor acts on behalf of, or the actor itself unless it is the anonymous caller.
+3. Otherwise no `user`, and the export is marked partial with reason `subject_not_a_user` (the event has only non-user targets) or `no_subject_user` (no target, or an anonymous actor). Authorize Session and User Access Management also need `privileges`; an event with no target gets the reason `no_privileges`.
+
+| Class | Actions | `user` when there is no user target | Why |
+|---|---|---|---|
+| 3001 | every `user.*` action in the Account Change group | none (partial) | the changed account is always a target; the actor is the administrator |
+| 3002 | `auth.login`, `auth.logout`, `auth.step_up`, `auth.failure` | actor | the actor is the account signing in or out; an anonymous failure has no subject |
+| 3002 | `session.revoke`, `user.sessions.revoke` | none (partial) | the actor is the revoker; the subject is the session owner |
+| 3003 | `break_glass.use` | actor | the actor receives the privileges |
+| 3005 | `access.request` | actor | the requester is the intended recipient; a user target means the request is for someone else |
+| 3005 | `access.decision`, `review.decision` | none (partial) | the actor is the decider; the subject is the requester or reviewed user |
+| 3005 | `access.expire`, `elevation.expire` | none (partial) | automation acts; the subject is the user who lost access |
+| 3005 | `elevation.grant`, `role.assign`, `role.revoke` | none (partial) | the actor may be an approver or administrator; a group or service account is not a user |
+| 3005 | `review.campaign.start`, `review.campaign.complete` | none (partial) | a campaign has no single subject |
+
+The catalog flag `Rules.ActorIsSubject` marks the "actor" rows, and `TestCatalogOCSFSubjectUserShapes` checks it against this list for every action in both profiles.
 
 **Group Management records that cannot conform.** OCSF 1.3.0 Group Management requires `group` and at least one of `user` and `privileges`. Its `user` is the user that was added to or removed from the group. Its `resource` is what the privileges give access to. No attribute can honestly hold a computer, gMSA or nested-group member, and a create or delete names no member at all. Faithful Directory never fills `user` with the operator or an invented person, and never invents a `group`. Such a record keeps its class 3006 and its correct activity and type numbers, leaves the missing object out, and says so in `unmapped.fd_projection`:
 
@@ -137,7 +157,7 @@ New `group.member.add` and `group.member.remove` events must carry a group targe
 { "ocsf_conformance": "partial", "reasons": ["no_user_member"] }
 ```
 
-The reasons are `no_group_target` (no group target, possible only in a sealed legacy record), `member_not_a_user` (the member is a computer, group, gMSA or other non-user target) and `no_user_member` (create, delete, update, or a membership event with no member). The marker sits next to `fd`, not inside it, so `fd` stays exactly the envelope. A consumer that validates strictly against OCSF should treat a marked record as non-conformant and read the member and the actor from `unmapped.fd`. Every event with the marker really fails the class check, and every conformant event lacks it (`TestCatalogOCSFGoldenProjection` checks both). Account Change, Authentication, Authorize Session and User Access Management always conform.
+For Group Management the reasons are `no_group_target` (no group target, possible only in a sealed legacy record), `member_not_a_user` (the member is a computer, group, gMSA or other non-user target) and `no_user_member` (create, delete, update, or a membership event with no member). The marker sits next to `fd`, not inside it, so `fd` stays exactly the envelope. A consumer that validates strictly against OCSF should treat a marked record as non-conformant and read the member and the actor from `unmapped.fd`. Every event with the marker really fails the class check, and every conformant event lacks it (`TestCatalogOCSFGoldenProjection` checks both).
 
 **The actor.** Classes with an OCSF `actor` attribute (3001, 3002, 6003) carry it there. Classes without one (3003, 3005, 3006, 6002) carry the actor under `unmapped.fd.actor`: the full actor in the full profile (the envelope), and in the minimal profile only `type`, plus `uid` when it is already a pseudonym token.
 
