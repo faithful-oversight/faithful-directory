@@ -959,7 +959,6 @@ func TestCanceledWatchesLeakAtMostOneReadPerFlight(t *testing.T) {
 	var reads atomic.Int64
 	counting := &countingSource{inner: h, n: &reads}
 	run.cfg.Metrics = counting
-	before := runtime.NumGoroutine()
 	for range 20 {
 		ctx, cancel := context.WithCancel(bg)
 		go func() { <-h.entered; time.Sleep(time.Millisecond); cancel() }()
@@ -969,9 +968,12 @@ func TestCanceledWatchesLeakAtMostOneReadPerFlight(t *testing.T) {
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("%d reads started against one hung source, want 1", got)
 	}
-	if grew := runtime.NumGoroutine() - before; grew > 3 {
-		t.Fatalf("goroutines grew by %d", grew)
-	}
+	// One tracked outstanding read, however many watches were canceled; this
+	// is exact, unlike a process-wide goroutine count.
+	run.metricsMu.Lock()
+	tracked := len(run.metricsPending)
+	run.metricsMu.Unlock()
+	eq(t, tracked, 1)
 	close(h.release)
 }
 

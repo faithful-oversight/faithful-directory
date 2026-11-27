@@ -83,8 +83,8 @@ func TestAuditLogIsBounded(t *testing.T) {
 	for range 50 {
 		al.note(errors.New("x"))
 	}
-	if len(al.errs) != maxAuditErrs || !errors.Is(al.err(), ErrSink) || r.runner.AuditFailures() != 50 {
-		t.Fatalf("%d %v %d", len(al.errs), al.err(), r.runner.AuditFailures())
+	if len(al.errs) != maxAuditErrs || al.n != 50 || !errors.Is(al.err(), ErrSink) {
+		t.Fatalf("%d %v %d", len(al.errs), al.err(), al.n)
 	}
 }
 
@@ -162,6 +162,7 @@ func TestPromotionRequiresFreshSamples(t *testing.T) {
 				spec.Gates[0].MaxAge, spec.Gates[1].MaxAge = c.maxAge, c.maxAge
 			}
 			f := r.create(spec)
+			r.met.step = time.Second // reads are quick while the window runs
 			if err := r.runner.Start(bg, f.ID, "mchen", "go"); err != nil {
 				t.Fatal(err)
 			}
@@ -305,14 +306,38 @@ func TestGatesFreshTable(t *testing.T) {
 	}
 }
 
-// The final transition refuses when the stored data went stale after the last read.
+// slowStore advances the fake clock by a minute on every Load once armed.
+type slowStore struct {
+	Store
+	clk   *fakeClock
+	armed atomic.Bool
+}
+
+func (s *slowStore) Load(ctx context.Context, id string) (*Flight, error) {
+	if s.armed.Load() {
+		s.clk.Advance(time.Minute)
+	}
+	return s.Store.Load(ctx, id)
+}
+
+// The final transition refuses when the stored data went stale after the last
+// read (slow store calls between the evaluation and the commit).
 func TestTerminalTransitionRefusesStaleStoredGates(t *testing.T) {
 	t.Parallel()
 	r, f := observeReady(t, nil)
-	// Each metrics read takes 3 minutes of (fake) time, so the sample that was
-	// fresh when evaluated is older than the default limit at the final commit.
-	r.met.step = 3 * time.Minute
-	err := r.runner.Promote(bg, f.ID, "mchen", "go")
+	slow := &slowStore{Store: r.store, clk: r.clk}
+	run, err := NewRunner(RunnerConfig{Engine: r.eng, Store: slow, Executor: r.exec, Metrics: r.met, Interval: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.met.step = 0
+	base := r.met.calls
+	r.met.hook = func(calls int) {
+		if calls-base == 4 { // the last read: initial, p1, p2, terminal
+			slow.armed.Store(true)
+		}
+	}
+	err = run.Promote(bg, f.ID, "mchen", "go")
 	if !errors.Is(err, ErrNotEligible) || !strings.Contains(err.Error(), "stale") {
 		t.Fatalf("got %v", err)
 	}

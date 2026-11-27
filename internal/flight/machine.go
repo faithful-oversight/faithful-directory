@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -200,6 +201,14 @@ type Engine struct {
 	policy Policy
 	clock  Clock
 	sink   EventSink
+
+	// auditTimeout bounds each sink delivery when positive (set by NewRunner
+	// from RunnerConfig.AuditTimeout); zero delivers synchronously.
+	auditTimeout atomic.Int64
+	// abandoned counts deliveries that timed out and are still running;
+	// sinkFailures counts every failed or timed-out delivery.
+	abandoned    atomic.Int64
+	sinkFailures atomic.Int64
 }
 
 // NewEngine builds an Engine. All three collaborators are required; there is
@@ -215,10 +224,56 @@ func NewEngine(policy Policy, clock Clock, sink EventSink) (*Engine, error) {
 func (e *Engine) Clock() Clock { return e.clock }
 
 func (e *Engine) emit(ctx context.Context, ev Event) error {
-	if err := e.sink.Emit(ctx, ev); err != nil {
+	if err := e.deliver(ctx, ev); err != nil {
+		e.sinkFailures.Add(1)
 		return fmt.Errorf("%w: %w", ErrSink, err)
 	}
 	return nil
+}
+
+// maxAbandonedDeliveries caps the goroutines left behind by a sink that
+// ignores its context. Beyond it, deliveries fail at once instead of piling up.
+const maxAbandonedDeliveries = 8
+
+// Delivery states for deliver.
+const (
+	deliveryRunning int32 = iota
+	deliveryAbandoned
+	deliveryDone
+)
+
+// deliver sends ev to the sink, bounded by the audit timeout when one is set.
+// A sink that blocks (or ignores cancellation) cannot hold the caller past the
+// timeout: the caller gets an error and the late delivery is abandoned.
+func (e *Engine) deliver(ctx context.Context, ev Event) error {
+	d := time.Duration(e.auditTimeout.Load())
+	if d <= 0 {
+		return e.sink.Emit(ctx, ev)
+	}
+	if e.abandoned.Load() >= maxAbandonedDeliveries {
+		return errors.New("event sink is stalled: too many deliveries outstanding")
+	}
+	dctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	var state atomic.Int32
+	res := make(chan error, 1)
+	go func() {
+		err := e.sink.Emit(dctx, ev)
+		if !state.CompareAndSwap(deliveryRunning, deliveryDone) {
+			e.abandoned.Add(-1) // the caller gave up on us; we are no longer outstanding
+		}
+		res <- err
+	}()
+	select {
+	case err := <-res:
+		return err
+	case <-dctx.Done():
+		if state.CompareAndSwap(deliveryRunning, deliveryAbandoned) {
+			e.abandoned.Add(1)
+			return fmt.Errorf("event sink did not answer within %s: %w", d, dctx.Err())
+		}
+		return <-res // finished at the last moment: take its answer
+	}
 }
 
 // actorPattern is the one accepted shape of an actor ID. Actors are immutable

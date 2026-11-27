@@ -46,8 +46,14 @@ const (
 	// was released but a gate is still not ok. A held flight is otherwise
 	// watched until released, rolled back or canceled, even past the window.
 	OutcomeHeld Outcome = "held"
-	// OutcomeRolledBack means the flight was rolled back.
+	// OutcomeRolledBack means the flight was rolled back: Stage is RolledBack
+	// with RollbackVerified persisted. The accompanying error, if any, is an
+	// audit failure (ErrSink) only.
 	OutcomeRolledBack Outcome = "rolled_back"
+	// OutcomeRollbackPending means a rollback began but is not complete: an
+	// undo, read-back or save failed. The flight is not rolled back; the error
+	// says why, and Resume or Rollback retries.
+	OutcomeRollbackPending Outcome = "rollback_pending"
 	// OutcomePreempted means an operator asked the run to stop (a rollback is
 	// waiting for the lease).
 	OutcomePreempted Outcome = "preempted"
@@ -77,6 +83,13 @@ type RunnerConfig struct {
 	// below Interval). A read that takes longer counts as no samples for that
 	// tick, so a hung source cannot stall the watch or hold the lease.
 	MetricsTimeout time.Duration
+	// AuditTimeout bounds each event delivery to the sink (default
+	// Interval/2, below the lease TTL). A sink that blocks or ignores its
+	// context makes the delivery fail with ErrSink after this long, so a
+	// stalled sink cannot hold up a rollback decision, an undo or a read-back.
+	// It applies to the Runner's Engine for all events: forward paths fail
+	// closed on the resulting error, safety paths carry on and report it.
+	AuditTimeout time.Duration
 }
 
 // DefaultLeaseTTL is the lease length when none is configured.
@@ -98,8 +111,6 @@ const DefaultLeaseTTL = 5 * time.Minute
 type Runner struct {
 	cfg RunnerConfig
 	seq atomic.Uint64
-
-	auditFailures atomic.Int64
 
 	metricsMu      sync.Mutex
 	metricsPending map[string]chan metricsResult
@@ -199,17 +210,33 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	if cfg.Owner == "" {
 		cfg.Owner = "runner"
 	}
-	if cfg.MetricsTimeout < 0 || cfg.MetricsTimeout >= cfg.Interval && cfg.MetricsTimeout != 0 {
-		return nil, errors.New("flight: metrics timeout must be positive and below the interval")
-	}
-	if cfg.MetricsTimeout == 0 {
-		cfg.MetricsTimeout = cfg.Interval / 2
+	if err := cfg.timeouts(); err != nil {
+		return nil, err
 	}
 	// The lease is renewed once per tick, so a tick must fit well inside it.
 	if cfg.Interval > cfg.LeaseTTL/3 {
 		return nil, fmt.Errorf("flight: interval %s must not exceed a third of the lease TTL %s", cfg.Interval, cfg.LeaseTTL)
 	}
+	cfg.Engine.auditTimeout.Store(int64(cfg.AuditTimeout))
 	return &Runner{cfg: cfg}, nil
+}
+
+// timeouts validates the metrics and audit bounds and fills in their defaults.
+// Interval and LeaseTTL are already set.
+func (cfg *RunnerConfig) timeouts() error {
+	if cfg.MetricsTimeout < 0 || cfg.MetricsTimeout >= cfg.Interval && cfg.MetricsTimeout != 0 {
+		return errors.New("flight: metrics timeout must be positive and below the interval")
+	}
+	if cfg.MetricsTimeout == 0 {
+		cfg.MetricsTimeout = cfg.Interval / 2
+	}
+	if cfg.AuditTimeout < 0 || cfg.AuditTimeout >= cfg.LeaseTTL {
+		return errors.New("flight: audit timeout must be positive and below the lease TTL")
+	}
+	if cfg.AuditTimeout == 0 {
+		cfg.AuditTimeout = cfg.Interval / 2
+	}
+	return nil
 }
 
 // rollbackPending reports whether a rollback has begun on a flight that has
@@ -359,21 +386,18 @@ func (r *Runner) start(ctx context.Context, id, actor, reason string) error {
 
 // runStep applies and verifies one step, recording progress durably before
 // and after the side effect.
-func (r *Runner) runStep(ctx context.Context, id string, s Step) error {
-	f, err := r.mutate(ctx, id, func(f *Flight) error {
-		if err := r.touchLease(ctx, f); err != nil {
-			return err
-		}
-		if !contains(f.Applied, s.ID) {
-			f.Applied = append(f.Applied, s.ID)
-		}
-		return nil
-	})
+func (r *Runner) runStep(ctx context.Context, id string, s Step, needFresh bool) error {
+	f, err := r.markApplied(ctx, id, s, needFresh)
 	if err != nil {
 		return err
 	}
 	if err := r.emit(ctx, f, EventStepApplying, func(e *Event) { e.StepID = s.ID }); err != nil {
 		return err
+	}
+	// The audit write and the store calls above took time: check the samples
+	// once more at the write boundary, as close to Apply as possible.
+	if needFresh && !r.gatesFreshNow(f) {
+		return r.abandonStep(ctx, id, f, s)
 	}
 	if err := r.cfg.Executor.Apply(ctx, s); err != nil {
 		return r.stepFailure(ctx, f, s, "apply", err)
@@ -388,7 +412,32 @@ func (r *Runner) runStep(ctx context.Context, id string, s Step) error {
 	if !ok {
 		return r.stepFailure(ctx, f, s, "verify", ErrVerifyFailed)
 	}
-	if _, err := r.mutate(ctx, id, func(f *Flight) error {
+	if err := r.markVerified(ctx, id, s); err != nil {
+		return err
+	}
+	return r.emit(ctx, f, EventStepVerified, func(e *Event) { e.StepID = s.ID })
+}
+
+// markApplied records, before the side effect, that s is about to be applied.
+// For a promotion step it first refuses stale samples.
+func (r *Runner) markApplied(ctx context.Context, id string, s Step, needFresh bool) (*Flight, error) {
+	return r.mutate(ctx, id, func(f *Flight) error {
+		if err := r.touchLease(ctx, f); err != nil {
+			return err
+		}
+		if needFresh && !r.gatesFreshNow(f) {
+			return refuse(f, StagePromoted, ErrNotEligible, "gate samples are stale")
+		}
+		if !contains(f.Applied, s.ID) {
+			f.Applied = append(f.Applied, s.ID)
+		}
+		return nil
+	})
+}
+
+// markVerified records that s was applied and read back.
+func (r *Runner) markVerified(ctx context.Context, id string, s Step) error {
+	_, err := r.mutate(ctx, id, func(f *Flight) error {
 		if err := r.touchLease(ctx, f); err != nil {
 			return err
 		}
@@ -396,10 +445,29 @@ func (r *Runner) runStep(ctx context.Context, id string, s Step) error {
 			f.Verified = append(f.Verified, s.ID)
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
-	return r.emit(ctx, f, EventStepVerified, func(e *Event) { e.StepID = s.ID })
+	})
+	return err
+}
+
+// gatesFreshNow reports whether f's gate samples are fresh at the clock now.
+func (r *Runner) gatesFreshNow(f *Flight) bool {
+	return gatesFresh(f.Gates, r.cfg.Engine.clock.Now(), r.cfg.Eval)
+}
+
+// abandonStep refuses a promotion step whose samples went stale between the
+// evaluation and the write. Nothing was applied, so the step is taken back off
+// the Applied list (a rollback must not undo what never ran).
+func (r *Runner) abandonStep(ctx context.Context, id string, f *Flight, s Step) error {
+	_, err := r.mutate(ctx, id, func(f *Flight) error {
+		if err := r.touchLease(ctx, f); err != nil {
+			return err
+		}
+		if !contains(f.Verified, s.ID) {
+			f.Applied = slices.DeleteFunc(slices.Clone(f.Applied), func(a string) bool { return a == s.ID })
+		}
+		return nil
+	})
+	return errors.Join(refuse(f, StagePromoted, ErrNotEligible, "gate samples went stale before step "+s.ID), err)
 }
 
 // stepError marks failures of the plan itself (as opposed to cancellation or
@@ -421,14 +489,24 @@ func (r *Runner) stepFailure(ctx context.Context, f *Flight, s Step, phase strin
 	return errors.Join(&stepError{step: s.ID, err: fmt.Errorf("%s: %w", phase, err)}, sinkErr)
 }
 
+// rolledBackError wraps ErrRolledBack around cause only when the rollback
+// really completed; otherwise the rollback's own error stands, with no claim
+// that the flight was rolled back.
+func rolledBackError(out Outcome, cause, rbErr error) error {
+	if out == OutcomeRolledBack {
+		return errors.Join(fmt.Errorf("%w: %w", ErrRolledBack, cause), rbErr)
+	}
+	return errors.Join(cause, rbErr)
+}
+
 // failStep turns a step failure into an automatic rollback.
 func (r *Runner) failStep(ctx context.Context, id string, err error) error {
 	var se *stepError
 	if !errors.As(err, &se) {
 		return err
 	}
-	rbErr := r.beginRollback(ctx, id, RunnerActor, "automatic rollback: "+se.Error())
-	return errors.Join(fmt.Errorf("%w: %w", ErrRolledBack, err), rbErr)
+	out, rbErr := r.settle(ctx, id, r.beginRollback(ctx, id, RunnerActor, "automatic rollback: "+se.Error()))
+	return rolledBackError(out, err, rbErr)
 }
 
 func (r *Runner) runCanary(ctx context.Context, id string) error {
@@ -462,7 +540,7 @@ func (r *Runner) runCanary(ctx context.Context, id string) error {
 			})
 			return err
 		}
-		if err := r.runStep(ctx, id, next); err != nil {
+		if err := r.runStep(ctx, id, next, false); err != nil {
 			return r.failStep(ctx, id, err)
 		}
 	}
@@ -484,7 +562,7 @@ func (r *Runner) runOneStep(ctx context.Context, id, actor, reason string) error
 		return err
 	}
 	if !contains(f.Verified, f.Plan[0].ID) {
-		if err := r.runStep(ctx, id, f.Plan[0]); err != nil {
+		if err := r.runStep(ctx, id, f.Plan[0], false); err != nil {
 			return r.failStep(ctx, id, err)
 		}
 	}
@@ -493,6 +571,28 @@ func (r *Runner) runOneStep(ctx context.Context, id, actor, reason string) error
 		return r.cfg.Engine.transitionPreauthorized(ctx, f, StagePromoted, actor, reason)
 	})
 	return err
+}
+
+// settle derives the outcome of a rollback attempt from committed state, never
+// from the attempt's own optimism. err is what the attempt returned: it may be
+// nil, an audit failure, or a real failure. A committed rollback keeps err
+// (audit only); a rollback that is started but not committed is pending and
+// always carries a real error; an attempt that never started a rollback keeps
+// its error and has no outcome.
+func (r *Runner) settle(ctx context.Context, id string, err error) (Outcome, error) {
+	f, lerr := r.load(ctx, id)
+	switch {
+	case lerr != nil:
+		return OutcomeRollbackPending, errors.Join(err, fmt.Errorf("%w: cannot confirm rollback state: %w", ErrRollbackPending, lerr))
+	case f.Stage == StageRolledBack && f.RollbackVerified:
+		return OutcomeRolledBack, err
+	case f.Rollback != nil && !f.Stage.Terminal():
+		if !errors.Is(err, ErrRollbackPending) {
+			err = errors.Join(err, fmt.Errorf("%w: rollback is not complete", ErrRollbackPending))
+		}
+		return OutcomeRollbackPending, err
+	}
+	return "", err
 }
 
 // beginRollback records that a rollback has started, then completes it.
@@ -803,7 +903,8 @@ func (r *Runner) watchOnce(ctx context.Context, id string, al *auditLog) (Outcom
 		return "", true, err
 	}
 	if rollbackPending(f) {
-		return OutcomeRolledBack, true, r.finishRollback(ctx, id)
+		out, err := r.settle(ctx, id, r.finishRollback(ctx, id))
+		return out, true, err
 	}
 	if out, final, err := watchStage(f); final {
 		return out, true, err
@@ -814,15 +915,15 @@ func (r *Runner) watchOnce(ctx context.Context, id string, al *auditLog) (Outcom
 	if f.PreemptBy != "" {
 		return OutcomePreempted, true, nil
 	}
-	now := r.cfg.Engine.clock.Now()
-	ev, err := r.evaluateGates(ctx, id, f, now, al)
+	ev, err := r.evaluateGates(ctx, id, f, al)
 	if err != nil {
 		return "", true, err
 	}
 	switch ev.Decision {
 	case DecisionRollback:
 		reason := "automatic rollback: " + strings.Join(ev.Reasons, "; ")
-		return OutcomeRolledBack, true, r.beginRollback(ctx, id, RunnerActor, reason)
+		out, err := r.settle(ctx, id, r.beginRollback(ctx, id, RunnerActor, reason))
+		return out, true, err
 	case DecisionHold:
 		if err := r.autoHold(ctx, id, "gate data unknown: "+strings.Join(ev.Reasons, "; ")); err != nil {
 			if !errors.Is(err, ErrSink) || !al.note(err) {
@@ -832,7 +933,7 @@ func (r *Runner) watchOnce(ctx context.Context, id string, al *auditLog) (Outcom
 	case DecisionContinue:
 		// Nothing to do before the window check below.
 	}
-	return r.watchVerdict(ctx, id, ev, now, al)
+	return r.watchVerdict(ctx, id, ev, r.cfg.Engine.clock.Now(), al)
 }
 
 // watchStage maps the flight's stage to a watch result. final is false only
@@ -854,7 +955,7 @@ func watchStage(f *Flight) (out Outcome, final bool, err error) {
 // result on the flight. A failing metrics source yields no samples, so every
 // gate becomes unknown, which holds the flight. An audit failure never stops
 // the evaluation: the result is stored first and the failure goes to al.
-func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, now time.Time, al *auditLog) (Evaluation, error) {
+func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, al *auditLog) (Evaluation, error) {
 	samples, serr := r.readMetrics(ctx, id, metricsOf(f.Gates))
 	if serr != nil {
 		if ctx.Err() != nil {
@@ -863,6 +964,9 @@ func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, now ti
 		al.note(r.emit(ctx, f, EventMetricsFailed, func(e *Event) { e.Err = serr.Error() }))
 		samples = nil
 	}
+	// The clock is read after the metrics returned: the time the read (and
+	// any retry or wait inside it) took counts against the samples' age.
+	now := r.cfg.Engine.clock.Now()
 	ev := Evaluate(f.Gates, samples, now, r.cfg.Eval)
 	f, err := r.mutate(ctx, id, func(f *Flight) error {
 		if err := r.touchLease(ctx, f); err != nil {
@@ -897,7 +1001,6 @@ func (a *auditLog) note(err error) bool {
 	if err == nil {
 		return false
 	}
-	a.r.auditFailures.Add(1)
 	a.n++
 	if len(a.errs) < maxAuditErrs {
 		a.errs = append(a.errs, err)
@@ -916,10 +1019,11 @@ func (a *auditLog) err() error {
 	return errors.Join(a.errs...)
 }
 
-// AuditFailures counts the event sink failures this Runner survived on safety
-// paths (automatic rollback, hold, watch). Forward paths fail closed instead
-// and report the error to the caller.
-func (r *Runner) AuditFailures() int64 { return r.auditFailures.Load() }
+// AuditFailures counts every failed or timed-out event delivery its Engine has
+// seen. Forward paths fail closed on them; safety paths (automatic rollback,
+// hold, watch) carry on, and the failure is reported next to the outcome and
+// never as rollback state.
+func (r *Runner) AuditFailures() int64 { return r.cfg.Engine.sinkFailures.Load() }
 
 type metricsResult struct {
 	samples []Sample
@@ -1042,6 +1146,12 @@ func (r *Runner) promote(ctx context.Context, id, actor, reason string) error {
 		if !f.WatchComplete(r.cfg.Engine.clock.Now()) {
 			return refuse(f, StagePromoted, ErrNotEligible, "watch window open")
 		}
+		// Authority first: nothing stateful (gate evaluation persists
+		// telemetry and can start a rollback) happens for a caller who may not
+		// promote. The watcher is the independent system safety path.
+		if err := r.cfg.Engine.Authorize(ctx, f, StagePromoted, actor, reason); err != nil {
+			return err
+		}
 		// Stored gate results may be old (or left unknown by a past outage);
 		// decide from a fresh read, which also lets a recovered flight go on.
 		if err := r.requireFreshGates(ctx, id); err != nil {
@@ -1052,9 +1162,6 @@ func (r *Runner) promote(ctx context.Context, id, actor, reason string) error {
 		}
 		if !f.Eligible(r.cfg.Engine.clock.Now()) {
 			return refuse(f, StagePromoted, ErrNotEligible, "watch window open or gates not ok")
-		}
-		if err := r.cfg.Engine.Authorize(ctx, f, StagePromoted, actor, reason); err != nil {
-			return err
 		}
 		if _, err := r.mutate(ctx, id, func(f *Flight) error { f.Promoting = true; return nil }); err != nil {
 			return err
@@ -1127,7 +1234,7 @@ func (r *Runner) promotionTick(ctx context.Context, id, actor, reason string) (d
 		})
 		return true, err
 	}
-	if err := r.runStep(ctx, id, next); err != nil {
+	if err := r.runStep(ctx, id, next, true); err != nil {
 		return true, r.failStep(ctx, id, err)
 	}
 	return false, nil
@@ -1143,14 +1250,15 @@ func (r *Runner) requireFreshGates(ctx context.Context, id string) error {
 		return err
 	}
 	al := &auditLog{r: r}
-	ev, err := r.evaluateGates(ctx, id, f, r.cfg.Engine.clock.Now(), al)
+	ev, err := r.evaluateGates(ctx, id, f, al)
 	if err != nil {
 		return err
 	}
 	if ev.Decision == DecisionRollback {
 		reason := "automatic rollback: " + strings.Join(ev.Reasons, "; ")
-		rbErr := r.beginRollback(ctx, id, RunnerActor, reason)
-		return errors.Join(fmt.Errorf("%w: gate breach before promotion finished: %s", ErrRolledBack, strings.Join(ev.Reasons, "; ")), rbErr, al.err())
+		out, rbErr := r.settle(ctx, id, r.beginRollback(ctx, id, RunnerActor, reason))
+		cause := fmt.Errorf("gate breach before promotion finished: %s", strings.Join(ev.Reasons, "; "))
+		return errors.Join(rolledBackError(out, cause, rbErr), al.err())
 	}
 	if aerr := al.err(); aerr != nil {
 		return aerr
@@ -1218,6 +1326,35 @@ func (r *Runner) Resume(ctx context.Context, id, actor, reason string) (out Outc
 	return out, err
 }
 
+// resumeSafety handles the resumes that move nothing forward: finishing a
+// pending rollback, and watching an observe flight. Their resume audit is
+// best-effort so an outage cannot disarm them; its failure is reported next to
+// the outcome. handled is false for resumes that go forward.
+func (r *Runner) resumeSafety(ctx context.Context, f *Flight, resumed func(*Event)) (out Outcome, handled bool, err error) {
+	pending := rollbackPending(f)
+	if !pending && (f.Stage != StageObserve || f.Promoting) {
+		return "", false, nil
+	}
+	al := &auditLog{r: r}
+	al.note(r.emit(ctx, f, EventFlightResumed, resumed))
+	if pending {
+		// Finished first; an audit outage must not delay it.
+		out, err = r.settle(ctx, f.ID, r.finishRollback(ctx, f.ID))
+	} else {
+		out, err = r.watch(ctx, f.ID)
+	}
+	return out, true, errors.Join(err, al.err())
+}
+
+// safetyOnlyResume handles a partially promoted flight whose resume could not
+// be audited. Forward execution is denied (the audit write it needs failed),
+// but the safety evaluation still runs: a breach rolls the applied steps back.
+// The audit error is returned either way.
+func (r *Runner) safetyOnlyResume(ctx context.Context, id string, auditErr error) (Outcome, error) {
+	out, serr := r.settle(ctx, id, r.requireFreshGates(ctx, id))
+	return out, errors.Join(auditErr, serr)
+}
+
 func (r *Runner) resume(ctx context.Context, id, actor, reason string) (Outcome, error) {
 	f, err := r.load(ctx, id)
 	if err != nil {
@@ -1232,22 +1369,13 @@ func (r *Runner) resume(ctx context.Context, id, actor, reason string) (Outcome,
 		return "", err
 	}
 	resumed := func(e *Event) { e.Actor, e.Reason = actor, reason }
-	if rollbackPending(f) {
-		// A pending rollback is finished first; an audit outage must not
-		// delay it. The failure is still reported.
-		al := &auditLog{r: r}
-		al.note(r.emit(ctx, f, EventFlightResumed, resumed))
-		return OutcomeRolledBack, errors.Join(r.finishRollback(ctx, id), al.err())
-	}
-	if f.Stage == StageObserve && !f.Promoting {
-		// Watching moves nothing forward, so it stays armed during an
-		// audit outage; the failure is reported when the watch ends.
-		al := &auditLog{r: r}
-		al.note(r.emit(ctx, f, EventFlightResumed, resumed))
-		out, err := r.watch(ctx, id)
-		return out, errors.Join(err, al.err())
+	if out, handled, err := r.resumeSafety(ctx, f, resumed); handled {
+		return out, err
 	}
 	if err := r.emit(ctx, f, EventFlightResumed, resumed); err != nil {
+		if f.Stage == StageObserve && f.Promoting {
+			return r.safetyOnlyResume(ctx, id, err)
+		}
 		return "", err
 	}
 	switch f.Stage {

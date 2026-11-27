@@ -236,14 +236,18 @@ func TestCanaryVerifyFailureRollsBack(t *testing.T) {
 			f := r.create(testSpec())
 			setup(r.exec)
 			err := r.runner.Start(bg, f.ID, "mchen", "go")
-			if !errors.Is(err, ErrRolledBack) {
-				t.Fatalf("got %v", err)
-			}
 			// After the rollback the read-back must show the change gone; the verifyErr
 			// case keeps erroring, which must keep the rollback pending (unknown is not a pass).
 			if name == "verify mismatch" {
+				if !errors.Is(err, ErrRolledBack) {
+					t.Fatalf("got %v", err)
+				}
 				eq(t, r.stage(f.ID), StageRolledBack)
 				return
+			}
+			// FD-PR1-R2-03: an incomplete rollback is never reported as done.
+			if errors.Is(err, ErrRolledBack) || !errors.Is(err, ErrRollbackPending) {
+				t.Fatalf("got %v", err)
 			}
 			got := r.load(f.ID)
 			eq(t, got.Stage, StageCanary)
@@ -251,8 +255,8 @@ func TestCanaryVerifyFailureRollsBack(t *testing.T) {
 				t.Fatalf("rollback must stay pending: %v", err)
 			}
 			delete(r.exec.verifyErr, "c1")
-			if _, err := r.runner.Resume(bg, f.ID, "mchen", "retry"); err != nil && !errors.Is(err, ErrRolledBack) {
-				t.Fatal(err)
+			if out, err := r.runner.Resume(bg, f.ID, "mchen", "retry"); err != nil || out != OutcomeRolledBack {
+				t.Fatalf("%v %v", out, err)
 			}
 			eq(t, r.stage(f.ID), StageRolledBack)
 		})
@@ -565,8 +569,8 @@ func TestRollbackFailureStaysPendingAndResumes(t *testing.T) {
 	r.exec.failApply["c2"] = errors.New("boom")
 	r.exec.failRoll["c1"] = 1
 	err := r.runner.Start(bg, f.ID, "mchen", "go")
-	if !errors.Is(err, ErrRolledBack) || !errors.Is(err, ErrRollbackPending) {
-		t.Fatalf("got %v", err)
+	if errors.Is(err, ErrRolledBack) || !errors.Is(err, ErrRollbackPending) {
+		t.Fatalf("a pending rollback must not claim completion: %v", err)
 	}
 	got := r.load(f.ID)
 	eq(t, got.Stage, StageCanary) // not rolled back until proven

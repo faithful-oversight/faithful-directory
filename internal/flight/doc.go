@@ -63,19 +63,38 @@
 // # Audit outages and stale data
 //
 // Forward execution (canary and promotion steps, the terminal transition) is
-// fail-closed: if the event sink fails, the step is not taken. Safety paths
-// never wait on the sink. A breach persists and performs the rollback, an
-// unknown-data hold keeps monitoring, and Resume finishes a pending rollback
-// first, all with the sink down. The failures stay visible: they are counted
-// (Runner.AuditFailures) and the first few are joined into the error the call
-// returns (errors.Is(err, ErrSink)), next to the outcome. Lease and fencing
-// checks are unchanged.
+// fail-closed: if the event sink fails or times out, the step is not taken.
+// Safety paths do not depend on the sink. A breach persists and performs the
+// rollback, an unknown-data hold keeps monitoring, Resume finishes a pending
+// rollback first, and a partially promoted flight whose resume cannot be
+// audited still gets its safety evaluation (and a rollback on a breach) while
+// forward steps stay denied. Every delivery is bounded by
+// RunnerConfig.AuditTimeout (default Interval/2): a sink that blocks, or
+// ignores its context, makes that delivery fail with ErrSink, so it cannot hold
+// up a rollback decision, an undo or a read-back. At most a few abandoned
+// deliveries are kept; beyond that deliveries fail at once. Audit failures are
+// reported separately from rollback state: they are counted
+// (Runner.AuditFailures) and joined into the returned error
+// (errors.Is(err, ErrSink)), never mistaken for a failed rollback. Lease and
+// fencing checks are unchanged.
 //
-// Stored gate results age. Before a promotion starts, before each remaining
-// promotion step, and again in the same commit as the terminal transition, the
-// runner re-reads the metrics and re-evaluates every gate with the runner's
-// EvalOptions and each gate's MaxAge. A fresh breach rolls the flight back;
-// stale, missing, future-dated or warning data refuses forward progress with
+// Caller guidance for the Outcome of Watch and Resume. The outcome comes from
+// committed state, not from the attempt: OutcomeRolledBack means the flight
+// is in RolledBack with RollbackVerified persisted, and any error alongside is
+// an audit failure only. OutcomeRollbackPending means a rollback began but an
+// undo, read-back or save failed; the error is real (it wraps
+// ErrRollbackPending), the flight is not rolled back, and Resume or Rollback
+// retries. ErrRolledBack is wrapped only when the rollback completed.
+//
+// Stored gate results age. Before a promotion starts (after the caller's
+// authority is checked, never before), before each remaining promotion step,
+// and again in the same commit as the terminal transition, the runner re-reads
+// the metrics and re-evaluates every gate with the runner's EvalOptions and
+// each gate's MaxAge. The evaluation takes its time from the clock after the
+// read returns, and the age is checked once more immediately before every
+// Executor.Apply, so a slow read, audit or store call cannot carry a sample
+// past its limit into a write. A fresh breach rolls the flight back; stale,
+// missing, future-dated or warning data refuses forward progress with
 // ErrNotEligible, leaving a started promotion resumable once fresh healthy
 // samples return.
 //
