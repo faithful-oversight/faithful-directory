@@ -150,21 +150,21 @@ func TestStalledDeliveriesAreCapped(t *testing.T) {
 	sink := &stallSink{release: make(chan struct{})}
 	run := runnerWithSink(t, r, sink, time.Millisecond)
 	f := r.create(testSpec())
-	for range maxAbandonedDeliveries + 5 {
+	for range maxOutstandingDeliveries + 5 {
 		_ = run.emit(bg, f, EventFlightHeld, nil)
 	}
-	if got := sink.calls.Load(); got != maxAbandonedDeliveries {
-		t.Fatalf("%d sink calls for %d attempts", got, maxAbandonedDeliveries+5)
+	if got := sink.calls.Load(); got != maxOutstandingDeliveries {
+		t.Fatalf("%d sink calls for %d attempts", got, maxOutstandingDeliveries+5)
 	}
 	err := run.emit(bg, f, EventFlightHeld, nil)
-	if !errors.Is(err, ErrSink) || !strings.Contains(err.Error(), "stalled") {
+	if !errors.Is(err, ErrSink) || !errors.Is(err, errSinkSaturated) {
 		t.Fatalf("%v", err)
 	}
 	close(sink.release) // the abandoned deliveries drain
-	for run.cfg.Engine.abandoned.Load() != 0 {
+	for run.cfg.Engine.outstanding.Load() != 0 {
 		time.Sleep(time.Millisecond)
 	}
-	if err := run.emit(bg, f, EventFlightHeld, nil); err == nil || strings.Contains(err.Error(), "stalled") {
+	if err := run.emit(bg, f, EventFlightHeld, nil); err == nil || errors.Is(err, errSinkSaturated) {
 		t.Fatalf("after the drain a delivery should reach the sink: %v", err)
 	}
 }
@@ -217,9 +217,10 @@ func TestSlowAuditBeforeApplyBlocksTheStep(t *testing.T) {
 	if len(r.exec.only("apply:p")) != 0 {
 		t.Fatal("Apply ran with a stale sample")
 	}
-	got := r.load(f.ID)
-	if contains(got.Applied, "p1") {
-		t.Fatalf("a step that never ran is recorded as applied: %v", got.Applied)
+	// The marker is kept: the rollback set only grows. p1 never ran, and
+	// undo of a step that never ran is a no-op.
+	if got := r.load(f.ID); !contains(got.Applied, "p1") {
+		t.Fatalf("the rollback set lost a marker: %v", got.Applied)
 	}
 	// Once the audit is quick again and the data is fresh, the promotion finishes.
 	r.sink.fail = nil

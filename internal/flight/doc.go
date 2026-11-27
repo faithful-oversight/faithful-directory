@@ -71,12 +71,29 @@
 // forward steps stay denied. Every delivery is bounded by
 // RunnerConfig.AuditTimeout (default Interval/2): a sink that blocks, or
 // ignores its context, makes that delivery fail with ErrSink, so it cannot hold
-// up a rollback decision, an undo or a read-back. At most a few abandoned
-// deliveries are kept; beyond that deliveries fail at once. Audit failures are
-// reported separately from rollback state: they are counted
+// up a rollback decision, an undo or a read-back. A delivery slot is reserved
+// before the sink is called and returned when the sink call exits, so at most
+// 32 sink calls are ever in flight (a sink that ignores cancellation keeps its
+// slots until it answers); beyond that deliveries fail at once. Audit failures
+// are reported separately from rollback state: they are counted
 // (Runner.AuditFailures) and joined into the returned error
 // (errors.Is(err, ErrSink)), never mistaken for a failed rollback. Lease and
 // fencing checks are unchanged.
+//
+// Waits fit inside the lease. Every wait on something other than the store (an
+// audit delivery, a metrics read) is capped by the unspent part of the run's
+// lease minus a margin of one Interval, and a run renews its lease before a
+// wait it would not cover. A renewal counts only once it is saved. NewRunner
+// therefore requires AuditTimeout + MetricsTimeout + Interval to be below
+// LeaseTTL, so a safety state change or undo never loses its lease because of
+// audit waits.
+//
+// The rollback set only grows. Flight.Applied lists every step that was
+// attempted or may have taken effect, recorded before its Apply call, and
+// nothing removes a step from it, not even one the runner then declined to
+// apply because its samples had gone stale. Undo and read-back cover all of
+// it. Executors must therefore tolerate a rollback of a step that never ran
+// (a no-op, with Verify reporting false); see Executor.
 //
 // Caller guidance for the Outcome of Watch and Resume. The outcome comes from
 // committed state, not from the attempt: OutcomeRolledBack means the flight
@@ -84,7 +101,12 @@
 // an audit failure only. OutcomeRollbackPending means a rollback began but an
 // undo, read-back or save failed; the error is real (it wraps
 // ErrRollbackPending), the flight is not rolled back, and Resume or Rollback
-// retries. ErrRolledBack is wrapped only when the rollback completed.
+// retries. ErrRolledBack is wrapped only when the rollback completed. Every
+// Resume branch (a pending rollback, a watch, a canary, a started promotion)
+// takes its outcome from committed state this way; an ordinary refusal that
+// started no rollback keeps its error and has no outcome. If the stored flight
+// cannot be read to confirm the state, the outcome is pending and the error
+// says so.
 //
 // Stored gate results age. Before a promotion starts (after the caller's
 // authority is checked, never before), before each remaining promotion step,

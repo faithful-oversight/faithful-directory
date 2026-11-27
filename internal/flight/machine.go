@@ -205,9 +205,9 @@ type Engine struct {
 	// auditTimeout bounds each sink delivery when positive (set by NewRunner
 	// from RunnerConfig.AuditTimeout); zero delivers synchronously.
 	auditTimeout atomic.Int64
-	// abandoned counts deliveries that timed out and are still running;
-	// sinkFailures counts every failed or timed-out delivery.
-	abandoned    atomic.Int64
+	// outstanding counts sink calls in flight (reserved slots); sinkFailures
+	// counts every failed or timed-out delivery.
+	outstanding  atomic.Int64
 	sinkFailures atomic.Int64
 }
 
@@ -231,48 +231,64 @@ func (e *Engine) emit(ctx context.Context, ev Event) error {
 	return nil
 }
 
-// maxAbandonedDeliveries caps the goroutines left behind by a sink that
-// ignores its context. Beyond it, deliveries fail at once instead of piling up.
-const maxAbandonedDeliveries = 8
+// maxOutstandingDeliveries caps the sink calls in flight at once. A sink that
+// ignores its context leaves its calls running after the caller gave up; the
+// cap keeps them from piling up. Capacity is reserved before a delivery starts
+// and returned when the sink call exits, so the bound holds under concurrency.
+const maxOutstandingDeliveries = 32
 
-// Delivery states for deliver.
-const (
-	deliveryRunning int32 = iota
-	deliveryAbandoned
-	deliveryDone
-)
+// errSinkSaturated is returned, without calling the sink, when every delivery
+// slot is taken.
+var errSinkSaturated = errors.New("event sink is saturated: too many deliveries outstanding")
 
-// deliver sends ev to the sink, bounded by the audit timeout when one is set.
-// A sink that blocks (or ignores cancellation) cannot hold the caller past the
-// timeout: the caller gets an error and the late delivery is abandoned.
+// reserve takes a delivery slot, or reports that none is free.
+func (e *Engine) reserve() bool {
+	for {
+		n := e.outstanding.Load()
+		if n >= maxOutstandingDeliveries {
+			return false
+		}
+		if e.outstanding.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+// deliver sends ev to the sink, bounded by the audit timeout when one is set
+// and by the lease budget of the calling run. A sink that blocks (or ignores
+// cancellation) cannot hold the caller past that bound: the caller gets an
+// error and the late delivery keeps its slot until the sink call returns.
 func (e *Engine) deliver(ctx context.Context, ev Event) error {
 	d := time.Duration(e.auditTimeout.Load())
 	if d <= 0 {
 		return e.sink.Emit(ctx, ev)
 	}
-	if e.abandoned.Load() >= maxAbandonedDeliveries {
-		return errors.New("event sink is stalled: too many deliveries outstanding")
+	if b := budgetFrom(ctx); b != nil {
+		if d = b.cap(d); d <= 0 {
+			return errNoLeaseBudget
+		}
+	}
+	if !e.reserve() {
+		return errSinkSaturated
 	}
 	dctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
-	var state atomic.Int32
 	res := make(chan error, 1)
 	go func() {
 		err := e.sink.Emit(dctx, ev)
-		if !state.CompareAndSwap(deliveryRunning, deliveryDone) {
-			e.abandoned.Add(-1) // the caller gave up on us; we are no longer outstanding
-		}
+		e.outstanding.Add(-1)
 		res <- err
 	}()
 	select {
 	case err := <-res:
 		return err
 	case <-dctx.Done():
-		if state.CompareAndSwap(deliveryRunning, deliveryAbandoned) {
-			e.abandoned.Add(1)
-			return fmt.Errorf("event sink did not answer within %s: %w", d, dctx.Err())
+		select {
+		case err := <-res: // finished at the last moment: take its answer
+			return err
+		default:
 		}
-		return <-res // finished at the last moment: take its answer
+		return fmt.Errorf("event sink did not answer within %s: %w", d, dctx.Err())
 	}
 }
 

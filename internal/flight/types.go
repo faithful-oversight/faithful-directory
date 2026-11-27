@@ -210,7 +210,12 @@ type Flight struct {
 	UndoOf     string `json:"undo_of,omitempty"`
 
 	// Execution progress, persisted so a run can resume.
-	WatchStart       time.Time      `json:"watch_start"`
+	WatchStart time.Time `json:"watch_start"`
+	// Applied is the rollback set: every step that was attempted or may have
+	// taken effect, recorded before its Apply call. It only ever grows (the
+	// runner never removes a step, not even one it then declined to apply), and
+	// undo and read-back iterate all of it. Verified lists the steps that were
+	// applied and read back.
 	Applied          []string       `json:"applied,omitempty"`
 	Verified         []string       `json:"verified,omitempty"`
 	Promoting        bool           `json:"promoting,omitempty"`

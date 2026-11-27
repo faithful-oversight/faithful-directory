@@ -19,6 +19,13 @@ import (
 // Executor performs the plan's operations against the directory (or
 // certificate store, or update supervisor). All three methods must be
 // idempotent: a resumed run may repeat the operation that was in flight.
+//
+// Rollback must also be safe for a step that never ran. The runner records a
+// step as possibly applied (Flight.Applied) before it calls Apply, and that
+// set only ever grows, so that undo and read-back cover every step that might
+// have had an effect, including one whose Apply call was interrupted, failed
+// after taking effect, or was refused at the last moment. Undoing such a step
+// must be a no-op, and Verify must report false for it.
 type Executor interface {
 	// Apply performs the step.
 	Apply(ctx context.Context, step Step) error
@@ -84,7 +91,8 @@ type RunnerConfig struct {
 	// tick, so a hung source cannot stall the watch or hold the lease.
 	MetricsTimeout time.Duration
 	// AuditTimeout bounds each event delivery to the sink (default
-	// Interval/2, below the lease TTL). A sink that blocks or ignores its
+	// Interval/2). AuditTimeout + MetricsTimeout + Interval must be below
+	// LeaseTTL, so that the waits of a safety path fit inside one lease. A sink that blocks or ignores its
 	// context makes the delivery fail with ErrSink after this long, so a
 	// stalled sink cannot hold up a rollback decision, an undo or a read-back.
 	// It applies to the Runner's Engine for all events: forward paths fail
@@ -134,6 +142,61 @@ func tokenFrom(ctx context.Context) string {
 	return t
 }
 
+// leaseBudget is the part of a run's lease that is still unspent, carried in
+// the run's context. Every wait on a collaborator that is not the store (an
+// audit delivery, a metrics read) is capped by it, so that waiting can never
+// carry the run past its lease and make the next safety write fail.
+type leaseBudget struct {
+	clock   Clock
+	margin  time.Duration
+	expires atomic.Int64 // UnixNano of the lease expiry
+}
+
+type budgetKey struct{}
+
+var errNoLeaseBudget = errors.New("flight: no lease budget left for another wait")
+
+func budgetFrom(ctx context.Context) *leaseBudget {
+	b, _ := ctx.Value(budgetKey{}).(*leaseBudget)
+	return b
+}
+
+func (b *leaseBudget) set(t time.Time) { b.expires.Store(t.UnixNano()) }
+
+// left is the time until the lease expires.
+func (b *leaseBudget) left() time.Duration {
+	return time.Unix(0, b.expires.Load()).Sub(b.clock.Now())
+}
+
+// cap limits a wait of d to what the lease allows, keeping margin in hand for
+// the safety write that follows. It returns 0 when nothing is left.
+func (b *leaseBudget) cap(d time.Duration) time.Duration {
+	return max(0, min(d, b.left()-b.margin))
+}
+
+// noteLease records the stored lease expiry of the calling run's own lease in
+// its budget. Flights that someone else holds or that carry no lease are
+// ignored.
+func noteLease(ctx context.Context, f *Flight) {
+	b := budgetFrom(ctx)
+	if b == nil || tokenFrom(ctx) == "" || f.LeaseToken != tokenFrom(ctx) {
+		return
+	}
+	b.set(f.LeaseExpires)
+}
+
+// ensureBudget renews the run's lease before a wait of up to need if the
+// unspent lease would not cover it plus the margin. Calls that hold no lease
+// pass through. It must not be called from inside a store mutation.
+func (r *Runner) ensureBudget(ctx context.Context, id string, need time.Duration) error {
+	b := budgetFrom(ctx)
+	if b == nil || b.left()-b.margin >= need {
+		return nil
+	}
+	_, err := r.mutate(ctx, id, func(f *Flight) error { return r.touchLease(ctx, f) })
+	return err
+}
+
 // touchLease verifies and renews the caller's lease inside a mutate. Calls
 // that hold no lease (operator Hold and Release) pass through.
 func (r *Runner) touchLease(ctx context.Context, f *Flight) error {
@@ -154,6 +217,7 @@ func (r *Runner) touchLease(ctx context.Context, f *Flight) error {
 func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() error, error) {
 	tok := fmt.Sprintf("%s#%d", r.cfg.Owner, r.seq.Add(1))
 	var epoch int64
+	var expires time.Time
 	_, err := r.mutate(ctx, id, func(f *Flight) error {
 		now := r.cfg.Engine.clock.Now()
 		if f.LeaseToken != "" && now.Before(f.LeaseExpires) {
@@ -165,6 +229,7 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 		f.LeaseEpoch++
 		epoch = f.LeaseEpoch
 		f.LeaseToken, f.LeaseExpires = tok, now.Add(r.cfg.LeaseTTL)
+		expires = f.LeaseExpires
 		f.PreemptBy, f.PreemptReason = "", ""
 		return nil
 	})
@@ -180,7 +245,10 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 		})
 		return err
 	}
-	return context.WithValue(context.WithValue(ctx, leaseKey{}, tok), epochKey{}, epoch), release, nil
+	b := &leaseBudget{clock: r.cfg.Engine.clock, margin: r.cfg.Interval}
+	b.set(expires)
+	lctx := context.WithValue(context.WithValue(ctx, leaseKey{}, tok), epochKey{}, epoch)
+	return context.WithValue(lctx, budgetKey{}, b), release, nil
 }
 
 // withLease runs fn under a lease, releasing it afterwards.
@@ -230,11 +298,17 @@ func (cfg *RunnerConfig) timeouts() error {
 	if cfg.MetricsTimeout == 0 {
 		cfg.MetricsTimeout = cfg.Interval / 2
 	}
-	if cfg.AuditTimeout < 0 || cfg.AuditTimeout >= cfg.LeaseTTL {
-		return errors.New("flight: audit timeout must be positive and below the lease TTL")
+	if cfg.AuditTimeout < 0 {
+		return errors.New("flight: audit timeout is negative")
 	}
 	if cfg.AuditTimeout == 0 {
 		cfg.AuditTimeout = cfg.Interval / 2
+	}
+	// One audit wait, one metrics read and a tick of margin must fit inside a
+	// single lease, so a run that renews before each wait never outlives it.
+	if cfg.AuditTimeout+cfg.MetricsTimeout+cfg.Interval >= cfg.LeaseTTL {
+		return fmt.Errorf("flight: audit timeout %s + metrics timeout %s + interval %s must be below the lease TTL %s",
+			cfg.AuditTimeout, cfg.MetricsTimeout, cfg.Interval, cfg.LeaseTTL)
 	}
 	return nil
 }
@@ -268,6 +342,9 @@ func (r *Runner) mutate(ctx context.Context, id string, fn func(*Flight) error) 
 			}
 			return f, errors.Join(ferr, err)
 		}
+		// Only a saved renewal extends the budget: a write that failed did not
+		// move the stored expiry, and the run must not plan on time it lacks.
+		noteLease(ctx, f)
 		return f, ferr
 	}
 	return nil, lastErr
@@ -278,6 +355,9 @@ func (r *Runner) load(ctx context.Context, id string) (*Flight, error) {
 }
 
 func (r *Runner) emit(ctx context.Context, f *Flight, t EventType, mod func(*Event)) error {
+	if err := r.ensureBudget(ctx, f.ID, r.cfg.AuditTimeout); err != nil {
+		return err
+	}
 	ev := eventFor(t, f, r.cfg.Engine.clock.Now())
 	if mod != nil {
 		mod(&ev)
@@ -395,9 +475,11 @@ func (r *Runner) runStep(ctx context.Context, id string, s Step, needFresh bool)
 		return err
 	}
 	// The audit write and the store calls above took time: check the samples
-	// once more at the write boundary, as close to Apply as possible.
+	// once more at the write boundary, as close to Apply as possible. The
+	// marker stays: the rollback set only grows (see Flight.Applied), and undo
+	// of a step that never ran is a no-op.
 	if needFresh && !r.gatesFreshNow(f) {
-		return r.abandonStep(ctx, id, f, s)
+		return refuse(f, StagePromoted, ErrNotEligible, "gate samples went stale before step "+s.ID)
 	}
 	if err := r.cfg.Executor.Apply(ctx, s); err != nil {
 		return r.stepFailure(ctx, f, s, "apply", err)
@@ -452,22 +534,6 @@ func (r *Runner) markVerified(ctx context.Context, id string, s Step) error {
 // gatesFreshNow reports whether f's gate samples are fresh at the clock now.
 func (r *Runner) gatesFreshNow(f *Flight) bool {
 	return gatesFresh(f.Gates, r.cfg.Engine.clock.Now(), r.cfg.Eval)
-}
-
-// abandonStep refuses a promotion step whose samples went stale between the
-// evaluation and the write. Nothing was applied, so the step is taken back off
-// the Applied list (a rollback must not undo what never ran).
-func (r *Runner) abandonStep(ctx context.Context, id string, f *Flight, s Step) error {
-	_, err := r.mutate(ctx, id, func(f *Flight) error {
-		if err := r.touchLease(ctx, f); err != nil {
-			return err
-		}
-		if !contains(f.Verified, s.ID) {
-			f.Applied = slices.DeleteFunc(slices.Clone(f.Applied), func(a string) bool { return a == s.ID })
-		}
-		return nil
-	})
-	return errors.Join(refuse(f, StagePromoted, ErrNotEligible, "gate samples went stale before step "+s.ID), err)
 }
 
 // stepError marks failures of the plan itself (as opposed to cancellation or
@@ -580,10 +646,16 @@ func (r *Runner) runOneStep(ctx context.Context, id, actor, reason string) error
 // always carries a real error; an attempt that never started a rollback keeps
 // its error and has no outcome.
 func (r *Runner) settle(ctx context.Context, id string, err error) (Outcome, error) {
-	f, lerr := r.load(ctx, id)
+	var f *Flight
+	var lerr error
+	for range maxMutateAttempts { // a transient store error should not hide a committed outcome
+		if f, lerr = r.load(ctx, id); lerr == nil {
+			break
+		}
+	}
 	switch {
 	case lerr != nil:
-		return OutcomeRollbackPending, errors.Join(err, fmt.Errorf("%w: cannot confirm rollback state: %w", ErrRollbackPending, lerr))
+		return OutcomeRollbackPending, errors.Join(err, fmt.Errorf("%w: %w: %w", ErrRollbackPending, errStateUnconfirmed, lerr))
 	case f.Stage == StageRolledBack && f.RollbackVerified:
 		return OutcomeRolledBack, err
 	case f.Rollback != nil && !f.Stage.Terminal():
@@ -594,6 +666,10 @@ func (r *Runner) settle(ctx context.Context, id string, err error) (Outcome, err
 	}
 	return "", err
 }
+
+// errStateUnconfirmed marks an outcome reported as pending only because the
+// stored flight could not be read to confirm it.
+var errStateUnconfirmed = errors.New("flight: cannot confirm the stored rollback state")
 
 // beginRollback records that a rollback has started, then completes it.
 func (r *Runner) beginRollback(ctx context.Context, id, actor, reason string) error {
@@ -1046,7 +1122,17 @@ func (r *Runner) readMetrics(ctx context.Context, id string, metrics []string) (
 			return nil, errors.New("flight: a previous metrics read is still outstanding")
 		}
 	}
-	mctx, cancel := context.WithTimeout(ctx, r.cfg.MetricsTimeout)
+	// The read waits at most MetricsTimeout and never past the run's lease.
+	d := r.cfg.MetricsTimeout
+	if err := r.ensureBudget(ctx, id, d); err != nil {
+		return nil, err
+	}
+	if b := budgetFrom(ctx); b != nil {
+		if d = b.cap(d); d <= 0 {
+			return nil, errNoLeaseBudget
+		}
+	}
+	mctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	ch := make(chan metricsResult, 1)
 	go func() {
@@ -1063,7 +1149,7 @@ func (r *Runner) readMetrics(ctx context.Context, id string, metrics []string) (
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("flight: metrics read exceeded %s: %w", r.cfg.MetricsTimeout, mctx.Err())
+		return nil, fmt.Errorf("flight: metrics read exceeded %s: %w", d, mctx.Err())
 	}
 }
 
@@ -1372,6 +1458,19 @@ func (r *Runner) resume(ctx context.Context, id, actor, reason string) (Outcome,
 	if out, handled, err := r.resumeSafety(ctx, f, resumed); handled {
 		return out, err
 	}
+	// Whatever a forward resume returns, its outcome comes from committed
+	// state: a rollback it started (or finished) is reported as such.
+	out, err := r.resumeForward(ctx, f, actor, reason, resumed)
+	if err != nil {
+		return r.settle(ctx, id, err)
+	}
+	return out, nil
+}
+
+// resumeForward continues a flight that is not merely watching or finishing a
+// rollback: a one-step flight, a canary, or a started promotion.
+func (r *Runner) resumeForward(ctx context.Context, f *Flight, actor, reason string, resumed func(*Event)) (Outcome, error) {
+	id := f.ID
 	if err := r.emit(ctx, f, EventFlightResumed, resumed); err != nil {
 		if f.Stage == StageObserve && f.Promoting {
 			return r.safetyOnlyResume(ctx, id, err)
@@ -1392,7 +1491,7 @@ func (r *Runner) resume(ctx context.Context, id, actor, reason string) (Outcome,
 			return "", err
 		}
 		return r.watch(ctx, id)
-	default: // StageObserve with a started promotion (watching returned above)
+	default: // StageObserve with a started promotion (watching returned earlier)
 		if err := r.runPromotion(ctx, id, actor, reason); err != nil {
 			return "", err
 		}
