@@ -2,7 +2,7 @@
 
 Read this first when resuming work. Update it before ending any session.
 
-- Updated: 2026-11-26 (Claude, main session; evening)
+- Updated: 2026-11-27 (Claude, main session)
 - Phase: **0—foundation** ([plan](docs/engineering/phase-0-plan.md))
 - Branch: `claude/phase-0-foundation`; pull request target **`integration/v1`** (created from `main` at `c0c074c`).
 - CI: workflows are committed but gated by the repository variable `FD_CI_ENABLED`; they do not run until Filip sets it to `true`.
@@ -30,7 +30,7 @@ Convergence rule for further rounds: stop reviewing a component once a round fin
 ## Next
 
 1. Rounds 1 to 5 are closed (no Critical or High in round 5; every finding is fixed, see the dispositions tables).
-2. **PR #1 is open** (https://github.com/faithful-oversight/faithful-directory/pull/1): `claude/phase-0-foundation` → `integration/v1`. ChatGPT reviewed it twice on 2026-11-26 (workspace PRs #107 and #109). Every finding is fixed, from FD-PR1-01 to 04 and FD-PR1-R2-01 to R2-06; see the [dispositions](docs/reviews/2026-11-26-chatgpt-review-pr1.md). The local check at `dc1e01c` gave 33 PASS, 4 SKIP, and the expected sign-off (`dco`) FAIL. Next: ChatGPT's third review of the new head, then Filip squash-merges.
+2. **PR #1 is open** (https://github.com/faithful-oversight/faithful-directory/pull/1): `claude/phase-0-foundation` → `integration/v1`. ChatGPT reviewed it three times (workspace PRs #107, #109 and #111), and every finding is fixed; see the [dispositions](docs/reviews/2026-11-26-chatgpt-review-pr1.md). The flight runner now has an invariant fault-injection test: 7,000 seeds with 0 violations. The local check at `c733e5f` gave 33 PASS, 4 SKIP, and the expected sign-off (`dco`) FAIL. Next: ChatGPT's fourth review, then Filip squash-merges.
 3. **Sign-off trailers (decided by Filip, 2026-11-26): squash-merge.** Pull requests into `integration/v1` are squash-merged; the PR body ends with `Signed-off-by: Claude <noreply@anthropic.com>`, so the single squashed commit carries the trailer. History on this branch is not rewritten; the local `claude/phase-0-foundation-signed` copy can be deleted.
 4. After PR #1: build org repos `faithful-oversight/repo-template` (template: license, AGENTS.md and CLAUDE.md, gated pipeline, lint configs) and `faithful-oversight/.github` (org-wide SECURITY, CONTRIBUTING, conduct, issue and PR templates) from this repository's files. Filip has a `fo-new-repo` phone script for per-repo settings.
 5. Phase 1: run a domain-controller test of accent and digit folding (R4-1, R5-6) and the deferred R3-18 and R3-19, then the directory read core per the [roadmap](docs/roadmap.md).
