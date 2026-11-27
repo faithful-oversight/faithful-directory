@@ -221,6 +221,11 @@ func TestEncodersOnEveryAction(t *testing.T) {
 	for _, a := range DefaultCatalog().Actions() {
 		e := buildSample(t, testDefaults(), NewManualClock(testEpoch), a)
 		for _, p := range []Profile{ProfileFull, ProfileMinimal} {
+			// The class, activity and type of every action are checked
+			// against the pinned OCSF schema in
+			// TestCatalogOCSFMatchesSchemaFixture and
+			// TestCatalogOCSFGoldenProjection, independently of the catalog;
+			// this test only checks that every encoder runs on every action.
 			raw, err := EncodeOCSF(e, p)
 			if err != nil {
 				t.Fatalf("%s/%s OCSF: %v", a, p, err)
@@ -228,12 +233,6 @@ func TestEncodersOnEveryAction(t *testing.T) {
 			var m map[string]any
 			if err := json.Unmarshal(raw, &m); err != nil {
 				t.Fatalf("%s/%s: invalid JSON: %v", a, p, err)
-			}
-			if int(jnum(t, m["class_uid"])) != e.ClassUID || int(jnum(t, m["activity_id"])) != e.ActivityID {
-				t.Errorf("%s: class/activity", a)
-			}
-			if int(jnum(t, m["type_uid"])) != e.ClassUID*100+e.ActivityID {
-				t.Errorf("%s: type_uid", a)
 			}
 			line, err := EncodeCEF(e, p)
 			if err != nil {
@@ -252,14 +251,16 @@ func TestEncodersOnEveryAction(t *testing.T) {
 
 func TestOCSFFullIsLossless(t *testing.T) {
 	t.Parallel()
-	e := buildSample(t, testDefaults(), NewManualClock(testEpoch), ActionGroupMemberAdd)
+	e := buildSample(t, testDefaults(), NewManualClock(testEpoch), ActionUserCreate)
 	raw, err := EncodeOCSF(e, ProfileFull)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var m struct {
-		FD      json.RawMessage `json:"fd"`
-		Message string          `json:"message"`
+		Unmapped struct {
+			FD json.RawMessage `json:"fd"`
+		} `json:"unmapped"`
+		Message string `json:"message"`
 		Actor   struct {
 			User struct{ Name string } `json:"user"`
 		} `json:"actor"`
@@ -275,7 +276,7 @@ func TestOCSFFullIsLossless(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	back, err := ParseEvent(m.FD)
+	back, err := ParseEvent(m.Unmapped.FD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +326,10 @@ func TestOCSFMinimalOmitsPersonalData(t *testing.T) {
 			t.Errorf("minimal output has %s", k)
 		}
 	}
-	fd := jobj(t, m["fd"])
+	if _, top := m["fd"]; top {
+		t.Error("fd must live under unmapped, not at the top level")
+	}
+	fd := jobj(t, jobj(t, m["unmapped"])["fd"])
 	for _, k := range []string{"event_id", "action", "decision", "targets", "compliance", "integrity", "schema"} {
 		if _, ok := fd[k]; !ok {
 			t.Errorf("minimal fd lacks %s", k)
@@ -401,8 +405,11 @@ func TestEncodersOptionalFields(t *testing.T) {
 	}
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
-	if jnum(t, m["duration"]) != 15 || len(jarr(t, m["resources"])) != 0 {
+	if jnum(t, m["duration"]) != 15 {
 		t.Errorf("%v", m)
+	}
+	if _, ok := m["resources"]; ok {
+		t.Error("Authentication has no resources attribute in the pinned schema")
 	}
 	line, err := EncodeCEF(e, ProfileFull)
 	if err != nil {

@@ -16,6 +16,7 @@ path = [
   "go.sum",
   "internal/intent/testdata/*.cedar",
   "internal/audit/testdata/golden/*",
+  "internal/audit/testdata/legacy-ocsf-activity/*",
   "**/testdata/fuzz/**",
   ".editorconfig",
   ".gitattributes",

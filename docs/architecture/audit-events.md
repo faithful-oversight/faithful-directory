@@ -1,6 +1,6 @@
 # Audit events (schema `fd.audit.v1`)
 
-- Status: **[DRAFTED]** 2026-11-22, revision 6 (revision 6 defines the `privacy.escapes` kinds and two-way checking; revision 5 adds principle 7 and `privacy.escapes`; revision 2 applied all 14 gaps from the requirements matrix; revision 3 added the server-process actions and the shared correlation-ID rule; revision 4 adds flight detail actions and `privacy.redactions`). Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
+- Status: **[DRAFTED]** 2026-11-26, revision 7 (revision 7 corrects the OCSF mapping to 1.3.0 and adds the projection contract (section 6.1); revision 6 defines the `privacy.escapes` kinds and two-way checking; revision 5 adds principle 7 and `privacy.escapes`; revision 2 applied all 14 gaps from the requirements matrix; revision 3 added the server-process actions and the shared correlation-ID rule; revision 4 adds flight detail actions and `privacy.redactions`). Authoritative for `internal/audit`. Requirement sources: [compliance requirements matrix](../compliance/audit-logging-requirements.md).
 - Filip's direction (2026-11-22): verbose audit logs where it counts most, and logging that meets at least the baseline requirements of the ten most common compliance frameworks (PCI DSS, SOX, SOC 2, California privacy law and others).
 
 Faithful Directory supports these requirements. It does not make an organization compliant. Control references appear by identifier only.
@@ -17,7 +17,7 @@ Faithful Directory supports these requirements. It does not make an organization
 
 ## 2. Envelope
 
-The canonical form is JSON with OCSF-aligned names ([ADR 0009](../adr/0009-ocsf-events.md)). Faithful Directory-specific fields live under `fd`; OCSF consumers ignore what they do not map. CEF and LEEF encodings are derived from this form.
+The canonical form is JSON with OCSF-aligned names ([ADR 0009](../adr/0009-ocsf-events.md)). In the OCSF export, every Faithful Directory field with no OCSF attribute goes under `unmapped.fd` (section 6.1). CEF and LEEF encodings are derived from this form.
 
 | Field | Type | Req. | Meaning |
 |---|---|---|---|
@@ -26,8 +26,8 @@ The canonical form is JSON with OCSF-aligned names ([ADR 0009](../adr/0009-ocsf-
 | `time` | RFC 3339, UTC, nanoseconds | yes | When the action happened |
 | `observed_time` | RFC 3339 | yes | When Faithful Directory recorded it |
 | `time_sync` | object | yes | `{ "source": "ntp|ptp|host", "synced": bool, "offset_ms": int }`; an unsynced clock is recorded as such |
-| `class_uid`, `class_name` | int, string | yes | OCSF class, for example 3001 Account Change, 3002 Authentication, 3005 User Access Management, 6003 API Activity |
-| `activity_id`, `activity_name` | int, string | yes | OCSF activity within the class |
+| `class_uid`, `class_name` | int, string | yes | OCSF class from the pinned version (OCSF 1.3.0), for example 3001 Account Change, 3002 Authentication, 3005 User Access Management, 3006 Group Management, 6003 API Activity |
+| `activity_id`, `activity_name` | int, string | yes | OCSF activity within the class, or 99 (Other) with a descriptive name when the pinned schema has no matching activity. Sealed into the record, so never rewritten; the OCSF export re-derives it from `action` (section 6.1) |
 | `action` | string | yes | Faithful Directory verb, dotted: `group.member.add`, `secret.laps.read`, `audit.log.read` (catalog in section 4) |
 | `severity_id`, `severity` | int, string | yes | OCSF severity (1 informational … 5 critical) |
 | `status` | `success` \| `failure` \| `denied` \| `pending` | yes | Outcome |
@@ -110,6 +110,39 @@ Every action in this catalog emits an event on success, failure, and denial. The
 ## 6. Destination profiles
 
 Each SIEM or archive destination has a profile: encoding (OCSF JSON, CEF, LEEF), field set (`full` or `minimal`), and pseudonymization (on or off). The default for SIEM destinations is `full`, pseudonymization off; for third-party analytics destinations, `minimal` with pseudonymization on. The `minimal` field set drops every value at a declared personal-data path unless it is already a pseudonym token, so it never carries raw personal data such as source IP addresses or user names. Retention profiles are implemented as data in `internal/audit/retention.go`; their periods are working defaults pending the customer's own legal confirmation.
+
+### 6.1 OCSF projection contract
+
+The OCSF JSON export (`EncodeOCSF`) projects an `fd.audit.v1` event into OCSF 1.3.0. The pin is the single constant `OCSFVersion`; upstream tag `1.3.0` is the source of truth, and the fixture under `internal/audit/testdata/ocsf-1.3.0/` records its commit.
+
+**Classification.** Class, activity and type come from the catalog entry for the event's `action`. `type_uid` is `class_uid * 100 + activity_id`. An action the pinned schema has no activity for uses activity 99 (Other) and a descriptive `activity_name`; its `type_name` still reads `<class>: Other`.
+
+**Attributes.** A class gets only the top-level attributes the pinned schema defines for it, and every attribute the schema requires:
+
+| Class | Required by the schema | How Faithful Directory fills it |
+|---|---|---|
+| 3001 Account Change | `user` | the first `user` target (the account that changed); the actor is in `actor` |
+| 3002 Authentication | `user`; `service` or `dst_endpoint` | `user` is the first `user` target, otherwise the actor; `service` names Faithful Directory |
+| 3003 Authorize Session | `user`; exactly one of `privileges` and `group` | `user` as for 3002; `privileges` lists the targets as `type:id` |
+| 3005 User Access Management | `user`, `privileges` | `user` as for 3002; `privileges` lists the targets as `type:id`, because Faithful Directory has no separate privilege vocabulary |
+| 3006 Group Management | `group`; at least one of `privileges` and `user` | `group` is the first `group` target; `user` is the first `user` target (the member), otherwise the actor, because this class has no `actor` attribute |
+| 6002 Application Lifecycle | `app` | Faithful Directory itself |
+| 6003 API Activity | `actor`, `api`, `src_endpoint` | `api.operation` is the action; `src_endpoint` is the caller, or this node for system and workflow actors, or `unknown` |
+
+`group.member.add` and `group.member.remove` must carry a group target, so the required `group` object always exists. Where a schema constraint needs an identifier that the minimal profile removed (a user, group or resource identifier, or a source endpoint), the export writes the marker `[REDACTED:minimal-profile]`. It is a marker, never data.
+
+**Data with no OCSF field.** Everything Faithful Directory-specific goes under the OCSF `unmapped` object, key `fd`. In the full profile `unmapped.fd` is the complete `fd.audit.v1` envelope. In the minimal profile it is the identifier-only subset (schema, event ID, action, decision, targets with classifications, compliance IDs, integrity sequence and hash, the pseudonymized flag, and the actor tier). Nothing goes in a private top-level attribute, and no OCSF extension is used.
+
+**Records sealed under an older mapping.** A sealed event stores `class_uid`, `class_name`, `activity_id` and `activity_name`, and the hash covers them, so a record is never rewritten. Versions before revision 7 wrote nine wrong activity numbers: `user.disable` 3 (now 5), `user.delete` 8 (now 6), `user.password.reset` 5 (now 4), `user.password.set` and `user.password.change` 4 (now 3), `user.mfa.enroll` 6 (now 10), `user.mfa.remove` 7 (now 11), `group.create` 5 (now 6) and `group.delete` 6 (now 5).
+
+- Verification does not compare OCSF fields with the catalog, so these records verify unchanged.
+- `ValidateSealed` accepts the listed old number for the listed action. `Validate`, the write path, accepts only the current mapping.
+- The export re-projects from `action` at export time, so an old record is exported with the current class, activity and type. Its stored values stay visible under `unmapped.fd` in the full profile.
+- An action this build does not know cannot be re-projected, and the export keeps its stored values.
+
+**Checks.** `TestCatalogOCSFMatchesSchemaFixture` compares every catalog entry with the schema fixture and the reviewed expectation file. `TestCatalogOCSFGoldenProjection` encodes an event for every action in both profiles and checks class, activity, type, required attributes, attribute names and constraints against the fixture. `TestCatalogOCSFLegacySealedRecords` verifies a signed sample sealed under the old mapping.
+
+**Changing the pinned version.** Clone the new upstream tag, run `testdata/ocsf-<old>/extract.py` against it into a new `testdata/ocsf-<new>/` directory, copy and review `expected_actions.json`, change `OCSFVersion`, and record in the release notes how records sealed under the old version are treated.
 
 ## 7. Verification in code
 

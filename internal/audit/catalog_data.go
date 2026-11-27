@@ -151,11 +151,12 @@ const (
 	ActionIncidentLink           Action = "incident.link"
 )
 
-// OCSF classes used by the catalog.
-//
-// PENDING VERIFICATION: class and activity numbers follow the OCSF schema as
-// remembered for the 1.x line. ADR 0009 leaves the pinned OCSF version open;
-// when it is chosen, check every mapping below against that version.
+// OCSF classes used by the catalog. Class numbers, activity numbers and
+// required attributes are checked against the pinned schema (OCSFVersion) by
+// TestCatalogOCSFMatchesSchemaFixture, which reads
+// testdata/ocsf-1.3.0/classes.json and never consults this catalog. Where the
+// pinned schema has no activity for an action, the entry uses activity 99
+// (Other) with a descriptive caption.
 type ocsfClass struct {
 	uid  int
 	name string
@@ -271,11 +272,11 @@ func defaultSpecs() []ActionSpec {
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired})},
 		{ActionUserUpdate, grpIdentity, "User updated", clsAccountChange, actOther(nameUpdate), SeverityLow, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired})},
-		{ActionUserDisable, grpIdentity, "User disabled", clsAccountChange, activity{3, "Disable"}, SeverityMedium, PurposeAccessManagement, retStandard,
+		{ActionUserDisable, grpIdentity, "User disabled", clsAccountChange, activity{5, "Disable"}, SeverityMedium, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired})},
 		{ActionUserEnable, grpIdentity, "User enabled", clsAccountChange, activity{2, "Enable"}, SeverityLow, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired})},
-		{ActionUserDelete, grpIdentity, "User deleted", clsAccountChange, activity{8, nameDelete}, SeverityMedium, PurposeAccessManagement, retStandard,
+		{ActionUserDelete, grpIdentity, "User deleted", clsAccountChange, activity{6, nameDelete}, SeverityMedium, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT})},
 		{ActionUserUnlock, grpIdentity, "User unlocked", clsAccountChange, actOther("Unlock"), SeverityLow, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired, HelpDeskVerification: true})},
@@ -283,17 +284,17 @@ func defaultSpecs() []ActionSpec {
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesForbidden})},
 
 		// Credentials and factors.
-		{ActionUserPasswordReset, grpCredentials, "Password reset", clsAccountChange, activity{5, "Password Reset"}, SeverityMedium, PurposeAccessManagement, retStandard,
+		{ActionUserPasswordReset, grpCredentials, "Password reset", clsAccountChange, activity{4, "Password Reset"}, SeverityMedium, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired, HelpDeskVerification: true})},
-		{ActionUserPasswordSet, grpCredentials, "Password set", clsAccountChange, activity{4, "Password Change"}, SeverityMedium, PurposeAccessManagement, retStandard,
+		{ActionUserPasswordSet, grpCredentials, "Password set", clsAccountChange, activity{3, "Password Change"}, SeverityMedium, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired})},
-		{ActionUserPasswordChange, grpCredentials, "Password changed by the user", clsAccountChange, activity{4, "Password Change"}, SeverityLow, PurposeSecurity, retStandard,
+		{ActionUserPasswordChange, grpCredentials, "Password changed by the user", clsAccountChange, activity{3, "Password Change"}, SeverityLow, PurposeSecurity, retStandard,
 			remote(Rules{ActorTypes: []ActorType{ActorUser}, Targets: TargetsRequired, TargetTypes: userT, Changes: ChangesRequired, SelfService: true})},
 		{ActionUserMFAReset, grpCredentials, "MFA reset", clsAccountChange, actOther("MFA Factor Reset"), SeverityHigh, PurposeAccessManagement, retPrivileged,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, HelpDeskVerification: true})},
-		{ActionUserMFAEnroll, grpCredentials, "MFA factor enrolled", clsAccountChange, activity{6, "MFA Factor Enable"}, SeverityLow, PurposeSecurity, retStandard,
+		{ActionUserMFAEnroll, grpCredentials, "MFA factor enrolled", clsAccountChange, activity{10, "MFA Factor Enable"}, SeverityLow, PurposeSecurity, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT})},
-		{ActionUserMFARemove, grpCredentials, "MFA factor removed", clsAccountChange, activity{7, "MFA Factor Disable"}, SeverityMedium, PurposeSecurity, retPrivileged,
+		{ActionUserMFARemove, grpCredentials, "MFA factor removed", clsAccountChange, activity{11, "MFA Factor Disable"}, SeverityMedium, PurposeSecurity, retPrivileged,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, HelpDeskVerification: true})},
 		{ActionUserTAPIssue, grpCredentials, "Temporary access pass issued", clsAccountChange, actOther("Temporary Access Pass Issue"), SeverityHigh, PurposeAccessManagement, retPrivileged,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: userT, HelpDeskVerification: true})},
@@ -307,16 +308,16 @@ func defaultSpecs() []ActionSpec {
 			remote(Rules{Targets: TargetsRequired, TargetTypes: []TargetType{TargetServiceAccount, TargetGMSA, TargetSecret}, Changes: ChangesRequired, SecretAction: true})},
 
 		// Access.
-		{ActionGroupCreate, grpAccess, "Group created", clsGroupMgmt, activity{5, nameCreate}, SeverityLow, PurposeAccessManagement, retStandard,
+		{ActionGroupCreate, grpAccess, "Group created", clsGroupMgmt, activity{6, nameCreate}, SeverityLow, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: groupT})},
-		{ActionGroupDelete, grpAccess, "Group deleted", clsGroupMgmt, activity{6, nameDelete}, SeverityMedium, PurposeAccessManagement, retStandard,
+		{ActionGroupDelete, grpAccess, "Group deleted", clsGroupMgmt, activity{5, nameDelete}, SeverityMedium, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: groupT})},
 		{ActionGroupUpdate, grpAccess, "Group updated", clsGroupMgmt, actOther(nameUpdate), SeverityLow, PurposeAccessManagement, retStandard,
 			remote(Rules{Targets: TargetsRequired, TargetTypes: groupT, Changes: ChangesRequired})},
 		{ActionGroupMemberAdd, grpAccess, "Group member added", clsGroupMgmt, activity{3, "Add User"}, SeverityLow, PurposeAccessManagement, retStandard,
-			remote(Rules{Targets: TargetsRequired, TargetTypes: members, Changes: ChangesRequired})},
+			remote(Rules{Targets: TargetsRequired, TargetTypes: members, RequireTargetTypes: groupT, Changes: ChangesRequired})},
 		{ActionGroupMemberRemove, grpAccess, "Group member removed", clsGroupMgmt, activity{4, "Remove User"}, SeverityLow, PurposeAccessManagement, retStandard,
-			remote(Rules{Targets: TargetsRequired, TargetTypes: members, Changes: ChangesRequired})},
+			remote(Rules{Targets: TargetsRequired, TargetTypes: members, RequireTargetTypes: groupT, Changes: ChangesRequired})},
 		{ActionAccessRequest, grpAccess, "Access requested", clsUserAccessMgmt, actOther("Access Request"), SeverityInformational, PurposeAccessManagement, retStandard,
 			Rules{Targets: TargetsRequired, Changes: ChangesForbidden, JustificationRequired: true}},
 		{ActionAccessDecision, grpAccess, "Access request decided", clsUserAccessMgmt, actOther("Access Decision"), SeverityLow, PurposeAccessManagement, retStandard,

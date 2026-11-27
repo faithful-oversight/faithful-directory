@@ -70,6 +70,10 @@ type Rules struct {
 	Targets TargetsRule
 	// TargetTypes lists permitted target types; empty means any.
 	TargetTypes []TargetType
+	// RequireTargetTypes lists target types that must each appear at least
+	// once. The OCSF projection needs them: Group Management requires a group
+	// object, so a group.member.* event without a group target is refused.
+	RequireTargetTypes []TargetType
 	// Changes says whether changes are required or forbidden.
 	Changes ChangesRule
 	// Unauthenticated lets a user actor carry no auth block, for events that
@@ -149,6 +153,7 @@ func (s ActionSpec) clone() ActionSpec {
 	s.Rules.ActorTypes = append([]ActorType(nil), s.Rules.ActorTypes...)
 	s.Rules.Statuses = append([]Status(nil), s.Rules.Statuses...)
 	s.Rules.TargetTypes = append([]TargetType(nil), s.Rules.TargetTypes...)
+	s.Rules.RequireTargetTypes = append([]TargetType(nil), s.Rules.RequireTargetTypes...)
 	s.Rules.ClassifiedAny = append([]Classification(nil), s.Rules.ClassifiedAny...)
 	s.Compliance = append([]string(nil), s.Compliance...)
 	return s

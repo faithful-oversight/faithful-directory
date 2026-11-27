@@ -95,7 +95,10 @@ func (c *Catalog) validate(e Event, sealed bool) error {
 
 	p.addf("class_uid", e.ClassUID == spec.ClassUID, "does not match the catalog for this action")
 	p.addf("class_name", e.ClassName == spec.ClassName, "does not match the catalog for this action")
-	p.addf("activity_id", e.ActivityID == spec.ActivityID, "does not match the catalog for this action")
+	// A sealed record keeps the activity number that was in force when it was
+	// written, so a record sealed under a superseded mapping stays valid. New
+	// events must carry the current mapping (see legacy_ocsf.go).
+	p.addf("activity_id", e.ActivityID == spec.ActivityID || (sealed && legacyActivityID(e.Action, e.ActivityID)), "does not match the catalog for this action")
 	p.addf("activity_name", e.ActivityName == spec.ActivityName, "does not match the catalog for this action")
 	p.addf("severity_id", SeverityName(e.SeverityID) != "", "must be 1 (informational) to 5 (critical)")
 	p.addf("severity", e.Severity == SeverityName(e.SeverityID), "does not match severity_id")
@@ -248,6 +251,10 @@ func (c *Catalog) validateTargets(p *problems, e Event, spec ActionSpec) {
 		p.addf("targets", len(e.Targets) > 0, "at least one target is required")
 	}
 	p.addf("targets", len(e.Targets) <= maxTargets, "too many targets")
+	for _, need := range spec.Rules.RequireTargetTypes {
+		has := slices.ContainsFunc(e.Targets, func(t Target) bool { return t.Type == need })
+		p.addf("targets", has, "a target of type "+string(need)+" is required")
+	}
 	for i, t := range e.Targets {
 		validateTarget(p, "targets["+itoa(i)+"]", t, e, spec)
 	}
