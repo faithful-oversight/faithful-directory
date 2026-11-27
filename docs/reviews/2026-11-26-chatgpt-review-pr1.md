@@ -33,4 +33,4 @@
 | Timing-sensitive test | Fixed (no deadline) | 4c017e8 | `TestOutstandingMetricsReadIsNotRepeated` |
 | Compliance claim | Corrected in the PR description | n/a | n/a |
 | DCO exception | Recorded here | n/a | n/a |
-| Found while fixing: `TestN13DeliveryIsSerializedAndSurvivesPanic` ordering flake (about 1 in 200 runs under `-race`, present at the reviewed head) | Fixed (checkpoints queued under the ledger lock; 20 of 1000 failures before, 0 of 1000 after) | see the next commit | `TestLedgerCheckpointDeliveryOrderIsFixedUnderTheLock`, `TestN13DeliveryIsSerializedAndSurvivesPanic` |
+| Found while fixing: `TestN13DeliveryIsSerializedAndSurvivesPanic` ordering flake (about 1 in 200 runs under `-race`, present at the reviewed head) | Fixed (checkpoints queued under the ledger lock; 20 of 1000 failures before, 0 of 1000 after) | 2f25b63 | `TestLedgerCheckpointDeliveryOrderIsFixedUnderTheLock`, `TestN13DeliveryIsSerializedAndSurvivesPanic` |
