@@ -275,34 +275,47 @@ func (l *Ledger) Append(ctx context.Context, e Event) (Event, error) {
 	if err := l.cfg.Catalog.Validate(e); err != nil {
 		return Event{}, err
 	}
-	sealed, due, err := l.appendLocked(ctx, e)
-	l.deliver(due)
+	sealed, err := l.appendLocked(ctx, e)
+	l.deliver()
 	return sealed, err
 }
 
-func (l *Ledger) appendLocked(ctx context.Context, e Event) (Event, []Checkpoint, error) {
+func (l *Ledger) appendLocked(ctx context.Context, e Event) (Event, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	sealed, err := l.appendEvent(ctx, e)
-	return sealed, l.takePending(), err
+	l.queuePending()
+	return sealed, err
 }
 
-func (l *Ledger) takePending() []Checkpoint {
+// queuePending moves the checkpoints stored under l.mu into the delivery queue.
+// The caller holds l.mu, so the queue order is the checkpoint order: queueing
+// after the lock is released would let two goroutines swap their batches.
+// Lock order is l.mu, then dmu; delivery never takes l.mu.
+func (l *Ledger) queuePending() {
 	due := l.pending
 	l.pending = nil
-	return due
+	if l.cfg.OnCheckpoint != nil && len(due) > 0 {
+		l.dmu.Lock()
+		l.dq = append(l.dq, due...)
+		l.dmu.Unlock()
+	}
 }
 
 // deliver runs OnCheckpoint for checkpoints stored under the lock. Only one
 // goroutine delivers at a time, and a checkpoint stored from inside a
 // callback is queued, not delivered recursively: the delivering goroutine
 // calls it after the current callback returns.
-func (l *Ledger) deliver(due []Checkpoint) {
-	if l.cfg.OnCheckpoint == nil || len(due) == 0 {
+//
+// The queue is filled by queuePending under the ledger lock. deliver only
+// drains it, and it drains whatever is queued even when the caller stored
+// nothing itself, so work left behind by a panicking callback is picked up by
+// the next call.
+func (l *Ledger) deliver() {
+	if l.cfg.OnCheckpoint == nil {
 		return
 	}
 	l.dmu.Lock()
-	l.dq = append(l.dq, due...)
 	if l.delivering {
 		l.dmu.Unlock()
 		return
@@ -439,9 +452,9 @@ func (l *Ledger) Tick(ctx context.Context) error {
 	if !l.closed && l.closing == 0 && l.failed == nil && l.checkpointDue() {
 		_, err = l.checkpointLocked(ctx)
 	}
-	due := l.takePending()
+	l.queuePending()
 	l.mu.Unlock()
-	l.deliver(due)
+	l.deliver()
 	return err
 }
 
@@ -473,22 +486,23 @@ func (l *Ledger) Run(ctx context.Context) error {
 // Checkpoint signs and stores a checkpoint at the current tip. If the tip is
 // already checkpointed it returns that checkpoint again.
 func (l *Ledger) Checkpoint(ctx context.Context) (Checkpoint, error) {
-	c, due, err := l.checkpointUnderLock(ctx)
-	l.deliver(due)
+	c, err := l.checkpointUnderLock(ctx)
+	l.deliver()
 	return c, err
 }
 
-func (l *Ledger) checkpointUnderLock(ctx context.Context) (Checkpoint, []Checkpoint, error) {
+func (l *Ledger) checkpointUnderLock(ctx context.Context) (Checkpoint, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed || l.closing != 0 {
-		return Checkpoint{}, nil, ErrClosed
+		return Checkpoint{}, ErrClosed
 	}
 	if l.failed != nil {
-		return Checkpoint{}, nil, fmt.Errorf("%w: %w", ErrLedgerFailed, l.failed)
+		return Checkpoint{}, fmt.Errorf("%w: %w", ErrLedgerFailed, l.failed)
 	}
 	c, err := l.checkpointLocked(ctx)
-	return c, l.takePending(), err
+	l.queuePending()
+	return c, err
 }
 
 func (l *Ledger) checkpointLocked(ctx context.Context) (Checkpoint, error) {
@@ -562,9 +576,9 @@ func (l *Ledger) Close() error {
 				errs = append(errs, err)
 			}
 		}
-		due := l.takePending()
+		l.queuePending()
 		l.mu.Unlock()
-		l.deliver(due) // in round 1 callbacks may still append their notes
+		l.deliver() // in round 1 callbacks may still append their notes
 		l.mu.Lock()
 	}
 	defer l.mu.Unlock()
