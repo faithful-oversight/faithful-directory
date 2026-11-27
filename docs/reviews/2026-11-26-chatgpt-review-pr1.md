@@ -9,7 +9,7 @@
 |---|---|---|---|
 | FD-PR1-01: an audit outage can prevent a safety rollback | High | **Agree.** `evaluateGates` returns the `gates.evaluated` emit error after the evaluation is stored. `watchTick` returns on that error before it acts on `DecisionRollback`. A `metrics.failed` emit error and an `autoHold` emit error also end the watch early. Safety actions must not depend on audit delivery. Audit failures must stay visible, and fail-closed forward execution stays as it is. | `internal/flight/runner.go` `watchTick` and `evaluateGates` |
 | FD-PR1-02: expired samples can authorize promotion | High | **Agree.** `Flight.Eligible` checks the stored `GateOK` status and the elapsed window, but never the sample age. A delayed `Promote` or a resumed promotion can advance on stale telemetry. Gates must be evaluated again from fresh samples before promotion starts, before each step, and at the terminal transition. | `internal/flight/types.go` `Eligible`; `runner.go` promote and resume |
-| FD-PR1-03: OCSF export misclassifies events | Medium | **Agree.** Group Management create and delete are reversed: the catalog has create = 5 and delete = 6, but OCSF 1.3.0 is 5 Delete and 6 Create. Several Account Change activity IDs differ from 1.3.0: Disable, Delete, Password Change and Reset, and MFA Enable and Disable. The required `group` object is missing. The test compares the encoder with the same catalog, so the two can agree on wrong values. The fix verifies against the pinned upstream schema (`ocsf/ocsf-schema` tag `v1.3.0`), not against the catalog. Sealed `fd.audit.v1` bytes are not rewritten. | `internal/audit/catalog_data.go`, `encode_ocsf.go`, `encode_test.go` |
+| FD-PR1-03: OCSF export misclassifies events | Medium | **Agree.** Group Management create and delete are reversed: the catalog has create = 5 and delete = 6, but OCSF 1.3.0 is 5 Delete and 6 Create. Several Account Change activity IDs differ from 1.3.0: Disable, Delete, Password Change and Reset, and MFA Enable and Disable. The required `group` object is missing. The test compares the encoder with the same catalog, so the two can agree on wrong values. The fix verifies against the pinned upstream schema (`ocsf/ocsf-schema` tag `1.3.0`, commit `c8bde8c`), not against the catalog. Sealed `fd.audit.v1` bytes are not rewritten. | `internal/audit/catalog_data.go`, `encode_ocsf.go`, `encode_test.go` |
 | FD-PR1-04: `--check-config` rejects trusted TLS mounts | Medium | **Agree.** `checkConfig` builds the reloader with `ReloaderOptions{}`, but startup passes `cfg.Secrets.TrustedDirs`, so the two entry points disagree. | `cmd/faithful-directory/run.go` `checkConfig`; `internal/server/server.go` |
 
 ## Governance items
@@ -25,11 +25,12 @@
 
 | Finding | Disposition | Fix commit | Proving test |
 |---|---|---|---|
-| FD-PR1-01 | Accepted, fix in progress | | |
-| FD-PR1-02 | Accepted, fix in progress | | |
-| FD-PR1-03 | Accepted, fix in progress | | |
-| FD-PR1-04 | Accepted, fix in progress | | |
-| Preview trace link | Accepted, fix in progress | | |
-| Timing-sensitive test | Accepted, fix in progress | | |
+| FD-PR1-01 | Fixed | 4c017e8 | `TestBreachRollsBackDuringAuditOutage`, `TestHeldWatchSurvivesAuditOutageThenRollsBack`, `TestResumeFinishesPendingRollbackDuringAuditOutage`, `TestWindowEndWarningHoldSurvivesAuditOutage`, `TestPromotionBreachDuringAuditOutage` |
+| FD-PR1-02 | Fixed | 4c017e8 | `TestPromotionRequiresFreshSamples`, `TestExpiredHealthySampleBlocksPromotion`, `TestSamplesExpiringBetweenStepsStopPromotion`, `TestFreshBreachDuringPromotionRollsBack`, `TestTerminalTransitionRefusesStaleStoredGates` |
+| FD-PR1-03 | Fixed (nine activity IDs corrected; per-class required objects; `unmapped.fd`; export re-projects legacy records) | 81b4a1f | `TestCatalogOCSFMatchesSchemaFixture`, `TestCatalogOCSFGoldenProjection`, `TestCatalogOCSFCorrectedMappings`, `TestCatalogOCSFLegacySealedRecords` |
+| FD-PR1-04 | Fixed | 1e10c95 | `TestCheckConfigAcceptsTrustedSymlinkedKey`, `TestCheckConfigRejectsUntrustedSymlinkedKey`, `TestCheckConfigRejectsUnsafePermissionsBehindTrustedSymlink` |
+| Preview trace link | Fixed (scoped trace for roles without Evidence) | 1e10c95 | `check.py` employee assertions |
+| Timing-sensitive test | Fixed (no deadline) | 4c017e8 | `TestOutstandingMetricsReadIsNotRepeated` |
 | Compliance claim | Corrected in the PR description | n/a | n/a |
 | DCO exception | Recorded here | n/a | n/a |
+| Found while fixing: `TestN13DeliveryIsSerializedAndSurvivesPanic` ordering flake (about 1 in 200 runs under `-race`, present at the reviewed head) | Accepted, fix in progress | | |
