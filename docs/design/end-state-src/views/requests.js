@@ -22,6 +22,14 @@
     return `<div class="trace">${out.join("")}</div>`;
   };
 
+  /* Scoped trace for one request the viewer may already see. Roles without the Evidence workspace get this
+     instead of a link to it: the correlation ID and that request's steps, nothing else. */
+  function scopedTrace(r) {
+    const st = FD.getTrace(r.id);
+    const steps = st.length ? `<div class="trace">${st.map((e) => `<div class="tr ${e.state || ""}"><b>${esc(e.text)}</b> <span class="mono mute" style="font-size:11.5px;white-space:nowrap">${esc(e.t)}</span><small>${esc(e.sub || "")}</small></div>`).join("")}</div>` : `<p class="mute">No steps recorded yet.</p>`;
+    return ui.card({ title: "Trace", sub: "Every step of this request, under one correlation ID", icon: "evidence", cls: "mt", right: `<span class="mono" data-testid="trace-id">${esc(r.id)}</span>` }, steps);
+  }
+
   const statusPill = (s) => ({ pending: ui.pill("Pending", "warn"), active: ui.pill("Active", "ok"), rejected: ui.pill("Rejected", "crit"), cancelled: ui.pill("Cancelled") }[s] || ui.pill(esc(s)));
   const ext = () => (FD.state.ui["requests.ext"] = FD.state.ui["requests.ext"] || []);
 
@@ -39,7 +47,7 @@
     return ui.card({ title: esc(p.name), sub: `${r.id} · ${esc(who.name)} · ${esc(r.at)}`, icon: "inbox", right: statusPill(r.status) }, `${banner}
       <div class="grid g-main mt"><div><div class="pg" style="padding-left:0">What happened</div>${FD.reqTimeline(r)}</div>
       <div>${ui.kv([
-        ["Request", ui.trace(r.id)],
+        ["Request", FD.can("evidence") ? ui.trace(r.id) : `<span class="mono">${esc(r.id)}</span>`],
         ["Requester", esc(who.name) + (who.dept ? ` <span class="mute">· ${esc(who.dept)}</span>` : "")],
         ["Resource", `<span class="mono">${esc(p.resource)}</span>`],
         ["Rights", esc(p.rights)],
@@ -48,7 +56,7 @@
         ["Allowed by", p.intent ? ui.intentLink(p.intent) : "None"],
         ["Flight", r.flight ? ui.flightLink(r.flight) : '<span class="mute">Not started</span>'],
         ["Reason", esc(r.reason || "None given")]
-      ])}</div></div>${acts ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">${acts}</div>` : ""}`);
+      ])}</div></div>${acts ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">${acts}</div>` : ""}`) + (FD.can("evidence") ? "" : scopedTrace(r));
   }
 
   FD.view("requests", {

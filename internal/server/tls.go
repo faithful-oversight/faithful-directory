@@ -111,6 +111,15 @@ func NewCertReloader(certFile, keyFile string, interval time.Duration, o Reloade
 	return r, nil
 }
 
+// NewConfigCertReloader builds the reloader for the configured TLS pair. Start-up
+// and --check-config both call it, so the two apply the same key-file policy
+// (including secrets.trusted_dirs) and cannot drift apart. The trusted
+// directories always come from cfg; any value in o.TrustedDirs is replaced.
+func NewConfigCertReloader(cfg *config.Config, o ReloaderOptions) (*CertReloader, error) {
+	o.TrustedDirs = cfg.Secrets.TrustedDirs
+	return NewCertReloader(cfg.TLS.CertFile, cfg.TLS.KeyFile, cfg.TLS.ReloadInterval.D(), o)
+}
+
 // load reads and installs the pair. On success it returns the audit event
 // to emit once the lock is released.
 func (r *CertReloader) load() (AuditEvent, error) {

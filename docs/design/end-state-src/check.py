@@ -24,6 +24,13 @@ with sync_playwright() as p:
             notyet = pg.evaluate("document.querySelector('#view').innerText.includes('not in the preview yet')")
             if bad or empty or notyet: errors.append(f"{role}/{v}: {'draw error' if bad else 'empty' if empty else 'missing view'}")
             if shots and role in ("admin",): shots.mkdir(parents=True, exist_ok=True); pg.screenshot(path=str(shots / f"{role}-{v}.png"))
+    # Roles without the Evidence workspace must get a scoped trace, never a dead link to it.
+    pg.evaluate("FD.state.role='employee'")
+    rid = pg.evaluate("FD.state.requests.find(r => r.who === FD.me().id).id")
+    pg.evaluate(f"FD.go('requests/{rid}')"); pg.wait_for_timeout(60)
+    if pg.evaluate("!!document.querySelector('#view a[href^=\"#/evidence\"]')"): errors.append("employee/requests: link to Evidence")
+    if pg.evaluate("document.querySelector('[data-testid=trace-id]')?.textContent") != rid or not pg.evaluate("document.querySelectorAll('#view .trace .tr').length > 1"):
+        errors.append("employee/requests: scoped trace panel missing")
     b.close()
 print(json.dumps({"errors": errors}, indent=1))
 sys.exit(1 if errors else 0)

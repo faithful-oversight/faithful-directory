@@ -121,7 +121,10 @@
   ui.btn = (label, act, o = {}) => `<button class="btn ${o.kind || ""} ${o.sm ? "sm" : ""}" ${act ? `data-act="${act}"` : ""} ${o.arg != null ? `data-arg="${esc(o.arg)}"` : ""} ${o.go ? `data-go="${o.go}"` : ""} ${o.disabled ? "disabled" : ""} ${o.title ? `title="${esc(o.title)}"` : ""}>${o.icon ? FD.icon(o.icon) : ""}${label}</button>`;
   ui.pill = (text, kind) => `<span class="pill ${kind || ""}">${text}</span>`;
   ui.stat = (o) => `<section class="card stat"><div class="l">${o.icon ? `<span class="ic">${FD.icon(o.icon)}</span>` : ""}${o.label}</div><div class="v ${o.cls || ""}">${o.value}</div>${o.sub ? `<div class="d">${o.sub}</div>` : ""}</section>`;
-  ui.trace = (id) => `<a class="idlink" href="#/evidence/${id}" title="Open the trace for ${id}">${id}</a>`;
+  /* Roles without the Evidence workspace get a scoped trace of their own request on the Requests page. */
+  ui.trace = (id) => (FD.can("evidence")
+    ? `<a class="idlink" href="#/evidence/${id}" title="Open the trace for ${id}">${id}</a>`
+    : `<a class="idlink" href="#/requests/${id}" title="Open the trace for ${id}">${id}</a>`);
   ui.intentLink = (id) => (id ? `<a class="idlink" href="#/intent/${id}">${id}</a>` : "");
   ui.flightLink = (id) => `<a class="idlink" href="#/flights/${id}">${id}</a>`;
   ui.av = (name, size) => `<span class="av" style="${size ? `width:${size}px;height:${size}px;font-size:${Math.round(size / 2.7)}px` : ""}">${FD.initials(name)}</span>`;

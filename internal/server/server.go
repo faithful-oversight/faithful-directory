@@ -101,8 +101,8 @@ func New(o Options) (*Server, error) {
 		s.limiter = NewLimiter(rl.RequestsPerSecond, rl.Burst, rl.MaxClients, rl.IdleTTL.D(), s.clock)
 	}
 	if cfg.TLSEnabled() {
-		rl, err := NewCertReloader(cfg.TLS.CertFile, cfg.TLS.KeyFile, cfg.TLS.ReloadInterval.D(),
-			ReloaderOptions{Clock: s.clock, Logger: s.log, Audit: s.audit, TrustedDirs: cfg.Secrets.TrustedDirs})
+		rl, err := NewConfigCertReloader(cfg,
+			ReloaderOptions{Clock: s.clock, Logger: s.log, Audit: s.audit})
 		if err != nil {
 			return nil, fmt.Errorf("server: tls: %w", err)
 		}

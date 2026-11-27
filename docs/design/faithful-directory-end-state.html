@@ -585,7 +585,10 @@ FD.data = {
   ui.btn = (label, act, o = {}) => `<button class="btn ${o.kind || ""} ${o.sm ? "sm" : ""}" ${act ? `data-act="${act}"` : ""} ${o.arg != null ? `data-arg="${esc(o.arg)}"` : ""} ${o.go ? `data-go="${o.go}"` : ""} ${o.disabled ? "disabled" : ""} ${o.title ? `title="${esc(o.title)}"` : ""}>${o.icon ? FD.icon(o.icon) : ""}${label}</button>`;
   ui.pill = (text, kind) => `<span class="pill ${kind || ""}">${text}</span>`;
   ui.stat = (o) => `<section class="card stat"><div class="l">${o.icon ? `<span class="ic">${FD.icon(o.icon)}</span>` : ""}${o.label}</div><div class="v ${o.cls || ""}">${o.value}</div>${o.sub ? `<div class="d">${o.sub}</div>` : ""}</section>`;
-  ui.trace = (id) => `<a class="idlink" href="#/evidence/${id}" title="Open the trace for ${id}">${id}</a>`;
+  /* Roles without the Evidence workspace get a scoped trace of their own request on the Requests page. */
+  ui.trace = (id) => (FD.can("evidence")
+    ? `<a class="idlink" href="#/evidence/${id}" title="Open the trace for ${id}">${id}</a>`
+    : `<a class="idlink" href="#/requests/${id}" title="Open the trace for ${id}">${id}</a>`);
   ui.intentLink = (id) => (id ? `<a class="idlink" href="#/intent/${id}">${id}</a>` : "");
   ui.flightLink = (id) => `<a class="idlink" href="#/flights/${id}">${id}</a>`;
   ui.av = (name, size) => `<span class="av" style="${size ? `width:${size}px;height:${size}px;font-size:${Math.round(size / 2.7)}px` : ""}">${FD.initials(name)}</span>`;
@@ -2386,6 +2389,14 @@ FD.data = {
     return `<div class="trace">${out.join("")}</div>`;
   };
 
+  /* Scoped trace for one request the viewer may already see. Roles without the Evidence workspace get this
+     instead of a link to it: the correlation ID and that request's steps, nothing else. */
+  function scopedTrace(r) {
+    const st = FD.getTrace(r.id);
+    const steps = st.length ? `<div class="trace">${st.map((e) => `<div class="tr ${e.state || ""}"><b>${esc(e.text)}</b> <span class="mono mute" style="font-size:11.5px;white-space:nowrap">${esc(e.t)}</span><small>${esc(e.sub || "")}</small></div>`).join("")}</div>` : `<p class="mute">No steps recorded yet.</p>`;
+    return ui.card({ title: "Trace", sub: "Every step of this request, under one correlation ID", icon: "evidence", cls: "mt", right: `<span class="mono" data-testid="trace-id">${esc(r.id)}</span>` }, steps);
+  }
+
   const statusPill = (s) => ({ pending: ui.pill("Pending", "warn"), active: ui.pill("Active", "ok"), rejected: ui.pill("Rejected", "crit"), cancelled: ui.pill("Cancelled") }[s] || ui.pill(esc(s)));
   const ext = () => (FD.state.ui["requests.ext"] = FD.state.ui["requests.ext"] || []);
 
@@ -2403,7 +2414,7 @@ FD.data = {
     return ui.card({ title: esc(p.name), sub: `${r.id} · ${esc(who.name)} · ${esc(r.at)}`, icon: "inbox", right: statusPill(r.status) }, `${banner}
       <div class="grid g-main mt"><div><div class="pg" style="padding-left:0">What happened</div>${FD.reqTimeline(r)}</div>
       <div>${ui.kv([
-        ["Request", ui.trace(r.id)],
+        ["Request", FD.can("evidence") ? ui.trace(r.id) : `<span class="mono">${esc(r.id)}</span>`],
         ["Requester", esc(who.name) + (who.dept ? ` <span class="mute">· ${esc(who.dept)}</span>` : "")],
         ["Resource", `<span class="mono">${esc(p.resource)}</span>`],
         ["Rights", esc(p.rights)],
@@ -2412,7 +2423,7 @@ FD.data = {
         ["Allowed by", p.intent ? ui.intentLink(p.intent) : "None"],
         ["Flight", r.flight ? ui.flightLink(r.flight) : '<span class="mute">Not started</span>'],
         ["Reason", esc(r.reason || "None given")]
-      ])}</div></div>${acts ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">${acts}</div>` : ""}`);
+      ])}</div></div>${acts ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">${acts}</div>` : ""}`) + (FD.can("evidence") ? "" : scopedTrace(r));
   }
 
   FD.view("requests", {

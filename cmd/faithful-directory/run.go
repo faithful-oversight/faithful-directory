@@ -105,7 +105,7 @@ func configExitCode(err error) int {
 // redacted configuration. Warnings go to stderr so stdout stays valid JSON.
 func checkConfig(cfg *config.Config, stdout, stderr io.Writer) int {
 	if cfg.TLSEnabled() {
-		if _, err := server.NewCertReloader(cfg.TLS.CertFile, cfg.TLS.KeyFile, cfg.TLS.ReloadInterval.D(), server.ReloaderOptions{}); err != nil {
+		if _, err := server.NewConfigCertReloader(cfg, server.ReloaderOptions{}); err != nil {
 			say(stderr, "configuration error: tls: %v\n", err)
 			return exitConfigInvalid
 		}
