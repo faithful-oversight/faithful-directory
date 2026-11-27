@@ -34,3 +34,16 @@
 | Compliance claim | Corrected in the PR description | n/a | n/a |
 | DCO exception | Recorded here | n/a | n/a |
 | Found while fixing: `TestN13DeliveryIsSerializedAndSurvivesPanic` ordering flake (about 1 in 200 runs under `-race`, present at the reviewed head) | Fixed (checkpoints queued under the ledger lock; 20 of 1000 failures before, 0 of 1000 after) | 2f25b63 | `TestLedgerCheckpointDeliveryOrderIsFixedUnderTheLock`, `TestN13DeliveryIsSerializedAndSurvivesPanic` |
+
+## Re-review at `a3b676c` (ChatGPT, 2026-11-26)
+
+ChatGPT marked FD-PR1-04 resolved and FD-PR1-01, FD-PR1-02 and FD-PR1-03 partially resolved. It found six new issues. Claude checked each one in the code at `a3b676c` and accepted all six.
+
+| Finding | Severity | Assessment | Disposition | Fix commit | Proving test |
+|---|---|---|---|---|---|
+| FD-PR1-R2-01: a partially promoted resume skips the safety evaluation when audit fails; a stalled sink blocks the safety emits | High | **Agree.** `resume` returns on the `flight.resumed` emit before the promotion branch's fresh evaluation runs. Safety emits are synchronous with no time limit. | Fix in progress | | |
+| FD-PR1-R2-02: freshness is measured from a clock reading taken before the metrics read | High | **Agree.** `requireFreshGates` passes `clock.Now()` before `readMetrics`. Nothing checks freshness again at the `Executor.Apply` boundary. | Fix in progress | | |
+| FD-PR1-R2-03: a failed rollback can be reported as `OutcomeRolledBack` | High | **Agree.** The watch and pending-resume paths return the outcome before undo, read-back and save succeed. | Fix in progress | | |
+| FD-PR1-R2-04: initial promotion evaluates gates, a stateful step, before authorization | Medium | **Agree.** This ordering was introduced by the FD-PR1-02 fix. | Fix in progress | | |
+| FD-PR1-R2-05: Group Management puts the actor in `user`; sealed user-only membership records fail `ValidateSealed` | Medium | **Agree.** `ocsfSubjectUser` falls back to the actor, and `RequireTargetTypes` also applies to sealed validation. | Fix in progress | | |
+| FD-PR1-R2-06: the preview routes non-request correlations to Requests | Low | **Agree.** | Fix in progress | | |
