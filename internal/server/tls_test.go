@@ -169,8 +169,11 @@ func TestNewCertReloaderErrors(t *testing.T) {
 func TestCertReloaderWarnsOnNearExpiry(t *testing.T) {
 	skipWindows(t)
 	dir := t.TempDir()
-	writeCertPair(t, dir, 1, time.Now().Add(48*time.Hour))
-	_, logs := newReloader(t, dir, newClock(), nil)
+	// Expiry is measured on the reloader's clock, so the certificate's expiry
+	// is anchored to that same injected clock, not the wall clock.
+	clk := newClock()
+	writeCertPair(t, dir, 1, clk.Now().Add(48*time.Hour))
+	_, logs := newReloader(t, dir, clk, nil)
 	if !strings.Contains(logs.String(), "expires soon") {
 		t.Errorf("no expiry warning: %s", logs.String())
 	}
