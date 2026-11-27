@@ -125,22 +125,33 @@ The OCSF JSON export (`EncodeOCSF`) projects an `fd.audit.v1` event into OCSF 1.
 | 3002 Authentication | `user`; `service` or `dst_endpoint` | `user` is the first `user` target, otherwise the actor; `service` names Faithful Directory |
 | 3003 Authorize Session | `user`; exactly one of `privileges` and `group` | `user` as for 3002; `privileges` lists the targets as `type:id` |
 | 3005 User Access Management | `user`, `privileges` | `user` as for 3002; `privileges` lists the targets as `type:id`, because Faithful Directory has no separate privilege vocabulary |
-| 3006 Group Management | `group`; at least one of `privileges` and `user` | `group` is the first `group` target; `user` is the first `user` target (the member), otherwise the actor, because this class has no `actor` attribute |
+| 3006 Group Management | `group`; at least one of `privileges` and `user` | `group` is the first `group` target; `user` is the member that was added or removed (the first `user` target) and nothing else. The actor is never put in `user`; it is kept under `unmapped.fd` (see below). Records with no user member are partial |
 | 6002 Application Lifecycle | `app` | Faithful Directory itself |
 | 6003 API Activity | `actor`, `api`, `src_endpoint` | `api.operation` is the action; `src_endpoint` is the caller, or this node for system and workflow actors, or `unknown` |
 
-`group.member.add` and `group.member.remove` must carry a group target, so the required `group` object always exists. Where a schema constraint needs an identifier that the minimal profile removed (a user, group or resource identifier, or a source endpoint), the export writes the marker `[REDACTED:minimal-profile]`. It is a marker, never data.
+New `group.member.add` and `group.member.remove` events must carry a group target (the write path, `Validate`, refuses them otherwise), so the required `group` object exists for every new event. Where a schema constraint needs an identifier that the minimal profile removed (a user, group or resource identifier, or a source endpoint), the export writes the marker `[REDACTED:minimal-profile]`. It is a marker, never data.
 
-**Data with no OCSF field.** Everything Faithful Directory-specific goes under the OCSF `unmapped` object, key `fd`. In the full profile `unmapped.fd` is the complete `fd.audit.v1` envelope. In the minimal profile it is the identifier-only subset (schema, event ID, action, decision, targets with classifications, compliance IDs, integrity sequence and hash, the pseudonymized flag, and the actor tier). Nothing goes in a private top-level attribute, and no OCSF extension is used.
+**Group Management records that cannot conform.** OCSF 1.3.0 Group Management requires `group` and at least one of `user` and `privileges`. Its `user` is the user that was added to or removed from the group. Its `resource` is what the privileges give access to. No attribute can honestly hold a computer, gMSA or nested-group member, and a create or delete names no member at all. Faithful Directory never fills `user` with the operator or an invented person, and never invents a `group`. Such a record keeps its class 3006 and its correct activity and type numbers, leaves the missing object out, and says so in `unmapped.fd_projection`:
+
+```json
+{ "ocsf_conformance": "partial", "reasons": ["no_user_member"] }
+```
+
+The reasons are `no_group_target` (no group target, possible only in a sealed legacy record), `member_not_a_user` (the member is a computer, group, gMSA or other non-user target) and `no_user_member` (create, delete, update, or a membership event with no member). The marker sits next to `fd`, not inside it, so `fd` stays exactly the envelope. A consumer that validates strictly against OCSF should treat a marked record as non-conformant and read the member and the actor from `unmapped.fd`. Every event with the marker really fails the class check, and every conformant event lacks it (`TestCatalogOCSFGoldenProjection` checks both). Account Change, Authentication, Authorize Session and User Access Management always conform.
+
+**The actor.** Classes with an OCSF `actor` attribute (3001, 3002, 6003) carry it there. Classes without one (3003, 3005, 3006, 6002) carry the actor under `unmapped.fd.actor`: the full actor in the full profile (the envelope), and in the minimal profile only `type`, plus `uid` when it is already a pseudonym token.
+
+**Data with no OCSF field.** Everything Faithful Directory-specific goes under the OCSF `unmapped` object, key `fd`. In the full profile `unmapped.fd` is the complete `fd.audit.v1` envelope. In the minimal profile it is the identifier-only subset (schema, event ID, action, decision, targets with classifications, compliance IDs, integrity sequence and hash, the pseudonymized flag, and the actor tier). Nothing goes in a private top-level attribute, and no OCSF extension is used. The one other key is `unmapped.fd_projection`, present only on records that cannot conform.
 
 **Records sealed under an older mapping.** A sealed event stores `class_uid`, `class_name`, `activity_id` and `activity_name`, and the hash covers them, so a record is never rewritten. Versions before revision 7 wrote nine wrong activity numbers: `user.disable` 3 (now 5), `user.delete` 8 (now 6), `user.password.reset` 5 (now 4), `user.password.set` and `user.password.change` 4 (now 3), `user.mfa.enroll` 6 (now 10), `user.mfa.remove` 7 (now 11), `group.create` 5 (now 6) and `group.delete` 6 (now 5).
 
 - Verification does not compare OCSF fields with the catalog, so these records verify unchanged.
 - `ValidateSealed` accepts the listed old number for the listed action. `Validate`, the write path, accepts only the current mapping.
+- The group-target rule for membership events is also a write-path rule. A record sealed before it, such as a membership event whose only target is the user, stays valid under `ValidateSealed`, and its export is marked partial as above.
 - The export re-projects from `action` at export time, so an old record is exported with the current class, activity and type. Its stored values stay visible under `unmapped.fd` in the full profile.
 - An action this build does not know cannot be re-projected, and the export keeps its stored values.
 
-**Checks.** `TestCatalogOCSFMatchesSchemaFixture` compares every catalog entry with the schema fixture and the reviewed expectation file. `TestCatalogOCSFGoldenProjection` encodes an event for every action in both profiles and checks class, activity, type, required attributes, attribute names and constraints against the fixture. `TestCatalogOCSFLegacySealedRecords` verifies a signed sample sealed under the old mapping.
+**Checks.** `TestCatalogOCSFMatchesSchemaFixture` compares every catalog entry with the schema fixture and the reviewed expectation file. `TestCatalogOCSFGoldenProjection` encodes an event for every action in both profiles and checks class, activity, type, required attributes, attribute names and constraints against the fixture. `TestCatalogOCSFGroupMembershipShapes` covers user, non-user, missing and group-less members in both profiles. `TestCatalogOCSFLegacySealedRecords` verifies a signed sample sealed under the old mapping, including user-only membership records.
 
 **Changing the pinned version.** Clone the new upstream tag, run `testdata/ocsf-<old>/extract.py` against it into a new `testdata/ocsf-<new>/` directory, copy and review `expected_actions.json`, change `OCSFVersion`, and record in the release notes how records sealed under the old version are treated.
 

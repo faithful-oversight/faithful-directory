@@ -284,25 +284,24 @@ func TestCatalogOCSFGoldenProjection(t *testing.T) {
 			if fdObj["action"] != string(a) {
 				t.Errorf("%s: unmapped.fd.action %v", label, fdObj["action"])
 			}
-			checkOCSFObject(t, fx, label, "", class.ocsfObjectFixture, m)
+			checkConformance(t, fx, label, class, m)
 		}
 	}
 }
 
-// checkOCSFObject checks one object against its schema description: only
-// defined attributes, every required attribute present and non-empty, the
-// at_least_one and just_one constraints, then the nested objects.
-func checkOCSFObject(t *testing.T, fx ocsfFixture, label, path string, schema ocsfObjectFixture, m map[string]any) {
-	t.Helper()
+// checkOCSFObject checks one object against its schema description and returns
+// the problems: undefined attributes, missing required attributes, broken
+// at_least_one and just_one constraints, then the same for nested objects.
+func checkOCSFObject(fx ocsfFixture, path string, schema ocsfObjectFixture, m map[string]any) []string {
+	var probs []string
 	for k := range m {
 		if !slices.Contains(schema.Attributes, k) {
-			t.Errorf("%s: %s%s is not an attribute the pinned schema defines here", label, path, k)
+			probs = append(probs, path+k+" is not an attribute the pinned schema defines here")
 		}
 	}
 	for _, k := range schema.Required {
-		v, ok := m[k]
-		if !ok || isEmptyJSON(v) {
-			t.Errorf("%s: required attribute %s%s is missing or empty", label, path, k)
+		if v, ok := m[k]; !ok || isEmptyJSON(v) {
+			probs = append(probs, "required attribute "+path+k+" is missing or empty")
 		}
 	}
 	for kind, names := range schema.Constraints {
@@ -314,11 +313,11 @@ func checkOCSFObject(t *testing.T, fx ocsfFixture, label, path string, schema oc
 		}
 		switch {
 		case kind == "at_least_one" && n < 1:
-			t.Errorf("%s: %sneeds at least one of %v", label, path, names)
+			probs = append(probs, path+"needs at least one of "+strings.Join(names, ","))
 		case kind == "just_one" && n != 1:
-			t.Errorf("%s: %sneeds exactly one of %v, has %d", label, path, names, n)
+			probs = append(probs, path+"needs exactly one of "+strings.Join(names, ","))
 		case kind != "at_least_one" && kind != "just_one":
-			t.Errorf("%s: unhandled constraint kind %q", label, kind)
+			probs = append(probs, "unhandled constraint kind "+kind)
 		}
 	}
 	for k, v := range m {
@@ -328,13 +327,46 @@ func checkOCSFObject(t *testing.T, fx ocsfFixture, label, path string, schema oc
 		}
 		switch t2 := v.(type) {
 		case map[string]any:
-			checkOCSFObject(t, fx, label, path+k+".", obj, t2)
+			probs = append(probs, checkOCSFObject(fx, path+k+".", obj, t2)...)
 		case []any:
 			for i, item := range t2 {
 				if im, ok := item.(map[string]any); ok {
-					checkOCSFObject(t, fx, label, path+k+"["+strconv.Itoa(i)+"].", obj, im)
+					probs = append(probs, checkOCSFObject(fx, path+k+"["+strconv.Itoa(i)+"].", obj, im)...)
 				}
 			}
+		}
+	}
+	slices.Sort(probs)
+	return probs
+}
+
+// checkConformance requires an export to satisfy its class, unless it carries
+// the documented partial marker. A marked export must really be non-conformant
+// (the marker is never decoration), must be Group Management, and may fail only
+// on the group and the user-or-privileges requirement.
+func checkConformance(t *testing.T, fx ocsfFixture, label string, class ocsfClassFixture, m map[string]any) {
+	t.Helper()
+	probs := checkOCSFObject(fx, "", class.ocsfObjectFixture, m)
+	proj, marked := jobj(t, m["unmapped"])["fd_projection"]
+	if !marked {
+		for _, p := range probs {
+			t.Errorf("%s: %s", label, p)
+		}
+		return
+	}
+	pm := jobj(t, proj)
+	if pm["ocsf_conformance"] != "partial" || len(jarr(t, pm["reasons"])) == 0 {
+		t.Errorf("%s: malformed fd_projection %v", label, pm)
+	}
+	if len(probs) == 0 {
+		t.Errorf("%s: marked partial but conforms to the schema", label)
+	}
+	if m["class_uid"] != float64(3006) {
+		t.Errorf("%s: only Group Management may be partial, class %v", label, m["class_uid"])
+	}
+	for _, p := range probs {
+		if p != "needs at least one of privileges,user" && p != "required attribute group is missing or empty" {
+			t.Errorf("%s: partial export has an unexpected problem: %s", label, p)
 		}
 	}
 }
@@ -384,12 +416,141 @@ func TestCatalogOCSFGroupManagement(t *testing.T) {
 			if p == ProfileFull && g["name"] != "Target One" || p == ProfileMinimal && hasName {
 				t.Errorf("%s/%s: group name handling %v", c.action, p, g)
 			}
+			// The sample names no member: the operator must not stand in for one.
+			if _, ok := m["user"]; ok {
+				t.Errorf("%s/%s: user must be the member only, got %v", c.action, p, m["user"])
+			}
 		}
 	}
 }
 
-// TestCatalogOCSFRequiresGroupTarget: a group.member.* event without a group
-// target cannot produce the group object the schema requires, so it is refused.
+// noGroupRuleCatalog is the default catalog as it was before the group-target
+// rule, so a test can build the membership shapes that rule now refuses.
+func noGroupRuleCatalog(t *testing.T) *Catalog {
+	t.Helper()
+	cat := DefaultCatalog().Clone()
+	for _, a := range []Action{ActionGroupMemberAdd, ActionGroupMemberRemove} {
+		s := mustSpec(t, a)
+		s.Rules.RequireTargetTypes = nil
+		if err := cat.Set(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cat
+}
+
+// groupEvent builds a membership event for action with exactly these targets,
+// through the builder so the personal-data paths match the targets.
+func groupEvent(t *testing.T, action Action, targets ...Target) Event {
+	t.Helper()
+	d := testDefaults()
+	d.Catalog = noGroupRuleCatalog(t)
+	b := sampleBuilder(d, mustSpec(t, action))
+	b.targets = nil
+	for _, tg := range targets {
+		b.Target(tg)
+	}
+	e, err := b.Build(NewManualClock(testEpoch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func projectionReasons(t *testing.T, m map[string]any) []string {
+	t.Helper()
+	p, ok := jobj(t, m["unmapped"])["fd_projection"]
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, r := range jarr(t, jobj(t, p)["reasons"]) {
+		str, ok := r.(string)
+		if !ok {
+			t.Fatalf("reason is not a string: %v", r)
+		}
+		out = append(out, str)
+	}
+	return out
+}
+
+// TestCatalogOCSFGroupMembershipShapes covers the member shapes in both
+// profiles: a real user member, a non-user member, a missing member, and a
+// membership record with no group target.
+func TestCatalogOCSFGroupMembershipShapes(t *testing.T) {
+	t.Parallel()
+	fx := loadOCSFFixture(t)
+	class := fx.Classes["3006"]
+	grp := Target{Type: TargetGroup, UID: "g-1", Name: "Finance"}
+	for _, action := range []Action{ActionGroupMemberAdd, ActionGroupMemberRemove} {
+		for _, p := range []Profile{ProfileFull, ProfileMinimal} {
+			label := string(action) + "/" + string(p)
+
+			// Actual user member: conformant, user is the member, actor kept apart.
+			m := encodeEvent(t, groupEvent(t, action, grp, Target{Type: TargetUser, UID: "u-1", Name: "Member One"}), p)
+			checkConformance(t, fx, label, class, m)
+			if r := projectionReasons(t, m); r != nil {
+				t.Errorf("%s: user member marked partial: %v", label, r)
+			}
+			u := jobj(t, m["user"])
+			if p == ProfileFull && u["uid"] != "u-1" || p == ProfileMinimal && u["uid"] != ocsfWithheld {
+				t.Errorf("%s: user %v is not the member", label, u)
+			}
+			if jobj(t, m["group"])["uid"] != "g-1" {
+				t.Errorf("%s: group %v", label, m["group"])
+			}
+			fd := jobj(t, jobj(t, m["unmapped"])["fd"])
+			act := jobj(t, fd["actor"])
+			if p == ProfileFull && act["uid"] != "u-admin" || p == ProfileMinimal && (act["type"] != "user" || act["name"] != nil || act["uid"] != nil) {
+				t.Errorf("%s: actor under unmapped.fd: %v", label, act)
+			}
+			if strings.Contains(string(mustJSON(t, m["user"])), "u-admin") {
+				t.Errorf("%s: the operator leaked into user", label)
+			}
+
+			// Non-user members: no user, no invented person, marked partial.
+			for _, kind := range []TargetType{TargetComputer, TargetGMSA, TargetGroup} {
+				m = encodeEvent(t, groupEvent(t, action, grp, Target{Type: kind, UID: "x-1", Name: "Member Object"}), p)
+				if _, ok := m["user"]; ok {
+					t.Errorf("%s/%s member: user must be absent", label, kind)
+				}
+				if r := projectionReasons(t, m); !slices.Equal(r, []string{ocsfMemberNotUser}) {
+					t.Errorf("%s/%s member: reasons %v", label, kind, r)
+				}
+				checkConformance(t, fx, label+"/"+string(kind), class, m)
+				if !strings.Contains(string(mustJSON(t, m["unmapped"])), "x-1") {
+					t.Errorf("%s/%s member: the member is not preserved under unmapped.fd", label, kind)
+				}
+			}
+
+			// Missing member.
+			m = encodeEvent(t, groupEvent(t, action, grp), p)
+			if _, ok := m["user"]; ok {
+				t.Errorf("%s missing member: user must be absent", label)
+			}
+			if r := projectionReasons(t, m); !slices.Equal(r, []string{ocsfNoUserMember}) {
+				t.Errorf("%s missing member: reasons %v", label, r)
+			}
+			checkConformance(t, fx, label+"/missing", class, m)
+
+			// No group target (possible only in a sealed legacy record).
+			m = encodeEvent(t, groupEvent(t, action, Target{Type: TargetUser, UID: "u-1", Name: "Member One"}), p)
+			if _, ok := m["group"]; ok {
+				t.Errorf("%s: a group object was invented", label)
+			}
+			if r := projectionReasons(t, m); !slices.Equal(r, []string{ocsfNoGroupTarget}) {
+				t.Errorf("%s no group target: reasons %v", label, r)
+			}
+			if _, ok := m["user"]; !ok {
+				t.Errorf("%s no group target: the user member was dropped", label)
+			}
+			checkConformance(t, fx, label+"/nogroup", class, m)
+		}
+	}
+}
+
+// TestCatalogOCSFRequiresGroupTarget: a new group.member.* event without a group
+// target is refused on the write path, but never by ValidateSealed.
 func TestCatalogOCSFRequiresGroupTarget(t *testing.T) {
 	t.Parallel()
 	for _, a := range []Action{ActionGroupMemberAdd, ActionGroupMemberRemove} {
@@ -397,6 +558,9 @@ func TestCatalogOCSFRequiresGroupTarget(t *testing.T) {
 		e.Targets = []Target{{Type: TargetUser, UID: "u-1"}}
 		if err := Validate(e); !hasPathPrefix(err, "targets") {
 			t.Errorf("%s accepted without a group target: %v", a, err)
+		}
+		if err := DefaultCatalog().ValidateSealed(e); hasPathPrefix(err, "targets") {
+			t.Errorf("%s: the group-target rule must not apply to sealed records: %v", a, err)
 		}
 		e.Targets = append(e.Targets, Target{Type: TargetGroup, UID: "g-1"})
 		if err := Validate(e); err != nil {
@@ -420,14 +584,13 @@ func TestCatalogOCSFSubjectUser(t *testing.T) {
 	if a := jobj(t, jobj(t, m["actor"])["user"]); a["uid"] != "u-admin" {
 		t.Errorf("actor user: %v", a)
 	}
-	// With no user target the actor stands in (Group Management has no actor attribute).
-	g := buildSample(t, testDefaults(), NewManualClock(testEpoch), ActionGroupCreate)
-	gm := encodeEvent(t, g, ProfileFull)
+	// Group Management has no actor attribute and its user is only the member.
+	gm := encodeSample(t, ActionGroupCreate, ProfileFull)
 	if _, ok := gm["actor"]; ok {
 		t.Error("Group Management has no actor attribute in the pinned schema")
 	}
-	if u := jobj(t, gm["user"]); u["uid"] != "u-admin" {
-		t.Errorf("Group Management fallback user: %v", u)
+	if _, ok := gm["user"]; ok {
+		t.Errorf("Group Management user is the member only: %v", gm["user"])
 	}
 	// Access events list their targets as privileges.
 	am := encodeSample(t, ActionAccessDecision, ProfileFull)
@@ -483,6 +646,15 @@ func buildLegacyOCSFSample(t *testing.T) goldenFiles {
 			t.Fatal(err)
 		}
 	}
+	// Before the group-target rule, membership events with only the member
+	// as a target were valid.
+	for _, a := range legacyMembershipActions {
+		s := cat.specs[a]
+		s.Rules.RequireTargetTypes = nil
+		if err := cat.Set(s); err != nil {
+			t.Fatal(err)
+		}
+	}
 	store := NewMemoryStore()
 	clock := NewManualClock(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))
 	l, err := Open(t.Context(), Config{
@@ -499,6 +671,24 @@ func buildLegacyOCSFSample(t *testing.T) goldenFiles {
 		if _, err := l.Append(t.Context(), e); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, a := range legacyMembershipActions {
+		clock.Advance(time.Second)
+		d := testDefaults()
+		d.Catalog = cat
+		b := sampleBuilder(d, mustSpec(t, a))
+		b.targets = nil
+		b.Target(Target{Type: TargetUser, UID: "u-member-1", Name: "Member One", Directory: "ad"})
+		e, err := b.Build(clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.Append(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := l.Checkpoint(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	var g goldenFiles
 	var buf bytes.Buffer
@@ -517,6 +707,11 @@ func buildLegacyOCSFSample(t *testing.T) goldenFiles {
 	g.checkpoints = append([]byte(nil), buf.Bytes()...)
 	return g
 }
+
+// legacyMembershipActions are the two user-only membership events that follow
+// the corrected-mapping events in the legacy sample: signed before the group
+// target rule, each has the user member as its only target.
+var legacyMembershipActions = []Action{ActionGroupMemberAdd, ActionGroupMemberRemove}
 
 // TestCatalogOCSFLegacySealedRecords proves the compatibility contract: records
 // sealed under the old mapping, with their signed checkpoints, verify strictly
@@ -551,18 +746,18 @@ func TestCatalogOCSFLegacySealedRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != len(correctedOCSFMappings) {
+	if len(events) != len(correctedOCSFMappings)+len(legacyMembershipActions) {
 		t.Fatalf("sample has %d events", len(events))
 	}
 
 	// 1. Strict verification: signed checkpoints cover the whole chain.
 	strict := VerifyOptions{PublicKeys: verifyOpts(t).PublicKeys, Pseudonymizer: testPseudonymizer(t)}
 	res, err := Verify(t.Context(), events, cps, strict)
-	if err != nil || !res.OK || res.UnanchoredEvents != 0 || res.Checkpoints != 3 {
+	if err != nil || !res.OK || res.UnanchoredEvents != 0 || res.Checkpoints != 4 {
 		t.Fatalf("legacy sample does not verify: %v %+v %v", err, res, res.Failure)
 	}
 
-	for i, e := range events {
+	for i, e := range events[:len(correctedOCSFMappings)] {
 		c := correctedOCSFMappings[i]
 		if e.Action != c.action || e.ActivityID != c.oldID {
 			t.Fatalf("event %d is %s/%d, want %s/%d (sample out of date)", i, e.Action, e.ActivityID, c.action, c.oldID)
@@ -595,6 +790,38 @@ func TestCatalogOCSFLegacySealedRecords(t *testing.T) {
 		after, _ := CanonicalJSON(e)
 		if !bytes.Equal(before, after) {
 			t.Errorf("%s: exporting changed the sealed event", e.Action)
+		}
+	}
+
+	// The user-only membership records: sealed before the group-target rule.
+	fx := loadOCSFFixture(t)
+	for i, e := range events[len(correctedOCSFMappings):] {
+		a := legacyMembershipActions[i]
+		if e.Action != a || len(e.Targets) != 1 || e.Targets[0].Type != TargetUser {
+			t.Fatalf("event %s is not a user-only membership record (sample out of date)", e.Action)
+		}
+		if err := ValidateSealed(e); err != nil {
+			t.Errorf("%s: user-only membership record rejected by ValidateSealed: %v", a, err)
+		}
+		if err := Validate(e); !hasPathPrefix(err, "targets") {
+			t.Errorf("%s: a new user-only membership event was accepted: %v", a, err)
+		}
+		for _, p := range []Profile{ProfileFull, ProfileMinimal} {
+			m := encodeEvent(t, e, p)
+			label := string(a) + "/" + string(p)
+			if m["class_uid"] != float64(3006) || m["type_uid"] != float64(300600+mustSpec(t, a).ActivityID) {
+				t.Errorf("%s: %v/%v", label, m["class_uid"], m["type_uid"])
+			}
+			if _, ok := m["group"]; ok {
+				t.Errorf("%s: a group object was invented", label)
+			}
+			if r := projectionReasons(t, m); !slices.Equal(r, []string{ocsfNoGroupTarget}) {
+				t.Errorf("%s: reasons %v", label, r)
+			}
+			if u := jobj(t, m["user"]); p == ProfileFull && u["uid"] != "u-member-1" || p == ProfileMinimal && u["uid"] != ocsfWithheld {
+				t.Errorf("%s: user %v", label, u)
+			}
+			checkConformance(t, fx, label, fx.Classes["3006"], m)
 		}
 	}
 

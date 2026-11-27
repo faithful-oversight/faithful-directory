@@ -24,9 +24,10 @@ Version rules:
 Projection contract (the full rules are in [audit events](../architecture/audit-events.md) section 6.1):
 
 - Class and activity come from the catalog entry for the action. An action with no matching activity in the pinned schema uses activity 99 (Other) with a descriptive `activity_name`.
+- A Group Management event reports in `user` only the member that was added or removed, never the operator. When the schema cannot be satisfied honestly (a non-user member, no member, no group target) the export keeps class 3006 with its correct activity, leaves the missing object out and marks the record `unmapped.fd_projection.ocsf_conformance: "partial"` with reasons. The actor then lives under `unmapped.fd.actor`.
 - A class gets only the top-level attributes the pinned schema defines for it, and every attribute the schema requires for it.
 - Faithful Directory data with no OCSF field goes in OCSF's `unmapped` object, under the key `fd`. It never goes in a private top-level attribute, and this decision does not use OCSF extensions. Reconsider extensions only if a customer needs typed, validated fields that `unmapped` cannot carry.
-- A sealed `fd.audit.v1` record stores `class_uid` and `activity_id` and hashes them, so it is never rewritten. The OCSF export re-projects from the action at export time, so an old record is exported with the current, schema-correct numbers. The stored values stay visible in the full profile under `unmapped.fd`.
+- A sealed `fd.audit.v1` record stores `class_uid` and `activity_id` and hashes them, so it is never rewritten. The OCSF export re-projects from the action at export time, so an old record is exported with the current, schema-correct numbers. The stored values stay visible in the full profile under `unmapped.fd`. Validation rules added after a record was sealed apply to new events only, so old records stay valid.
 
 Events also feed the audit ledger ([architecture.md](../architecture/overview.md) section 9.1). The ledger stores the canonical event bytes. The full export carries those exact fields under `unmapped.fd`, so what is hashed is what is exported. The OCSF classification attributes at the top level are derived from the action at export time.
 

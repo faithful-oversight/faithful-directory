@@ -6,6 +6,7 @@ package audit
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // Profile selects the field set of a destination encoding (spec section 6).
@@ -168,11 +169,11 @@ func (c *Catalog) EncodeOCSF(e Event, profile Profile) ([]byte, error) {
 	if e.DurationMS != nil {
 		out["duration"] = *e.DurationMS
 	}
-	ocsfClassObjects(out, proj.classUID, e, minimal)
+	reasons := ocsfClassObjects(out, proj.classUID, e, minimal)
 
 	var ext any
 	if minimal {
-		ext = ocsfMinimalExtension(e)
+		ext = ocsfMinimalExtension(e, !ocsfClassHasActor(proj.classUID))
 	} else {
 		out["message"] = e.Message
 		putIf(out, "status_detail", e.StatusDetail)
@@ -182,7 +183,17 @@ func (c *Catalog) EncodeOCSF(e Event, profile Profile) ([]byte, error) {
 		}
 		ext = full
 	}
-	out["unmapped"] = map[string]any{"fd": ext}
+	unmapped := map[string]any{"fd": ext}
+	if len(reasons) > 0 {
+		rs := make([]any, len(reasons))
+		for i, r := range reasons {
+			rs[i] = r
+		}
+		// The event cannot be a conformant instance of its class. Say so, in
+		// a key next to fd so that fd stays exactly the envelope.
+		unmapped["fd_projection"] = map[string]any{"ocsf_conformance": "partial", "reasons": rs}
+	}
+	out["unmapped"] = unmapped
 	raw, err := json.Marshal(out)
 	if err != nil {
 		return nil, fmt.Errorf("audit: encoding OCSF: %w", err)
@@ -190,10 +201,36 @@ func (c *Catalog) EncodeOCSF(e Event, profile Profile) ([]byte, error) {
 	return raw, nil
 }
 
+// ocsfClassHasActor reports whether the pinned schema gives the class a top-level
+// actor attribute. For the classes without one, the minimal extension carries a
+// profile-safe actor under unmapped.fd instead.
+func ocsfClassHasActor(classUID int) bool {
+	switch classUID {
+	case 3003, 3005, 3006, 6002:
+		return false
+	}
+	return true
+}
+
+// Reasons an export can fail to be a conformant instance of its class (the
+// values of unmapped.fd_projection.reasons).
+const (
+	// ocsfNoGroupTarget: Group Management requires a group, and the event has no group target.
+	ocsfNoGroupTarget = "no_group_target"
+	// ocsfMemberNotUser: the member added or removed is not a user (a computer,
+	// a group, a gMSA). OCSF 1.3.0 has no attribute for such a member: user is a
+	// user, and resource is what privileges give access to.
+	ocsfMemberNotUser = "member_not_a_user"
+	// ocsfNoUserMember: the event names no member (create, delete, update, or a
+	// membership event with the member missing). The class needs user or privileges.
+	ocsfNoUserMember = "no_user_member"
+)
+
 // ocsfClassObjects adds the objects and endpoints the pinned schema defines for
 // the class. An attribute the class does not define is never emitted at the top
-// level; its content is still in unmapped.fd.
-func ocsfClassObjects(out map[string]any, classUID int, e Event, minimal bool) {
+// level; its content is still in unmapped.fd. It returns the reasons the result
+// is not conformant to the class, if any; it never invents an object to hide one.
+func ocsfClassObjects(out map[string]any, classUID int, e Event, minimal bool) []string {
 	switch classUID {
 	case 3001: // Account Change: user is required.
 		out["user"] = ocsfSubjectUser(e, minimal)
@@ -215,11 +252,7 @@ func ocsfClassObjects(out map[string]any, classUID int, e Event, minimal bool) {
 		out["privileges"] = ocsfPrivileges(e, minimal)
 		ocsfSrcIfPresent(out, e, minimal)
 	case 3006: // Group Management: group is required; one of privileges and user is required.
-		if t, ok := firstTarget(e.Targets, TargetGroup); ok {
-			out["group"] = ocsfGroup(t, minimal)
-		}
-		out["user"] = ocsfSubjectUser(e, minimal)
-		ocsfSrcIfPresent(out, e, minimal)
+		return ocsfGroupManagement(out, e, minimal)
 	case 6002: // Application Lifecycle: app is required.
 		out["app"] = map[string]any{"name": ProductName, "vendor_name": ProductVendor, "version": e.Observer.Version}
 	case 6003: // API Activity: actor, api and src_endpoint are required.
@@ -247,6 +280,32 @@ func ocsfClassObjects(out map[string]any, classUID int, e Event, minimal bool) {
 	default:
 		// A class this build does not know: the common attributes only.
 	}
+	return nil
+}
+
+// ocsfGroupManagement fills Group Management. group is the first group target.
+// user is the member that was added or removed, and only that: the first user
+// target. The actor is never put in user (this class has no actor attribute;
+// the actor is preserved under unmapped.fd). A missing or non-user member leaves
+// user out and the export is marked partial.
+func ocsfGroupManagement(out map[string]any, e Event, minimal bool) []string {
+	var reasons []string
+	gi := slices.IndexFunc(e.Targets, func(t Target) bool { return t.Type == TargetGroup })
+	if gi >= 0 {
+		out["group"] = ocsfGroup(e.Targets[gi], minimal)
+	} else {
+		reasons = append(reasons, ocsfNoGroupTarget)
+	}
+	if t, ok := firstTarget(e.Targets, TargetUser); ok {
+		out["user"] = ocsfTargetUser(t, minimal)
+	} else if slices.ContainsFunc(e.Targets, func(t Target) bool { return t.Type != TargetGroup }) ||
+		len(e.Targets) > 1 {
+		reasons = append(reasons, ocsfMemberNotUser)
+	} else {
+		reasons = append(reasons, ocsfNoUserMember)
+	}
+	ocsfSrcIfPresent(out, e, minimal)
+	return reasons
 }
 
 func firstTarget(ts []Target, typ TargetType) (Target, bool) {
@@ -273,22 +332,27 @@ func targetID(t Target, minimal bool) string {
 	return ""
 }
 
-// ocsfSubjectUser is the OCSF user object of the classes that require one: the
-// first user target (the account that was changed, signed in or granted
-// access), and when the event has none, the actor. Group Management, User
-// Access Management and Authorize Session have no actor attribute, so for them
-// the actor fallback is the only top-level trace of who acted.
+// ocsfSubjectUser is the OCSF user object of Account Change, Authentication,
+// Authorize Session and User Access Management: the first user target (the
+// account that was changed, signed in or granted access), and when the event
+// has none, the actor, who is then the account that signed in or received the
+// access. Group Management does not use it: there user is only the member.
 func ocsfSubjectUser(e Event, minimal bool) map[string]any {
 	if t, ok := firstTarget(e.Targets, TargetUser); ok {
-		u := map[string]any{}
-		putIf(u, "uid", targetID(t, minimal))
-		if !minimal {
-			putIf(u, "name", t.Name)
-			putIf(u, "domain", t.Domain)
-		}
-		return ocsfIdentified(u)
+		return ocsfTargetUser(t, minimal)
 	}
 	return ocsfActorUser(e.Actor, minimal)
+}
+
+// ocsfTargetUser is the OCSF user object for a user target.
+func ocsfTargetUser(t Target, minimal bool) map[string]any {
+	u := map[string]any{}
+	putIf(u, "uid", targetID(t, minimal))
+	if !minimal {
+		putIf(u, "name", t.Name)
+		putIf(u, "domain", t.Domain)
+	}
+	return ocsfIdentified(u)
 }
 
 // ocsfIdentified makes sure a user object carries one of uid, name or account,
@@ -405,7 +469,7 @@ func ocsfDst(out map[string]any, e Event, minimal bool) {
 	}
 }
 
-func ocsfMinimalExtension(e Event) map[string]any {
+func ocsfMinimalExtension(e Event, withActor bool) map[string]any {
 	targets := make([]any, 0, len(e.Targets))
 	for _, t := range e.Targets {
 		m := map[string]any{"type": string(t.Type)}
@@ -434,5 +498,12 @@ func ocsfMinimalExtension(e Event) map[string]any {
 		"pseudonymized": e.Privacy.Pseudonymized,
 	}
 	putIf(fd, "tier", e.Actor.Tier)
+	if withActor {
+		// For classes with no OCSF actor attribute. After minimalView, uid is
+		// present only when it is already a pseudonym token.
+		actor := map[string]any{"type": string(e.Actor.Type)}
+		putIf(actor, "uid", e.Actor.UID)
+		fd["actor"] = actor
+	}
 	return fd
 }

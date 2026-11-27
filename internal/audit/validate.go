@@ -109,7 +109,7 @@ func (c *Catalog) validate(e Event, sealed bool) error {
 	c.validateActor(&p, e, spec)
 	c.validateSrc(&p, e, spec)
 	c.validateRemote(&p, e, spec)
-	c.validateTargets(&p, e, spec)
+	c.validateTargets(&p, e, spec, sealed)
 	c.validateChanges(&p, e, spec)
 	c.validateAuthz(&p, e, spec)
 	c.validateCorrelation(&p, e, spec)
@@ -246,12 +246,18 @@ func validateFailureInfo(p *problems, f *FailureInfo, r Rules) {
 	}
 }
 
-func (c *Catalog) validateTargets(p *problems, e Event, spec ActionSpec) {
+func (c *Catalog) validateTargets(p *problems, e Event, spec ActionSpec, sealed bool) {
 	if spec.Rules.Targets == TargetsRequired {
 		p.addf("targets", len(e.Targets) > 0, "at least one target is required")
 	}
 	p.addf("targets", len(e.Targets) <= maxTargets, "too many targets")
+	// RequireTargetTypes is a write-path rule. A record sealed before the rule
+	// existed (a user-only membership event, say) stays valid, and its OCSF
+	// export is marked partial instead.
 	for _, need := range spec.Rules.RequireTargetTypes {
+		if sealed {
+			break
+		}
 		has := slices.ContainsFunc(e.Targets, func(t Target) bool { return t.Type == need })
 		p.addf("targets", has, "a target of type "+string(need)+" is required")
 	}

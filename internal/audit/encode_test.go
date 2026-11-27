@@ -335,9 +335,18 @@ func TestOCSFMinimalOmitsPersonalData(t *testing.T) {
 			t.Errorf("minimal fd lacks %s", k)
 		}
 	}
-	for _, k := range []string{"message", "changes", "actor", "observer", "privacy"} {
+	for _, k := range []string{"message", "changes", "observer", "privacy"} {
 		if _, ok := fd[k]; ok {
 			t.Errorf("minimal fd has %s", k)
+		}
+	}
+	// Group Management has no OCSF actor attribute, so the minimal extension
+	// keeps a profile-safe actor: type, and uid only if already a pseudonym.
+	if a, ok := fd["actor"]; ok {
+		for k := range jobj(t, a) {
+			if k != "type" && k != "uid" {
+				t.Errorf("minimal fd actor has %s", k)
+			}
 		}
 	}
 	// Identifiers and outcomes survive.

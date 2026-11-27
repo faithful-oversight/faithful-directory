@@ -72,7 +72,8 @@ type Rules struct {
 	TargetTypes []TargetType
 	// RequireTargetTypes lists target types that must each appear at least
 	// once. The OCSF projection needs them: Group Management requires a group
-	// object, so a group.member.* event without a group target is refused.
+	// object, so a new group.member.* event without a group target is refused.
+	// The rule applies to Validate only, never to ValidateSealed.
 	RequireTargetTypes []TargetType
 	// Changes says whether changes are required or forbidden.
 	Changes ChangesRule
