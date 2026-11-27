@@ -62,8 +62,36 @@ This is the third round with flight-safety findings, so the fix is structural ra
 
 | Finding | Severity | Assessment | Disposition | Fix commit | Proving test |
 |---|---|---|---|---|---|
-| FD-PR1-R3-01: a stale retry can remove an applied step from the rollback set | High | **Agree.** `abandonStep` deletes the step from `Applied` with no record of whether this attempt created the marker. | Fix in progress | | |
-| FD-PR1-R3-02: successive bounded waits can still exhaust the lease before rollback | High | **Agree.** Validation bounds each timeout separately against `LeaseTTL`, and the lease is not renewed between waits. | Fix in progress | | |
-| FD-PR1-R3-03: concurrent deliveries exceed the stalled-sink cap | Medium | **Agree.** `deliver` checks `abandoned` before starting a delivery but only increments it on timeout. | Fix in progress | | |
-| FD-PR1-R3-04: an audited promotion resume returns an empty outcome | Medium | **Agree.** The ordinary resumed-promotion branch does not call `settle`. | Fix in progress | | |
+| FD-PR1-R3-01: a stale retry can remove an applied step from the rollback set | High | **Agree.** `abandonStep` deletes the step from `Applied` with no record of whether this attempt created the marker. | Fixed (structural: `Applied` is the rollback set and only grows; freshness is checked before the marker; `abandonStep` removed) | a9f50f9 | `TestStaleRetryKeepsEarlierAppliedStepInRollbackSet`, `TestMarkerWithoutApplyIsSafeToUndo`, `TestRunnerInvariantsUnderFaults` |
+| FD-PR1-R3-02: successive bounded waits can still exhaust the lease before rollback | High | **Agree.** Validation bounds each timeout separately against `LeaseTTL`, and the lease is not renewed between waits. | Fixed (the run's lease budget caps every wait at min(timeout, remaining lease − interval) and renews before an uncovered wait; validation requires AuditTimeout + MetricsTimeout + Interval < LeaseTTL) | a9f50f9 | `TestMaximumTimeoutsNeverLoseTheLease`, `TestTimeoutBudgetMustFitInsideTheLease`, `TestLeaseBudgetRenewsCapsAndRefuses`, `TestRunnerInvariantsUnderFaults` |
+| FD-PR1-R3-03: concurrent deliveries exceed the stalled-sink cap | Medium | **Agree.** `deliver` checks `abandoned` before starting a delivery but only increments it on timeout. | Fixed (a slot is reserved by CAS before the sink call and released on exit; cap 32) | a9f50f9 | `TestConcurrentDeliveriesRespectTheCap`, `TestRunnerInvariantsUnderFaults` |
+| FD-PR1-R3-04: an audited promotion resume returns an empty outcome | Medium | **Agree.** The ordinary resumed-promotion branch does not call `settle`. | Fixed (every Resume branch settles its outcome from persisted state) | a9f50f9 | `TestResumeOfStartedPromotionSettlesItsOutcome`, `TestRunnerInvariantsUnderFaults` |
 | Local gate: the TLS expiry fixture mixes the wall clock and a fake clock | Defect | **Agree.** The fixture's expiry used the wall clock, but the warning compared against a fake clock fixed at 2026-11-22. A sweep found no other test that mixes fixed dates with the wall clock; the remaining `time.Now` uses measure durations. | Fixed | 5dc7c48 | `TestCertReloaderWarnsOnNearExpiry` |
+
+### Invariant evidence
+
+`TestRunnerInvariantsUnderFaults` drives Start, Watch, Promote, Resume, Rollback, Hold and Release against synthetic collaborators with seeded random faults:
+
+- Sink errors, slow sinks and stalls, both honoring and ignoring cancellation, plus outage operations that use every allowance in full.
+- Bursts of 96 concurrent deliveries.
+- Store failures, and executor Apply, Undo and Verify failures, both before and after the step took effect.
+- Metrics that fail, stall, or come back stale, future-dated, partial or breaching.
+- Interrupted calls and clock jumps.
+
+After every operation it checks eight invariants:
+
+- (a) Every applied step is in the rollback set, and the rollback set never shrinks.
+- (b) The returned outcome equals the persisted state.
+- (c) No verified rollback is recorded while a step is still applied.
+- (d) The number of in-flight sink calls never exceeds the cap.
+- (e) No promotion Apply runs on stale gates or without a successful audit.
+- (f) A breach always leaves a rollback marker.
+- (g) No operation loses its lease.
+- (h) A drained flight is always recoverable.
+
+Results:
+
+- The flight engineer ran 5,000 seeds (150,000 operations) with 0 violations, and a separate 2,000-seed run under `-race`.
+- Claude independently ran 2,000 further seeds (starting at seed 900000) with 0 violations.
+- Mutation checks confirmed that the test catches each old bug class when it is put back.
+- The test found one real bug the reviews had missed: `touchLease` extended the in-memory lease budget before the save, so a failed save left the runner believing it had lease time it lacked. Fixed in the same commit.
