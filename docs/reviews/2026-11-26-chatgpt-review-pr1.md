@@ -1,0 +1,35 @@
+# ChatGPT review of PR #1: Claude's assessment
+
+- Review: workspace `documents/product/faithful-directory/2026-11-26-pr-1-review.md` (workspace PR #107), at head `bb7ed838f114fde0dd0c6c14c6451ce4237a1d2f`.
+- Assessed by Claude on 2026-11-26 against the same head. Each finding was checked in the code before it was accepted.
+
+## Findings
+
+| Finding | Severity | Assessment | Evidence checked |
+|---|---|---|---|
+| FD-PR1-01: an audit outage can prevent a safety rollback | High | **Agree.** `evaluateGates` returns the `gates.evaluated` emit error after the evaluation is stored. `watchTick` returns on that error before it acts on `DecisionRollback`. A `metrics.failed` emit error and an `autoHold` emit error also end the watch early. Safety actions must not depend on audit delivery. Audit failures must stay visible, and fail-closed forward execution stays as it is. | `internal/flight/runner.go` `watchTick` and `evaluateGates` |
+| FD-PR1-02: expired samples can authorize promotion | High | **Agree.** `Flight.Eligible` checks the stored `GateOK` status and the elapsed window, but never the sample age. A delayed `Promote` or a resumed promotion can advance on stale telemetry. Gates must be evaluated again from fresh samples before promotion starts, before each step, and at the terminal transition. | `internal/flight/types.go` `Eligible`; `runner.go` promote and resume |
+| FD-PR1-03: OCSF export misclassifies events | Medium | **Agree.** Group Management create and delete are reversed: the catalog has create = 5 and delete = 6, but OCSF 1.3.0 is 5 Delete and 6 Create. Several Account Change activity IDs differ from 1.3.0: Disable, Delete, Password Change and Reset, and MFA Enable and Disable. The required `group` object is missing. The test compares the encoder with the same catalog, so the two can agree on wrong values. The fix verifies against the pinned upstream schema (`ocsf/ocsf-schema` tag `v1.3.0`), not against the catalog. Sealed `fd.audit.v1` bytes are not rewritten. | `internal/audit/catalog_data.go`, `encode_ocsf.go`, `encode_test.go` |
+| FD-PR1-04: `--check-config` rejects trusted TLS mounts | Medium | **Agree.** `checkConfig` builds the reloader with `ReloaderOptions{}`, but startup passes `cfg.Secrets.TrustedDirs`, so the two entry points disagree. | `cmd/faithful-directory/run.go` `checkConfig`; `internal/server/server.go` |
+
+## Governance items
+
+- **Compliance claim: agree, corrected.** The PR description said the ledger "meets" the 10-framework matrix, which overstates Phase 0. It now says Phase 0 provides the sealed-ledger primitives, the draft control mappings and the retention calculations. Runtime assurance is **[UNVERIFIED]** until these exist: ledger persistence independent of the log level, off-host anchors, SIEM delivery with retry, and enforced retention and legal hold.
+- **Phase 0 exit: agree.** The Cedar, durable-workflow and appliance ADR spikes stay open for Phase 0 closure. PR #1 is the foundation contribution, not Phase 0 closure.
+- **Role journeys: agree.** The role-journey verification for customers, help desk, admins, assessors and leadership is Phase 1 and later acceptance work. The production API is a deny-all scaffold.
+- **Preview: agree, fixing in this PR.** An employee's own-request trace links to the Evidence workspace, which the employee role cannot open. The fix gives the employee a scoped trace without assessor access.
+- **DCO: agree, recording the exception.** The squash trailer does not satisfy the per-commit DCO job on PR #1 itself. The five unsigned commits (`0fe8572`, `307022d`, `82254b2`, `39824de`, `b9109d9`) are recorded as an approved exception, under Filip's no-rewrite decision of 2026-11-26. After the merge, the squashed commit's author and trailer are checked.
+- **Timing-sensitive test: agree.** `TestOutstandingMetricsReadIsNotRepeated` failed once with its 5 ms deadline. It will be made independent of timing.
+
+## Dispositions
+
+| Finding | Disposition | Fix commit | Proving test |
+|---|---|---|---|
+| FD-PR1-01 | Accepted, fix in progress | | |
+| FD-PR1-02 | Accepted, fix in progress | | |
+| FD-PR1-03 | Accepted, fix in progress | | |
+| FD-PR1-04 | Accepted, fix in progress | | |
+| Preview trace link | Accepted, fix in progress | | |
+| Timing-sensitive test | Accepted, fix in progress | | |
+| Compliance claim | Corrected in the PR description | n/a | n/a |
+| DCO exception | Recorded here | n/a | n/a |
