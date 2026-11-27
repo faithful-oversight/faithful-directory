@@ -121,10 +121,15 @@
   ui.btn = (label, act, o = {}) => `<button class="btn ${o.kind || ""} ${o.sm ? "sm" : ""}" ${act ? `data-act="${act}"` : ""} ${o.arg != null ? `data-arg="${esc(o.arg)}"` : ""} ${o.go ? `data-go="${o.go}"` : ""} ${o.disabled ? "disabled" : ""} ${o.title ? `title="${esc(o.title)}"` : ""}>${o.icon ? FD.icon(o.icon) : ""}${label}</button>`;
   ui.pill = (text, kind) => `<span class="pill ${kind || ""}">${text}</span>`;
   ui.stat = (o) => `<section class="card stat"><div class="l">${o.icon ? `<span class="ic">${FD.icon(o.icon)}</span>` : ""}${o.label}</div><div class="v ${o.cls || ""}">${o.value}</div>${o.sub ? `<div class="d">${o.sub}</div>` : ""}</section>`;
-  /* Roles without the Evidence workspace get a scoped trace of their own request on the Requests page. */
-  ui.trace = (id) => (FD.can("evidence")
-    ? `<a class="idlink" href="#/evidence/${id}" title="Open the trace for ${id}">${id}</a>`
-    : `<a class="idlink" href="#/requests/${id}" title="Open the trace for ${id}">${id}</a>`);
+  /* Evidence roles open the trace in Evidence. Other roles get a link only for a real request they may see
+     (their own, or one waiting on them), which opens its scoped trace on Requests. Any other correlation
+     (flight, help desk, SIEM) stays at its source and shows as plain text, never a link to a page that cannot match it. */
+  ui.trace = (id) => {
+    if (FD.can("evidence")) return `<a class="idlink" href="#/evidence/${id}" title="Open the trace for ${id}">${id}</a>`;
+    const r = FD.state.requests.find((x) => x.id === id);
+    if (r && FD.can("requests") && (r.who === FD.me().id || r.approver === FD.role().who)) return `<a class="idlink" href="#/requests/${id}" title="Open the trace for ${id}">${id}</a>`;
+    return `<span class="mono" title="Correlation ID ${id}">${id}</span>`;
+  };
   ui.intentLink = (id) => (id ? `<a class="idlink" href="#/intent/${id}">${id}</a>` : "");
   ui.flightLink = (id) => `<a class="idlink" href="#/flights/${id}">${id}</a>`;
   ui.av = (name, size) => `<span class="av" style="${size ? `width:${size}px;height:${size}px;font-size:${Math.round(size / 2.7)}px` : ""}">${FD.initials(name)}</span>`;

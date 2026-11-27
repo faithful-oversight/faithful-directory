@@ -31,6 +31,16 @@ with sync_playwright() as p:
     if pg.evaluate("!!document.querySelector('#view a[href^=\"#/evidence\"]')"): errors.append("employee/requests: link to Evidence")
     if pg.evaluate("document.querySelector('[data-testid=trace-id]')?.textContent") != rid or not pg.evaluate("document.querySelectorAll('#view .trace .tr').length > 1"):
         errors.append("employee/requests: scoped trace panel missing")
+    # A correlation that is not a request must not link to Requests or Evidence for these roles.
+    for role in ("employee", "approver"):
+        pg.evaluate(f"FD.state.role='{role}'")
+        other = pg.evaluate("FD.data.flights[0].trace")
+        if pg.evaluate(f"FD.state.requests.some(r => r.id === '{other}')"): errors.append(f"{role}: sample flight correlation is a request")
+        html = pg.evaluate(f"FD.ui.trace('{other}')")
+        if "<a " in html or "href" in html: errors.append(f"{role}: non-request correlation {other} renders as a link")
+    pg.evaluate("FD.state.role='employee'")
+    pg.evaluate(f"FD.go('requests/{other}')"); pg.wait_for_timeout(60)
+    if pg.evaluate("document.querySelector('#view').innerText.includes('failed to draw')"): errors.append("employee: unmatched correlation broke Requests")
     b.close()
 print(json.dumps({"errors": errors}, indent=1))
 sys.exit(1 if errors else 0)
