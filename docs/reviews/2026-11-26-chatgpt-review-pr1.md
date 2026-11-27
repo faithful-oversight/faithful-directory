@@ -47,3 +47,23 @@ ChatGPT marked FD-PR1-04 resolved and FD-PR1-01, FD-PR1-02 and FD-PR1-03 partial
 | FD-PR1-R2-04: initial promotion evaluates gates, a stateful step, before authorization | Medium | **Agree.** This ordering was introduced by the FD-PR1-02 fix. | Fixed (authorize before evaluation) | 5ed61f9 | `TestDeniedPromotionLeavesStateUntouched` |
 | FD-PR1-R2-05: Group Management puts the actor in `user`; sealed user-only membership records fail `ValidateSealed` | Medium | **Agree.** `ocsfSubjectUser` falls back to the actor, and `RequireTargetTypes` also applies to sealed validation. | Fixed (`user` is the member only; partial-conformance marker with reasons; group-target rule on the write path only). Extended in `cd1aee0` to every identity class: `user` is the event's subject | f85b57b, cd1aee0 | `TestCatalogOCSFGroupMembershipShapes`, `TestCatalogOCSFSubjectUserShapes`, `TestCatalogOCSFLegacySealedRecords` |
 | FD-PR1-R2-06: the preview routes non-request correlations to Requests | Low | **Agree.** | Fixed | 64de6f0 | `check.py` non-request correlation assertions |
+
+## Third review at `caaa73e` (ChatGPT, 2026-11-27)
+
+ChatGPT marked these findings resolved: FD-PR1-R2-04, R2-05 and R2-06. FD-PR1-R2-01, R2-02 and R2-03 remain open through the new findings below. Claude checked each finding in the code at `caaa73e` and accepted all of them.
+
+This is the third round with flight-safety findings, so the fix is structural rather than per scenario:
+
+- The rollback set only grows.
+- The time budget is set by the lease.
+- Delivery capacity is reserved before use.
+- Every outcome is derived from persisted state.
+- A seeded fault-injection test (`TestRunnerInvariantsUnderFaults`) checks the safety invariants after every operation across thousands of random failure schedules.
+
+| Finding | Severity | Assessment | Disposition | Fix commit | Proving test |
+|---|---|---|---|---|---|
+| FD-PR1-R3-01: a stale retry can remove an applied step from the rollback set | High | **Agree.** `abandonStep` deletes the step from `Applied` with no record of whether this attempt created the marker. | Fix in progress | | |
+| FD-PR1-R3-02: successive bounded waits can still exhaust the lease before rollback | High | **Agree.** Validation bounds each timeout separately against `LeaseTTL`, and the lease is not renewed between waits. | Fix in progress | | |
+| FD-PR1-R3-03: concurrent deliveries exceed the stalled-sink cap | Medium | **Agree.** `deliver` checks `abandoned` before starting a delivery but only increments it on timeout. | Fix in progress | | |
+| FD-PR1-R3-04: an audited promotion resume returns an empty outcome | Medium | **Agree.** The ordinary resumed-promotion branch does not call `settle`. | Fix in progress | | |
+| Local gate: the TLS expiry fixture mixes the wall clock and a fake clock | Defect | **Agree.** The fixture's expiry used the wall clock, but the warning compared against a fake clock fixed at 2026-11-22. A sweep found no other test that mixes fixed dates with the wall clock; the remaining `time.Now` uses measure durations. | Fixed | 5dc7c48 | `TestCertReloaderWarnsOnNearExpiry` |
