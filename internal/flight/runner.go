@@ -99,6 +99,8 @@ type Runner struct {
 	cfg RunnerConfig
 	seq atomic.Uint64
 
+	auditFailures atomic.Int64
+
 	metricsMu      sync.Mutex
 	metricsPending map[string]chan metricsResult
 }
@@ -774,14 +776,16 @@ func (r *Runner) Watch(ctx context.Context, id string) (out Outcome, err error) 
 	return out, err
 }
 
-func (r *Runner) watch(ctx context.Context, id string) (Outcome, error) {
+func (r *Runner) watch(ctx context.Context, id string) (out Outcome, err error) {
+	al := &auditLog{r: r}
+	defer func() { err = errors.Join(err, al.err()) }()
 	tk := r.cfg.Engine.clock.NewTicker(r.cfg.Interval)
 	defer tk.Stop()
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		out, done, err := r.watchOnce(ctx, id)
+		out, done, err := r.watchOnce(ctx, id, al)
 		if done || err != nil {
 			return out, err
 		}
@@ -793,7 +797,7 @@ func (r *Runner) watch(ctx context.Context, id string) (Outcome, error) {
 	}
 }
 
-func (r *Runner) watchOnce(ctx context.Context, id string) (Outcome, bool, error) {
+func (r *Runner) watchOnce(ctx context.Context, id string, al *auditLog) (Outcome, bool, error) {
 	f, err := r.load(ctx, id)
 	if err != nil {
 		return "", true, err
@@ -811,7 +815,7 @@ func (r *Runner) watchOnce(ctx context.Context, id string) (Outcome, bool, error
 		return OutcomePreempted, true, nil
 	}
 	now := r.cfg.Engine.clock.Now()
-	ev, err := r.evaluateGates(ctx, id, f, now)
+	ev, err := r.evaluateGates(ctx, id, f, now, al)
 	if err != nil {
 		return "", true, err
 	}
@@ -821,12 +825,14 @@ func (r *Runner) watchOnce(ctx context.Context, id string) (Outcome, bool, error
 		return OutcomeRolledBack, true, r.beginRollback(ctx, id, RunnerActor, reason)
 	case DecisionHold:
 		if err := r.autoHold(ctx, id, "gate data unknown: "+strings.Join(ev.Reasons, "; ")); err != nil {
-			return "", true, err
+			if !errors.Is(err, ErrSink) || !al.note(err) {
+				return "", true, err
+			}
 		}
 	case DecisionContinue:
 		// Nothing to do before the window check below.
 	}
-	return r.watchVerdict(ctx, id, ev, now)
+	return r.watchVerdict(ctx, id, ev, now, al)
 }
 
 // watchStage maps the flight's stage to a watch result. final is false only
@@ -846,16 +852,15 @@ func watchStage(f *Flight) (out Outcome, final bool, err error) {
 
 // evaluateGates samples the metrics, evaluates every gate and stores the
 // result on the flight. A failing metrics source yields no samples, so every
-// gate becomes unknown, which holds the flight.
-func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, now time.Time) (Evaluation, error) {
+// gate becomes unknown, which holds the flight. An audit failure never stops
+// the evaluation: the result is stored first and the failure goes to al.
+func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, now time.Time, al *auditLog) (Evaluation, error) {
 	samples, serr := r.readMetrics(ctx, id, metricsOf(f.Gates))
 	if serr != nil {
 		if ctx.Err() != nil {
 			return Evaluation{}, ctx.Err()
 		}
-		if err := r.emit(ctx, f, EventMetricsFailed, func(e *Event) { e.Err = serr.Error() }); err != nil {
-			return Evaluation{}, err
-		}
+		al.note(r.emit(ctx, f, EventMetricsFailed, func(e *Event) { e.Err = serr.Error() }))
 		samples = nil
 	}
 	ev := Evaluate(f.Gates, samples, now, r.cfg.Eval)
@@ -870,11 +875,51 @@ func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, now ti
 	if err != nil {
 		return Evaluation{}, err
 	}
-	err = r.emit(ctx, f, EventGatesEvaluated, func(e *Event) {
+	al.note(r.emit(ctx, f, EventGatesEvaluated, func(e *Event) {
 		e.Decision, e.Gates, e.Reason = ev.Decision, ev.Gates, strings.Join(ev.Reasons, "; ")
-	})
-	return ev, err
+	}))
+	return ev, nil
 }
+
+// auditLog collects audit (event sink) failures that must not stop a safety
+// path, so they stay visible without weakening it: each is counted on the
+// Runner and the first few are joined into the error the call returns.
+type auditLog struct {
+	r    *Runner
+	errs []error
+	n    int
+}
+
+const maxAuditErrs = 4
+
+// note records err if it is a sink failure and reports whether it was one.
+func (a *auditLog) note(err error) bool {
+	if err == nil {
+		return false
+	}
+	a.r.auditFailures.Add(1)
+	a.n++
+	if len(a.errs) < maxAuditErrs {
+		a.errs = append(a.errs, err)
+	}
+	return true
+}
+
+// err is the joined audit failure, or nil.
+func (a *auditLog) err() error {
+	if a.n == 0 {
+		return nil
+	}
+	if a.n > len(a.errs) {
+		return errors.Join(append(a.errs, fmt.Errorf("%w: %d audit failures in total", ErrSink, a.n))...)
+	}
+	return errors.Join(a.errs...)
+}
+
+// AuditFailures counts the event sink failures this Runner survived on safety
+// paths (automatic rollback, hold, watch). Forward paths fail closed instead
+// and report the error to the caller.
+func (r *Runner) AuditFailures() int64 { return r.auditFailures.Load() }
 
 type metricsResult struct {
 	samples []Sample
@@ -933,7 +978,7 @@ func (r *Runner) setPending(id string, ch chan metricsResult) {
 
 // watchVerdict decides the outcome once the gates were evaluated and any
 // automatic hold applied: keep watching, held, or eligible.
-func (r *Runner) watchVerdict(ctx context.Context, id string, ev Evaluation, now time.Time) (Outcome, bool, error) {
+func (r *Runner) watchVerdict(ctx context.Context, id string, ev Evaluation, now time.Time, al *auditLog) (Outcome, bool, error) {
 	f, err := r.load(ctx, id)
 	if err != nil {
 		return "", true, err
@@ -943,7 +988,9 @@ func (r *Runner) watchVerdict(ctx context.Context, id string, ev Evaluation, now
 	}
 	if !f.Held && !f.AllGatesOK() {
 		if err := r.autoHold(ctx, id, "watch window ended with a gate in warning: "+strings.Join(ev.Reasons, "; ")); err != nil {
-			return "", true, err
+			if !errors.Is(err, ErrSink) || !al.note(err) {
+				return "", true, err
+			}
 		}
 		return "", false, nil
 	}
@@ -992,6 +1039,17 @@ func (r *Runner) promote(ctx context.Context, id, actor, reason string) error {
 		if f.Held {
 			return refuse(f, StagePromoted, ErrHeld, "held by "+f.HeldBy)
 		}
+		if !f.WatchComplete(r.cfg.Engine.clock.Now()) {
+			return refuse(f, StagePromoted, ErrNotEligible, "watch window open")
+		}
+		// Stored gate results may be old (or left unknown by a past outage);
+		// decide from a fresh read, which also lets a recovered flight go on.
+		if err := r.requireFreshGates(ctx, id); err != nil {
+			return err
+		}
+		if f, err = r.load(ctx, id); err != nil {
+			return err
+		}
 		if !f.Eligible(r.cfg.Engine.clock.Now()) {
 			return refuse(f, StagePromoted, ErrNotEligible, "watch window open or gates not ok")
 		}
@@ -1024,30 +1082,105 @@ func (r *Runner) runPromotion(ctx context.Context, id, actor, reason string) err
 		return err
 	}
 	for {
-		f, err := r.load(ctx, id)
-		if err != nil {
+		done, err := r.promotionTick(ctx, id, actor, reason)
+		if done || err != nil {
 			return err
-		}
-		if rollbackPending(f) {
-			return r.finishRollback(ctx, id)
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		next, found, err := r.nextPromotionStep(f)
-		if err != nil {
-			return err
-		}
-		if !found {
-			_, err := r.mutate(ctx, id, func(f *Flight) error {
-				return r.cfg.Engine.transitionPreauthorized(ctx, f, StagePromoted, actor, reason)
-			})
-			return err
-		}
-		if err := r.runStep(ctx, id, next); err != nil {
-			return r.failStep(ctx, id, err)
 		}
 	}
+}
+
+// promotionTick performs one iteration of runPromotion: it refreshes the
+// gates, then applies the next step or commits the terminal transition.
+func (r *Runner) promotionTick(ctx context.Context, id, actor, reason string) (done bool, err error) {
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return true, err
+	}
+	if rollbackPending(f) {
+		return true, r.finishRollback(ctx, id)
+	}
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	// Stored gate results age: re-read the metrics before every side effect
+	// and before the terminal transition.
+	if err := r.requireFreshGates(ctx, id); err != nil {
+		return true, err
+	}
+	if f, err = r.load(ctx, id); err != nil {
+		return true, err
+	}
+	next, found, err := r.nextPromotionStep(f)
+	if err != nil {
+		return true, err
+	}
+	if !found {
+		_, err := r.mutate(ctx, id, func(f *Flight) error {
+			if err := r.touchLease(ctx, f); err != nil {
+				return err
+			}
+			// Checked in the same commit as the transition.
+			if !gatesFresh(f.Gates, r.cfg.Engine.clock.Now(), r.cfg.Eval) {
+				return refuse(f, StagePromoted, ErrNotEligible, "gate samples are stale")
+			}
+			return r.cfg.Engine.transitionPreauthorized(ctx, f, StagePromoted, actor, reason)
+		})
+		return true, err
+	}
+	if err := r.runStep(ctx, id, next); err != nil {
+		return true, r.failStep(ctx, id, err)
+	}
+	return false, nil
+}
+
+// requireFreshGates re-evaluates the gates from a fresh metrics read. A fresh
+// breach takes the automatic rollback path; stale, missing, future-dated or
+// warning data refuses forward progress (ErrNotEligible). This is a forward
+// path, so an audit failure while recording the evaluation fails closed.
+func (r *Runner) requireFreshGates(ctx context.Context, id string) error {
+	f, err := r.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	al := &auditLog{r: r}
+	ev, err := r.evaluateGates(ctx, id, f, r.cfg.Engine.clock.Now(), al)
+	if err != nil {
+		return err
+	}
+	if ev.Decision == DecisionRollback {
+		reason := "automatic rollback: " + strings.Join(ev.Reasons, "; ")
+		rbErr := r.beginRollback(ctx, id, RunnerActor, reason)
+		return errors.Join(fmt.Errorf("%w: gate breach before promotion finished: %s", ErrRolledBack, strings.Join(ev.Reasons, "; ")), rbErr, al.err())
+	}
+	if aerr := al.err(); aerr != nil {
+		return aerr
+	}
+	for _, g := range ev.Gates {
+		if g.Status != GateOK {
+			return refuse(f, StagePromoted, ErrNotEligible, "gate "+g.Name+" is "+string(g.Status)+": "+strings.Join(ev.Reasons, "; "))
+		}
+	}
+	return nil
+}
+
+// gatesFresh reports whether every stored gate result rests on a sample that
+// is still fresh at now under opts and the gate's own MaxAge, and is ok.
+func gatesFresh(gates []Gate, now time.Time, opts EvalOptions) bool {
+	opts = opts.withDefaults()
+	if len(gates) == 0 {
+		return false
+	}
+	for _, g := range gates {
+		maxAge := opts.MaxSampleAge
+		if g.MaxAge > 0 {
+			maxAge = g.MaxAge
+		}
+		if g.Status != GateOK || g.LastSample.IsZero() ||
+			now.Sub(g.LastSample) > maxAge || g.LastSample.After(now.Add(opts.FutureTolerance)) {
+			return false
+		}
+	}
+	return true
 }
 
 // nextPromotionStep re-checks, before every step, that the flight is not held
@@ -1098,11 +1231,24 @@ func (r *Runner) resume(ctx context.Context, id, actor, reason string) (Outcome,
 	if err := checkActorReason(f, f.Stage, actor, reason, false); err != nil {
 		return "", err
 	}
-	if err := r.emit(ctx, f, EventFlightResumed, func(e *Event) { e.Actor, e.Reason = actor, reason }); err != nil {
-		return "", err
-	}
+	resumed := func(e *Event) { e.Actor, e.Reason = actor, reason }
 	if rollbackPending(f) {
-		return OutcomeRolledBack, r.finishRollback(ctx, id)
+		// A pending rollback is finished first; an audit outage must not
+		// delay it. The failure is still reported.
+		al := &auditLog{r: r}
+		al.note(r.emit(ctx, f, EventFlightResumed, resumed))
+		return OutcomeRolledBack, errors.Join(r.finishRollback(ctx, id), al.err())
+	}
+	if f.Stage == StageObserve && !f.Promoting {
+		// Watching moves nothing forward, so it stays armed during an
+		// audit outage; the failure is reported when the watch ends.
+		al := &auditLog{r: r}
+		al.note(r.emit(ctx, f, EventFlightResumed, resumed))
+		out, err := r.watch(ctx, id)
+		return out, errors.Join(err, al.err())
+	}
+	if err := r.emit(ctx, f, EventFlightResumed, resumed); err != nil {
+		return "", err
 	}
 	switch f.Stage {
 	case StageDraft:
@@ -1118,13 +1264,10 @@ func (r *Runner) resume(ctx context.Context, id, actor, reason string) (Outcome,
 			return "", err
 		}
 		return r.watch(ctx, id)
-	default: // StageObserve
-		if f.Promoting {
-			if err := r.runPromotion(ctx, id, actor, reason); err != nil {
-				return "", err
-			}
-			return OutcomePromoted, nil
+	default: // StageObserve with a started promotion (watching returned above)
+		if err := r.runPromotion(ctx, id, actor, reason); err != nil {
+			return "", err
 		}
-		return r.watch(ctx, id)
+		return OutcomePromoted, nil
 	}
 }

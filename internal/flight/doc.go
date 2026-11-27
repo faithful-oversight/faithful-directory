@@ -60,6 +60,25 @@
 // is not repeated. An operator Rollback records a preempt request, the watcher
 // yields the lease within one tick, and a request that times out is cleared.
 //
+// # Audit outages and stale data
+//
+// Forward execution (canary and promotion steps, the terminal transition) is
+// fail-closed: if the event sink fails, the step is not taken. Safety paths
+// never wait on the sink. A breach persists and performs the rollback, an
+// unknown-data hold keeps monitoring, and Resume finishes a pending rollback
+// first, all with the sink down. The failures stay visible: they are counted
+// (Runner.AuditFailures) and the first few are joined into the error the call
+// returns (errors.Is(err, ErrSink)), next to the outcome. Lease and fencing
+// checks are unchanged.
+//
+// Stored gate results age. Before a promotion starts, before each remaining
+// promotion step, and again in the same commit as the terminal transition, the
+// runner re-reads the metrics and re-evaluates every gate with the runner's
+// EvalOptions and each gate's MaxAge. A fresh breach rolls the flight back;
+// stale, missing, future-dated or warning data refuses forward progress with
+// ErrNotEligible, leaving a started promotion resumable once fresh healthy
+// samples return.
+//
 // Every claim increments Flight.LeaseEpoch, a per-flight monotonic fencing
 // token (epochs of different flights are not comparable) that is passed to
 // Executor Apply, Rollback and Verify through the context (read it with

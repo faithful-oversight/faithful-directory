@@ -872,8 +872,30 @@ func TestSinkFailureOnLaterEventsStopsForwardProgress(t *testing.T) {
 				}
 				return
 			}
-			if _, err := r.runner.Watch(bg, f.ID); !errors.Is(err, ErrSink) {
-				t.Fatalf("got %v", err)
+			// FD-PR1-01: an audit outage never ends a watch early; it is
+			// reported when the watch ends. Metrics failures hold the flight
+			// and the watch goes on, so cancel it after a few ticks.
+			ctx, cancel := context.WithCancel(bg)
+			defer cancel()
+			inner := r.met.gen
+			r.met.gen = func(now time.Time, calls int) ([]Sample, error) {
+				if typ == EventMetricsFailed && calls >= 12 {
+					cancel()
+				}
+				return inner(now, calls)
+			}
+			out, err := r.runner.Watch(ctx, f.ID)
+			if !errors.Is(err, ErrSink) {
+				t.Fatalf("got %v %v", out, err)
+			}
+			if typ == EventGatesEvaluated && out != OutcomeEligible {
+				t.Fatalf("a healthy flight should still reach eligible: %s", out)
+			}
+			if typ == EventMetricsFailed && !errors.Is(err, context.Canceled) {
+				t.Fatalf("the held watch must have kept monitoring until canceled: %v", err)
+			}
+			if r.runner.AuditFailures() == 0 {
+				t.Fatal("audit failures are not counted")
 			}
 		})
 	}

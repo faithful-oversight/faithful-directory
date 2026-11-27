@@ -490,39 +490,44 @@ func TestMetricsTimeoutValidation(t *testing.T) {
 	}
 }
 
-// A metrics read that is still outstanding is not repeated; its late answer is dropped.
+// A metrics read that is still outstanding is not repeated; once its late
+// answer arrives the next read starts afresh. Driven by synchronization only,
+// with no timing: the first read ends because its caller cancels.
 func TestOutstandingMetricsReadIsNotRepeated(t *testing.T) {
 	t.Parallel()
-	r, f := startedRig(t, nil)
+	r := newRig(t, nil)
 	h := &hangSource{entered: make(chan struct{}), release: make(chan struct{})}
-	run, _ := NewRunner(RunnerConfig{Engine: r.eng, Store: r.store, Executor: r.exec, Metrics: h,
-		Interval: time.Minute, MetricsTimeout: 5 * time.Millisecond})
+	var reads atomic.Int64
+	run, err := NewRunner(RunnerConfig{Engine: r.eng, Store: r.store, Executor: r.exec,
+		Metrics: &countingSource{inner: h, n: &reads}, Interval: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(bg)
-	defer cancel()
-	go func() { _, _ = run.Watch(ctx, f.ID) }()
+	first := make(chan error, 1)
+	go func() { _, err := run.readMetrics(ctx, "FLT-1", nil); first <- err }()
 	<-h.entered
-	time.Sleep(50 * time.Millisecond) // several ticks while the read hangs
 	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first read: %v", err)
+	}
+	if _, err := run.readMetrics(bg, "FLT-1", nil); err == nil || !strings.Contains(err.Error(), "outstanding") {
+		t.Fatalf("second read must not start: %v", err)
+	}
+	eq(t, reads.Load(), int64(1))
 	close(h.release)
-	// After the late answer arrives, the next read starts afresh.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		run.metricsMu.Lock()
-		ch := run.metricsPending[f.ID]
-		run.metricsMu.Unlock()
-		if ch == nil {
+	// The late answer lands on its own; yield until the guard lets a read start.
+	for {
+		_, err := run.readMetrics(bg, "FLT-1", nil)
+		if err == nil || !strings.Contains(err.Error(), "outstanding") {
+			if err == nil || err.Error() != "late" {
+				t.Fatalf("a fresh read should return the source's own error: %v", err)
+			}
 			break
 		}
-		select {
-		case <-ch:
-			run.setPending(f.ID, nil)
-		default:
-			time.Sleep(time.Millisecond)
-		}
+		runtime.Gosched()
 	}
-	if _, err := run.readMetrics(bg, f.ID, nil); err == nil || errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("unexpected: %v", err)
-	}
+	eq(t, reads.Load(), int64(2))
 }
 
 func TestHoldThenRollbackSucceedsWhileWatching(t *testing.T) {
@@ -713,20 +718,14 @@ func TestResumeRechecksPromotionEligibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.exec.onApply = nil
-	stored := r.load(f.ID)
-	stored.Gates[0].Status = GateWarn
-	if err := r.store.Save(bg, stored); err != nil {
-		t.Fatal(err)
+	r.met.gen = func(now time.Time, _ int) ([]Sample, error) {
+		return []Sample{{Metric: "lockout", Value: 1.8, At: now}, {Metric: "repl_lag", Value: 11, At: now}}, nil
 	}
 	if _, err := r.runner.Resume(bg, f.ID, "mchen", "go"); !errors.Is(err, ErrNotEligible) {
 		t.Fatalf("got %v", err)
 	}
 	eq(t, r.stage(f.ID), StageObserve)
-	stored = r.load(f.ID)
-	stored.Gates[0].Status = GateOK
-	if err := r.store.Save(bg, stored); err != nil {
-		t.Fatal(err)
-	}
+	r.met.gen = healthy
 	if out, err := r.runner.Resume(bg, f.ID, "mchen", "go"); err != nil || out != OutcomePromoted {
 		t.Fatalf("%v %v", out, err)
 	}
