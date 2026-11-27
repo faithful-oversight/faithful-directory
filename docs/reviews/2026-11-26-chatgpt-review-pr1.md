@@ -95,3 +95,22 @@ Results:
 - Claude independently ran 2,000 further seeds (starting at seed 900000) with 0 violations.
 - Mutation checks confirmed that the test catches each old bug class when it is put back.
 - The test found one real bug the reviews had missed: `touchLease` extended the in-memory lease budget before the save, so a failed save left the runner believing it had lease time it lacked. Fixed in the same commit.
+
+## Fourth review at `c2da99b` (ChatGPT, 2026-11-27)
+
+ChatGPT marked FD-PR1-R3-01, R3-03, R3-04 and the TLS fixture as resolved. It found three new High issues at ownership and terminal-write boundaries. Claude checked each one in the code at `c2da99b` and accepted all of them.
+
+The three share one root cause: ownership and preconditions are checked at some write points but not at the commit itself. The invariant model had a matching blind spot: it ran one runner per seed and checked freshness at Apply rather than at the terminal commit.
+
+The fix applies to the whole class of bug:
+
+- A claim is identified by its token and its epoch.
+- Every runner-owned change goes through one fenced mutation path, which checks ownership on every revision retry.
+- Terminal and forward commits check their preconditions inside the committing write.
+- The model now runs several runners that share one store.
+
+| Finding | Severity | Assessment | Disposition | Fix commit | Proving test |
+|---|---|---|---|---|---|
+| FD-PR1-R4-01: an expired runner can renew or clear its replacement's lease | High | **Agree.** The token is `owner#seq`, so separately constructed runners collide, and renewal and release compare only the token. | Fix in progress | | |
+| FD-PR1-R4-02: an expired runner can commit rollback status after takeover | High | **Agree.** The read-back, reopen and terminal-save path has no ownership check at commit time. | Fix in progress | | |
+| FD-PR1-R4-03: a promotion can finish after its telemetry expires | High | **Agree.** Freshness is checked before the terminal audit wait, not inside the committing write. | Fix in progress | | |
