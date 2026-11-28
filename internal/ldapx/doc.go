@@ -27,6 +27,20 @@
 //   - A DN renders with RFC 4514 escaping and parses strictly (no optional
 //     spaces, no RFC 2253 semicolon separators, no "OID." prefixes).
 //
+// # Safe and loose DN comparison
+//
+// DN.Equal, IsDescendantOf and IsSelfOrDescendantOf are the comparisons to
+// use for any allow or deny decision. They fail closed: they return an error
+// (ErrNonCanonical or ErrAmbiguousComparison) when this package cannot
+// reproduce Active Directory's comparison for the names involved, and the
+// caller must treat an error as "deny". The boolean is false whenever the
+// error is non-nil.
+//
+// DN.EqualLoose, DN.CanonicalLoose, IsDescendantOfLoose and
+// IsSelfOrDescendantOfLoose drop that signal. They are for display, logging
+// and tests only, never for allow or deny, and never as a key to an
+// authorization lookup.
+//
 // # Active Directory assumptions
 //
 // DN equality is case-insensitive using Unicode simple case folding on string

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/faithful-oversight/faithful-directory/internal/config"
@@ -56,9 +57,10 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		configPath = fs.String("config", envLookup(environ, configEnvVar), "path to the JSON configuration file (or set "+configEnvVar+")")
 		showVer    = fs.Bool("version", false, "print version and exit")
 		check      = fs.Bool("check-config", false, "validate the configuration, print it redacted, and exit")
+		devAudit   = fs.Bool("dev-allow-log-audit", false, "DEVELOPMENT ONLY: allow the non-durable log-only audit sink (same as audit.allow_non_durable)")
 	)
 	fs.Usage = func() {
-		say(stderr, "Usage: %s --config FILE [--check-config]\n       %s --version\n\nExit codes: 0 ok, 1 runtime failure, 2 config unreadable or malformed, 3 config invalid, 64 usage error.\n\n", service, service)
+		say(stderr, "Usage: %s --config FILE [--check-config] [--dev-allow-log-audit]\n       %s --version\n\nExit codes: 0 ok, 1 runtime failure, 2 config unreadable or malformed, 3 config invalid, 64 usage error.\n\n", service, service)
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -82,6 +84,11 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		return exitUsage
 	}
 
+	if *devAudit {
+		// Applied as an override before loading so the digest, warnings and
+		// --check-config output all reflect it. Later entries win.
+		environ = append(slices.Clip(environ), "FD_AUDIT_ALLOW_NON_DURABLE=true")
+	}
 	cfg, err := config.Load(*configPath, environ)
 	if err != nil {
 		say(stderr, "configuration error: %v\n", err)
@@ -113,6 +120,9 @@ func checkConfig(cfg *config.Config, stdout, stderr io.Writer) int {
 	for _, w := range cfg.Meta.Warnings {
 		say(stderr, "WARNING: %s\n", w)
 	}
+	if !cfg.Audit.AllowNonDurable {
+		say(stderr, "WARNING: this binary only has the non-durable log audit sink until the ledger is wired in (Phase 1); `run` will refuse to start without audit.allow_non_durable or --dev-allow-log-audit\n")
+	}
 	red := cfg.Redacted()
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
@@ -136,7 +146,8 @@ func serve(ctx context.Context, cfg *config.Config, stderr io.Writer) int {
 		slog.String("config_source", cfg.Meta.Source), slog.String("config_sha256", cfg.Meta.Digest))
 
 	// Interim sink: audit events are written to the log until the ledger is
-	// connected during integration.
+	// connected (Phase 1). LogAuditSink is not durable, so server.New refuses
+	// it unless audit.allow_non_durable or --dev-allow-log-audit is set.
 	srv, err := server.New(server.Options{Config: cfg, Logger: logger, Audit: server.LogAuditSink{Logger: logger}})
 	if err != nil {
 		logger.Error("cannot create server", slog.String("error", err.Error()))

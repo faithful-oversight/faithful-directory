@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/faithful-oversight/faithful-directory/internal/config"
+	"github.com/faithful-oversight/faithful-directory/internal/logging"
 	"github.com/faithful-oversight/faithful-directory/internal/version"
 )
 
@@ -34,14 +35,16 @@ func TestNewFailsOnBadCertificate(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig()
 	cfg.TLS.CertFile, cfg.TLS.KeyFile = "/nonexistent/cert", "/nonexistent/key"
-	if _, err := New(Options{Config: cfg}); err == nil || !strings.Contains(err.Error(), "tls") {
+	if _, err := New(Options{Config: cfg, Audit: &recSink{}}); err == nil || !strings.Contains(err.Error(), "tls") {
 		t.Errorf("err = %v", err)
 	}
 }
 
 func TestNewDefaults(t *testing.T) {
 	t.Parallel()
-	s, err := New(Options{Config: testConfig()})
+	cfg := testConfig()
+	cfg.Audit.AllowNonDurable = true // no sink given: the discarding default
+	s, err := New(Options{Config: cfg})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -773,5 +776,100 @@ func TestRound2OptionsStarGoesThroughMiddleware(t *testing.T) {
 	// Foreign host: the allow-list rejects it.
 	if status, _ := send("attacker.example"); status != http.StatusMisdirectedRequest {
 		t.Errorf("OPTIONS * with a foreign Host = %d, want 421", status)
+	}
+}
+
+// durableSink is a test stand-in for the ledger.
+type durableSink struct{ NopAuditSink }
+
+func (durableSink) Durable() bool { return true }
+
+func TestNonDurableSinksRefusedWithoutOverride(t *testing.T) {
+	t.Parallel()
+	lg := logging.New(logging.Options{Writer: io.Discard})
+	sinks := map[string]AuditSink{
+		"log":     LogAuditSink{Logger: lg},
+		"nop":     NopAuditSink{},
+		"nil":     nil,
+		"claimed": nonDurableClaim{},
+	}
+	for name, sink := range sinks {
+		_, err := New(Options{Config: testConfig(), Audit: sink})
+		if !errors.Is(err, ErrNonDurableAudit) {
+			t.Errorf("%s: err = %v, want ErrNonDurableAudit", name, err)
+		}
+	}
+}
+
+// nonDurableClaim implements DurableAuditSink but answers false.
+type nonDurableClaim struct{ NopAuditSink }
+
+func (nonDurableClaim) Durable() bool { return false }
+
+func TestLogAuditSinkAcceptedWithOverrideAndWarns(t *testing.T) {
+	t.Parallel()
+	logs := &syncBuffer{}
+	lg := logging.New(logging.Options{Writer: logs})
+	cfg := testConfig()
+	cfg.Audit.AllowNonDurable = true
+	srv, err := New(Options{Config: cfg, Logger: lg, Audit: LogAuditSink{Logger: lg}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if IsDurable(LogAuditSink{}) {
+		t.Error("LogAuditSink claims durability")
+	}
+	w := serve(srv.Handler(), "GET", "/readyz", nil, nil)
+	if w.Code != 200 || decodeJSON(t, w)["audit"] != "non_durable" {
+		t.Errorf("readyz = %d %s", w.Code, w.Body)
+	}
+	ln, err := listenLocal(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "server listening") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "AUDIT IS NOT DURABLE") {
+		t.Errorf("startup warning missing: %s", logs.String())
+	}
+}
+
+func TestDurableSinkStartsNormally(t *testing.T) {
+	t.Parallel()
+	logs := &syncBuffer{}
+	srv, err := New(Options{Config: testConfig(), Logger: logging.New(logging.Options{Writer: logs}), Audit: durableSink{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := serve(srv.Handler(), "GET", "/readyz", nil, nil)
+	if _, has := decodeJSON(t, w)["audit"]; has || w.Code != 200 {
+		t.Errorf("durable sink readyz = %d %s", w.Code, w.Body)
+	}
+	ln, err := listenLocal(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "server listening") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), "NOT DURABLE") {
+		t.Errorf("unexpected warning: %s", logs.String())
 	}
 }

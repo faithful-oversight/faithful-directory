@@ -49,12 +49,31 @@ type AuditEvent struct {
 // AuditSink receives AuditEvents. Implementations must be safe for
 // concurrent use. A returned error means the event was NOT durably
 // recorded; the server fails closed on startup and logs the failure
-// elsewhere.
+// elsewhere. A nil error means "durably recorded" only for a
+// DurableAuditSink whose Durable method returns true; the server refuses any
+// other sink unless audit.allow_non_durable is set.
 type AuditSink interface {
 	Record(ctx context.Context, e AuditEvent) error
 }
 
-// NopAuditSink discards events. Use it only in tests.
+// DurableAuditSink is an AuditSink that states it keeps its events durably
+// and tamper-evidently (the audit ledger). A nil error from Record only
+// means "durably recorded" for a sink that returns true from Durable. Any
+// other sink, including one that does not implement this interface, is
+// treated as non-durable and refused unless the operator sets
+// audit.allow_non_durable.
+type DurableAuditSink interface {
+	AuditSink
+	Durable() bool
+}
+
+// IsDurable reports whether sink declares itself durable.
+func IsDurable(sink AuditSink) bool {
+	d, ok := sink.(DurableAuditSink)
+	return ok && d.Durable()
+}
+
+// NopAuditSink discards events. Use it only in tests. It is not durable.
 type NopAuditSink struct{}
 
 // Record implements AuditSink.
@@ -62,8 +81,13 @@ func (NopAuditSink) Record(context.Context, AuditEvent) error { return nil }
 
 // LogAuditSink writes events to a logger under the "audit" group. It is the
 // interim sink until the ledger is connected; it provides no tamper
-// evidence.
+// evidence. It is NOT durable: a nil error from Record means only "the line
+// was handed to the logger", so the server refuses it unless
+// audit.allow_non_durable is set.
 type LogAuditSink struct{ Logger *slog.Logger }
+
+// Durable reports false: a log line is not a durable audit record.
+func (LogAuditSink) Durable() bool { return false }
 
 // Record implements AuditSink.
 func (s LogAuditSink) Record(ctx context.Context, e AuditEvent) error {

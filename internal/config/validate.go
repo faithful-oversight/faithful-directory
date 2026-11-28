@@ -199,6 +199,9 @@ func (c *Config) Warnings() []string {
 	} else if c.Server.DevMode {
 		w = append(w, "server.dev_mode is enabled; it has no effect while TLS is configured, but remove it from production configuration.")
 	}
+	if c.Audit.AllowNonDurable {
+		w = append(w, "AUDIT IS NOT DURABLE: audit.allow_non_durable is enabled, so security events may be written only to the log, which has no tamper evidence and can lose records. Never use this outside a developer workstation.")
+	}
 	if !c.RateLimit.Enabled {
 		w = append(w, "rate limiting is disabled; authentication endpoints will not be throttled")
 	}

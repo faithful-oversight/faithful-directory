@@ -175,7 +175,7 @@ func TestCheckConfigWithTLSIsRedacted(t *testing.T) {
 	skipWindows(t)
 	dir := t.TempDir()
 	cert, key := writeCert(t, dir, 0o600)
-	path := writeConfig(t, `{"tls":{"cert_file":`+quoteJSON(cert)+`,"key_file":`+quoteJSON(key)+`}}`)
+	path := writeConfig(t, `{"tls":{"cert_file":`+quoteJSON(cert)+`,"key_file":`+quoteJSON(key)+`},"audit":{"allow_non_durable":true}}`)
 	code, out, stderr := runArgs(t, nil, "--config", path, "--check-config")
 	if code != exitOK {
 		t.Fatalf("code %d stderr %q", code, stderr)
@@ -199,7 +199,7 @@ func TestCheckConfigRejectsUnloadableCertificate(t *testing.T) {
 	if err := os.WriteFile(cert, []byte("garbage"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	path := writeConfig(t, `{"tls":{"cert_file":`+quoteJSON(cert)+`,"key_file":`+quoteJSON(key)+`}}`)
+	path := writeConfig(t, `{"tls":{"cert_file":`+quoteJSON(cert)+`,"key_file":`+quoteJSON(key)+`},"audit":{"allow_non_durable":true}}`)
 	code, _, stderr := runArgs(t, nil, "--config", path, "--check-config")
 	if code != exitConfigInvalid || !strings.Contains(stderr, "tls") {
 		t.Errorf("code %d stderr %q", code, stderr)
@@ -210,7 +210,7 @@ func TestCheckConfigRejectsLooseKeyPermissions(t *testing.T) {
 	skipWindows(t)
 	dir := t.TempDir()
 	cert, key := writeCert(t, dir, 0o644)
-	path := writeConfig(t, `{"tls":{"cert_file":`+quoteJSON(cert)+`,"key_file":`+quoteJSON(key)+`}}`)
+	path := writeConfig(t, `{"tls":{"cert_file":`+quoteJSON(cert)+`,"key_file":`+quoteJSON(key)+`},"audit":{"allow_non_durable":true}}`)
 	code, _, stderr := runArgs(t, nil, "--config", path, "--check-config")
 	if code != exitConfigInvalid || !strings.Contains(stderr, "tls.key_file") {
 		t.Errorf("code %d stderr %q", code, stderr)
@@ -230,7 +230,7 @@ func freeAddr(t *testing.T) string {
 func TestServeAndShutdown(t *testing.T) {
 	t.Parallel()
 	addr := freeAddr(t)
-	path := writeConfig(t, `{"server":{"dev_mode":true,"listen":"`+addr+`"},"node_id":"n1","logging":{"level":"debug"}}`)
+	path := writeConfig(t, `{"server":{"dev_mode":true,"listen":"`+addr+`"},"node_id":"n1","logging":{"level":"debug"},"audit":{"allow_non_durable":true}}`)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var out bytes.Buffer
@@ -278,7 +278,7 @@ func TestServeFailsWhenPortBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	path := writeConfig(t, `{"server":{"dev_mode":true,"listen":"`+ln.Addr().String()+`"}}`)
+	path := writeConfig(t, `{"server":{"dev_mode":true,"listen":"`+ln.Addr().String()+`"},"audit":{"allow_non_durable":true}}`)
 	code, _, stderr := runArgs(t, nil, "--config", path)
 	if code != exitRuntime || !strings.Contains(stderr, "server failed") {
 		t.Errorf("code %d stderr %q", code, stderr)
@@ -289,7 +289,7 @@ func TestServeFailsOnUnloadableCertificate(t *testing.T) {
 	skipWindows(t)
 	dir := t.TempDir()
 	cert, key := writeCert(t, dir, 0o600)
-	path := writeConfig(t, `{"tls":{"cert_file":`+quoteJSON(cert)+`,"key_file":`+quoteJSON(key)+`}}`)
+	path := writeConfig(t, `{"tls":{"cert_file":`+quoteJSON(cert)+`,"key_file":`+quoteJSON(key)+`},"audit":{"allow_non_durable":true}}`)
 	if err := os.WriteFile(cert, []byte("garbage"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -344,6 +344,7 @@ func TestServeFallsBackToInfoOnUnknownLevel(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 	cfg := config.Defaults()
 	cfg.NodeID, cfg.Server.DevMode, cfg.Server.Listen, cfg.Logging.Level = "n", true, ln.Addr().String(), "bogus"
+	cfg.Audit.AllowNonDurable = true
 	var errb bytes.Buffer
 	if code := serve(t.Context(), &cfg, &errb); code != exitRuntime {
 		t.Errorf("code %d", code)
@@ -359,4 +360,68 @@ func listenLocal(t *testing.T) (net.Listener, error) {
 	t.Helper()
 	var lc net.ListenConfig
 	return lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+}
+
+// FD-PR1-G1-01: the binary only has the log-only sink, which is not durable.
+func TestRunRefusesLogAuditWithoutOverride(t *testing.T) {
+	t.Parallel()
+	path := writeConfig(t, `{"server":{"dev_mode":true}}`)
+	code, _, stderr := runArgs(t, nil, "--config", path)
+	if code != exitRuntime || !strings.Contains(stderr, "audit sink is not durable") {
+		t.Errorf("code %d stderr %q", code, stderr)
+	}
+}
+
+func TestRunStartsWithDevFlagAndWarns(t *testing.T) {
+	t.Parallel()
+	ln, err := listenLocal(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if cerr := ln.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	path := writeConfig(t, `{"server":{"dev_mode":true,"listen":"`+addr+`"}}`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var out bytes.Buffer
+	errb := &lockedBuffer{}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"--config", path, "--dev-allow-log-audit"}, nil, &out, errb)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(errb.String(), "server listening") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if code := <-done; code != exitOK {
+		t.Fatalf("code %d stderr %s", code, errb.String())
+	}
+	if !strings.Contains(errb.String(), "AUDIT IS NOT DURABLE") {
+		t.Errorf("no non-durable warning: %s", errb.String())
+	}
+}
+
+func TestCheckConfigReportsAuditDurability(t *testing.T) {
+	t.Parallel()
+	path := writeConfig(t, `{"server":{"dev_mode":true}}`)
+	_, out, stderr := runArgs(t, nil, "--config", path, "--check-config")
+	if !strings.Contains(stderr, "non-durable log audit sink") || !strings.Contains(out, `"allow_non_durable": false`) {
+		t.Errorf("default: out %q stderr %q", out, stderr)
+	}
+	for name, args := range map[string][]string{
+		"flag":   {"--config", path, "--check-config", "--dev-allow-log-audit"},
+		"config": {"--config", writeConfig(t, `{"server":{"dev_mode":true},"audit":{"allow_non_durable":true}}`), "--check-config"},
+	} {
+		code, out, stderr := runArgs(t, nil, args...)
+		if code != exitOK || !strings.Contains(out, `"allow_non_durable": true`) || !strings.Contains(stderr, "AUDIT IS NOT DURABLE") {
+			t.Errorf("%s: code %d out %q stderr %q", name, code, out, stderr)
+		}
+	}
+	env := []string{"FD_AUDIT_ALLOW_NON_DURABLE=true"}
+	if _, out, _ := runArgs(t, env, "--config", path, "--check-config"); !strings.Contains(out, `"allow_non_durable": true`) {
+		t.Errorf("env: %q", out)
+	}
 }

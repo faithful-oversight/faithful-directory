@@ -23,6 +23,15 @@
 //     an AuditSink. Rejection events are throttled so an attacker cannot
 //     flood the audit pipeline; suppressed counts are reported on the next
 //     event. If the sink fails at startup the server refuses to start.
+//   - A nil error from AuditSink.Record means "durably recorded" only for a
+//     DurableAuditSink that returns true from Durable. New refuses any other
+//     sink (LogAuditSink, NopAuditSink, a nil sink, a third-party type that
+//     does not declare durability) with ErrNonDurableAudit unless
+//     audit.allow_non_durable is set. When it is set, Serve logs a WARN at
+//     startup and /readyz carries "audit":"non_durable". Known gap: the
+//     binary still wires LogAuditSink because the internal/audit ledger is not
+//     connected to the server until Phase 1, so every real run needs the
+//     override (--dev-allow-log-audit) until then.
 //   - Per-client rate limiting uses the TCP peer address (IPv6 grouped by
 //     /64). Forwarded-for headers are ignored until a trusted-proxy setting
 //     exists, because trusting them lets clients spoof their identity.

@@ -27,6 +27,12 @@
 //     _file; such values are paths. Secret files and the TLS private key must
 //     not be readable by group or others (Unix; Windows ACLs are not
 //     inspected).
+//   - Audit must be durable. The binary refuses to start with a sink that
+//     only logs unless audit.allow_non_durable is true (FD_AUDIT_ALLOW_NON_DURABLE,
+//     or --dev-allow-log-audit on the command line). The default is false.
+//     The audit ledger is not yet wired into the binary (Phase 1), so until
+//     then every real run needs this setting, and it produces a loud warning
+//     and shows in --check-config output. Never set it in production.
 //   - Redacted returns a copy that is safe to print.
 //
 // Errors wrap ErrMalformed (unreadable or unparsable input) or ErrInvalid

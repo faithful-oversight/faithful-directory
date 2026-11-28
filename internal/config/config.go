@@ -61,6 +61,7 @@ type Config struct {
 	TLS       TLSConfig       `json:"tls"`
 	RateLimit RateLimitConfig `json:"rate_limit"`
 	Logging   LoggingConfig   `json:"logging"`
+	Audit     AuditConfig     `json:"audit"`
 	// Secrets lists files that hold secrets. Values are paths, never the
 	// secrets themselves.
 	Secrets SecretsConfig `json:"secrets"`
@@ -135,6 +136,15 @@ type RateLimitConfig struct {
 type LoggingConfig struct {
 	// Level is debug, info, warn or error.
 	Level string `json:"level"`
+}
+
+// AuditConfig controls how the server treats its audit sink.
+type AuditConfig struct {
+	// AllowNonDurable lets the server start with an audit sink that does not
+	// durably record events, such as the log-only interim sink. Default false:
+	// the server refuses to start. It exists for developer workstations until
+	// the audit ledger is wired into the binary. Never enable it in production.
+	AllowNonDurable bool `json:"allow_non_durable"`
 }
 
 // SecretsConfig lists secret file paths. Each file must be mode 0600 or

@@ -59,6 +59,7 @@ func TestCheckConfigAcceptsTrustedSymlinkedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Audit.AllowNonDurable = true // the log-only sink is the only one wired in
 	if _, err := server.New(server.Options{Config: cfg}); err != nil {
 		t.Errorf("start-up refused what --check-config accepted: %v", err)
 	}

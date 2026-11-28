@@ -29,6 +29,9 @@
   "logging": {
     "level": "info"
   },
+  "audit": {
+    "allow_non_durable": false
+  },
   "secrets": {
     "trusted_dirs": ["/var/run/secrets", "/etc/faithful-directory"]
   }

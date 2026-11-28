@@ -192,7 +192,7 @@ func TestEqualAndCanonical(t *testing.T) {
 	}
 	for _, p := range eq {
 		a, b := mk(p[0]), mk(p[1])
-		if !a.Equal(b) || a.Canonical() != b.Canonical() {
+		if !a.EqualLoose(b) || a.CanonicalLoose() != b.CanonicalLoose() {
 			t.Errorf("%q should equal %q", p[0], p[1])
 		}
 	}
@@ -208,14 +208,14 @@ func TestEqualAndCanonical(t *testing.T) {
 		{"CN=#00", "CN=#01"},
 	}
 	for _, p := range ne {
-		if mk(p[0]).Equal(mk(p[1])) {
+		if mk(p[0]).EqualLoose(mk(p[1])) {
 			t.Errorf("%q should not equal %q", p[0], p[1])
 		}
 	}
 	// Canonical form is itself a valid DN that is equal to the original.
 	c := mk(`CN=Smith\, John+UID=J,DC=EXAMPLE`)
-	if !mk(c.Canonical()).Equal(c) {
-		t.Fatalf("canonical not stable: %q", c.Canonical())
+	if !mk(c.CanonicalLoose()).EqualLoose(c) {
+		t.Fatalf("canonical not stable: %q", c.CanonicalLoose())
 	}
 }
 
@@ -246,11 +246,11 @@ func TestDescendants(t *testing.T) {
 		{mk("CN=a,DC=examplex,DC=net"), base, false, false},
 	}
 	for i, tc := range tests {
-		if got := IsDescendantOf(tc.child, tc.parent); got != tc.strict {
-			t.Errorf("%d IsDescendantOf = %v", i, got)
+		if got := IsDescendantOfLoose(tc.child, tc.parent); got != tc.strict {
+			t.Errorf("%d IsDescendantOfLoose = %v", i, got)
 		}
-		if got := IsSelfOrDescendantOf(tc.child, tc.parent); got != tc.self {
-			t.Errorf("%d IsSelfOrDescendantOf = %v", i, got)
+		if got := IsSelfOrDescendantOfLoose(tc.child, tc.parent); got != tc.self {
+			t.Errorf("%d IsSelfOrDescendantOfLoose = %v", i, got)
 		}
 	}
 }
@@ -270,10 +270,10 @@ func TestBuildDN(t *testing.T) {
 	if err != nil || dn.String() != `CN=Smith\, John,OU=Staff,DC=example,DC=net` {
 		t.Fatalf("Child: %v %q", err, dn.String())
 	}
-	if !dn.Parent().Equal(base) || !base.Parent().Parent().Parent().IsRoot() || !(DN{}).Parent().IsRoot() {
+	if !dn.Parent().EqualLoose(base) || !base.Parent().Parent().Parent().IsRoot() || !(DN{}).Parent().IsRoot() {
 		t.Fatal("Parent")
 	}
-	if !IsDescendantOf(dn, base) {
+	if !IsDescendantOfLoose(dn, base) {
 		t.Fatal("descendant")
 	}
 	multi, err := NewRDN(ava, ava)

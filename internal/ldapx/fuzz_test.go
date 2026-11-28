@@ -101,12 +101,12 @@ func FuzzParseDN(f *testing.F) {
 		if !reflect.DeepEqual(dn, dn2) || dn2.String() != s {
 			t.Fatalf("unstable round trip %q -> %q", in, s)
 		}
-		if !dn.Equal(dn2) || dn.Canonical() != dn2.Canonical() {
+		if !dn.EqualLoose(dn2) || dn.CanonicalLoose() != dn2.CanonicalLoose() {
 			t.Fatalf("canonical mismatch for %q", in)
 		}
-		c, err := ParseDN(dn.Canonical())
-		if err != nil || !c.Equal(dn) {
-			t.Fatalf("canonical %q not stable: %v", dn.Canonical(), err)
+		c, err := ParseDN(dn.CanonicalLoose())
+		if err != nil || !c.EqualLoose(dn) {
+			t.Fatalf("canonical %q not stable: %v", dn.CanonicalLoose(), err)
 		}
 	})
 }
@@ -191,11 +191,11 @@ func FuzzDNEquivalence(f *testing.F) {
 		if err != nil {
 			t.Fatalf("alt %q: %v", alt, err)
 		}
-		if !p.Equal(a) || p.Canonical() != a.Canonical() {
+		if !p.EqualLoose(a) || p.CanonicalLoose() != a.CanonicalLoose() {
 			t.Fatalf("%q and %q should be equal", plain, alt)
 		}
 		child := mustDN(t, "CN=x,"+alt)
-		ok, err := IsDescendantOfStrict(child, p)
+		ok, err := IsDescendantOf(child, p)
 		if err != nil {
 			// Only characters we cannot compare like AD may cause an error.
 			if !errors.Is(err, ErrNonCanonical) || !strings.ContainsFunc(v, func(r rune) bool { return unsafeRune(widthMap(r)) }) {

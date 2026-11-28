@@ -64,6 +64,10 @@ func (s *recSink) Record(_ context.Context, e AuditEvent) error {
 	return nil
 }
 
+// Durable lets recSink stand in for the ledger: it keeps every event and can
+// refuse one.
+func (*recSink) Durable() bool { return true }
+
 func (s *recSink) byAction(a string) []AuditEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()

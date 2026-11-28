@@ -86,6 +86,9 @@ func New(o Options) (*Server, error) {
 	if s.audit == nil {
 		s.audit = NopAuditSink{}
 	}
+	if err := s.checkAuditDurability(); err != nil {
+		return nil, err
+	}
 	entropy := o.Rand
 	if entropy == nil {
 		entropy = rand.Reader
@@ -111,6 +114,22 @@ func New(o Options) (*Server, error) {
 
 	s.handler = s.buildHandler(newIDSource(entropy))
 	return s, nil
+}
+
+// ErrNonDurableAudit is returned when the audit sink does not declare itself
+// durable and audit.allow_non_durable is not set.
+var ErrNonDurableAudit = errors.New("server: audit sink is not durable")
+
+// checkAuditDurability refuses a sink that cannot satisfy the AuditSink
+// durability contract unless the operator explicitly allowed it.
+func (s *Server) checkAuditDurability() error {
+	if IsDurable(s.audit) {
+		return nil
+	}
+	if !s.cfg.Audit.AllowNonDurable {
+		return fmt.Errorf("%w; connect the audit ledger, or for development only set audit.allow_non_durable=true (--dev-allow-log-audit)", ErrNonDurableAudit)
+	}
+	return nil
 }
 
 // Handler returns the fully wrapped handler, for tests and embedding.
@@ -179,15 +198,21 @@ func (s *Server) handleAPIPlaceholder(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, http.StatusUnauthorized, "unauthenticated", "authentication required")
 }
 
-// handleReady reports overall readiness only. Details go to the log. Results
+// handleReady reports overall readiness only, plus an "audit":"non_durable"
+// marker while the development override is in effect so a probe or a person
+// can see the server is not production-safe. Details go to the log. Results
 // are cached briefly so unauthenticated callers cannot drive load onto the
 // dependencies.
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	body := map[string]string{"status": "not_ready"}
+	code := http.StatusServiceUnavailable
 	if s.ready(r.Context()) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
-		return
+		body["status"], code = "ready", http.StatusOK
 	}
-	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
+	if !IsDurable(s.audit) {
+		body["audit"] = "non_durable"
+	}
+	writeJSON(w, code, body)
 }
 
 func (s *Server) ready(ctx context.Context) bool {
@@ -295,6 +320,9 @@ func (s *Server) Run(ctx context.Context) error {
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	bg := context.WithoutCancel(ctx)
 
+	if !IsDurable(s.audit) {
+		s.log.Warn("AUDIT IS NOT DURABLE: security events go to a sink with no durability or tamper evidence (audit.allow_non_durable is set); never run this way in production")
+	}
 	for _, w := range s.cfg.Meta.Warnings {
 		s.log.Warn("configuration warning", slog.String("warning", w))
 	}

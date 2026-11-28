@@ -6,5 +6,8 @@
   },
   "logging": {
     "level": "debug"
+  },
+  "audit": {
+    "allow_non_durable": true
   }
 }

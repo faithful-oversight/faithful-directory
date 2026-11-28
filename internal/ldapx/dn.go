@@ -160,11 +160,11 @@ func (d DN) String() string {
 	return strings.Join(parts, ",")
 }
 
-// Canonical returns a normalized string usable as a map key: attribute types
-// lower-cased with well-known OIDs and long names mapped to their short names
-// (2.5.4.11 and organizationalUnitName become ou), string values case-folded,
-// #hex values that hold a BER DirectoryString decoded to that string, and
-// multi-valued RDNs sorted.
+// CanonicalLoose returns a normalized string for display, logging and
+// tests: attribute types lower-cased with well-known OIDs and long names
+// mapped to their short names (2.5.4.11 and organizationalUnitName become
+// ou), string values case-folded, #hex values that hold a BER
+// DirectoryString decoded to that string, and multi-valued RDNs sorted.
 //
 // AD semantics (assumption, verify against a real domain): AD compares DN
 // string values case-insensitively. This package uses Unicode simple case
@@ -175,12 +175,15 @@ func (d DN) String() string {
 // Fullwidth ASCII (U+FF01-U+FF5E) and the ideographic space U+3000 are mapped
 // to ASCII before folding because AD's default comparison ignores width.
 //
-// SECURITY: Canonical, Equal and IsDescendantOf cannot know every alias or
-// compatibility equivalence AD accepts (unknown OIDs, other BER types,
-// halfwidth katakana, other compatibility forms, combining marks). Never base an allow or deny
-// decision on them; use EqualStrict, IsDescendantOfStrict or
-// IsSelfOrDescendantOfStrict and treat an error as "deny".
-func (d DN) Canonical() string {
+// SECURITY: the result drops the "cannot reproduce Active Directory" signal.
+// CanonicalLoose, EqualLoose, IsDescendantOfLoose and
+// IsSelfOrDescendantOfLoose cannot know every alias or compatibility
+// equivalence AD accepts (unknown OIDs, other BER types, halfwidth katakana,
+// other compatibility forms, combining marks). Never base an allow or deny
+// decision on them, and never use the result as a key for an authorization
+// lookup. Use Equal, IsDescendantOf or IsSelfOrDescendantOf and treat an
+// error as "deny".
+func (d DN) CanonicalLoose() string {
 	parts := make([]string, len(d.rdns))
 	for i, r := range d.rdns {
 		parts[i], _ = r.canon()
@@ -188,8 +191,10 @@ func (d DN) Canonical() string {
 	return strings.Join(parts, ",")
 }
 
-// Equal reports whether two DNs are equal under the Canonical semantics.
-func (d DN) Equal(other DN) bool {
+// EqualLoose reports whether two DNs are equal under the CanonicalLoose
+// semantics. It is for display, logging and tests only, never for an allow or
+// deny decision; use Equal.
+func (d DN) EqualLoose(other DN) bool {
 	if len(d.rdns) != len(other.rdns) {
 		return false
 	}
@@ -203,15 +208,18 @@ func (d DN) Equal(other DN) bool {
 	return true
 }
 
-// IsDescendantOf reports whether child is strictly below parent in the tree.
-// Every non-root DN is a descendant of the root DN. It is NOT safe for
-// security decisions; use IsDescendantOfStrict.
-func IsDescendantOf(child, parent DN) bool {
+// IsDescendantOfLoose reports whether child is strictly below parent in the
+// tree. Every non-root DN is a descendant of the root DN. It is for display,
+// logging and tests only and is NOT safe for security decisions; use
+// IsDescendantOf.
+func IsDescendantOfLoose(child, parent DN) bool {
 	return len(child.rdns) > len(parent.rdns) && hasSuffix(child, parent)
 }
 
-// IsSelfOrDescendantOf reports whether child equals parent or is below it.
-func IsSelfOrDescendantOf(child, parent DN) bool {
+// IsSelfOrDescendantOfLoose reports whether child equals parent or is below
+// it. Like IsDescendantOfLoose it is for display, logging and tests only; use
+// IsSelfOrDescendantOf for security decisions.
+func IsSelfOrDescendantOfLoose(child, parent DN) bool {
 	return len(child.rdns) >= len(parent.rdns) && hasSuffix(child, parent)
 }
 
@@ -223,7 +231,7 @@ func IsSelfOrDescendantOf(child, parent DN) bool {
 // behavior this package cannot reproduce (combining marks, compatibility and
 // width forms, non-printable characters; see foldValue). AD might resolve such
 // a component to the same object as a different spelling, so a comparison
-// involving it is unsafe. The Strict comparison functions check only the
+// involving it is unsafe. Equal, IsDescendantOf and IsSelfOrDescendantOf check only the
 // components they actually compare; this method checks the whole DN.
 func (d DN) CheckCanonical() error { return checkRDNs(d.rdns) }
 
@@ -236,15 +244,17 @@ func checkRDNs(rdns []RDN) error {
 	return nil
 }
 
-// EqualStrict is Equal for security decisions. DNs with different numbers of
+// Equal reports whether two DNs are equal, for security decisions. It fails
+// closed, which is why it is the short name. DNs with different numbers of
 // RDNs are simply unequal. Otherwise every component of both is compared and:
 //   - ErrNonCanonical is returned if any component cannot be canonicalized;
 //   - ErrAmbiguousComparison is returned if a pair of components differs after
 //     canonicalization and either side contains any non-ASCII character (see
-//     IsDescendantOfStrict).
+//     IsDescendantOf).
 //
 // Callers must treat an error as "deny".
-func EqualStrict(a, b DN) (bool, error) {
+func (d DN) Equal(other DN) (bool, error) {
+	a, b := d, other
 	if len(a.rdns) != len(b.rdns) {
 		return false, nil
 	}
@@ -257,7 +267,7 @@ func EqualStrict(a, b DN) (bool, error) {
 	if err := checkAmbiguity(a.rdns, b.rdns); err != nil {
 		return false, err
 	}
-	return a.Equal(b), nil
+	return a.EqualLoose(b), nil
 }
 
 // checkAmbiguity compares two equally long RDN lists pairwise. A pair that is
@@ -283,7 +293,7 @@ func hasNonASCII(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool { return r >= utf8.RuneSelf })
 }
 
-// strictBelow implements the Strict descendant checks. Only the components
+// strictBelow implements IsDescendantOf and IsSelfOrDescendantOf. Only the components
 // that are compared are examined: all of parent and the last len(parent) RDNs
 // of child. Extra leaf RDNs of child are never compared, so unusual characters
 // there (accents, other scripts) cannot cause an error.
@@ -303,12 +313,13 @@ func strictBelow(child, parent DN, orSelf bool) (bool, error) {
 		return false, err
 	}
 	if orSelf {
-		return IsSelfOrDescendantOf(child, parent), nil
+		return IsSelfOrDescendantOfLoose(child, parent), nil
 	}
-	return IsDescendantOf(child, parent), nil
+	return IsDescendantOfLoose(child, parent), nil
 }
 
-// IsDescendantOfStrict is IsDescendantOf for security decisions such as
+// IsDescendantOf reports whether child is strictly below parent, for
+// security decisions such as
 // "never touch objects under this OU". Only compared components are examined:
 // all of parent and the corresponding trailing RDNs of child; extra leaf RDNs
 // of child are never examined. It returns:
@@ -328,20 +339,21 @@ func strictBelow(child, parent DN, orSelf bool) (bool, error) {
 // Recommended mitigation for names that trigger an error: resolve the object
 // and compare objectGUID, or compare against the DN returned by the server,
 // instead of comparing DN strings.
-func IsDescendantOfStrict(child, parent DN) (bool, error) {
+func IsDescendantOf(child, parent DN) (bool, error) {
 	return strictBelow(child, parent, false)
 }
 
-// IsSelfOrDescendantOfStrict is IsSelfOrDescendantOf with the same errors,
-// fail-closed behavior and compared-components rule as IsDescendantOfStrict.
-func IsSelfOrDescendantOfStrict(child, parent DN) (bool, error) {
+// IsSelfOrDescendantOf is the security-decision form of
+// IsSelfOrDescendantOfLoose, with the same errors, fail-closed behavior and
+// compared-components rule as IsDescendantOf.
+func IsSelfOrDescendantOf(child, parent DN) (bool, error) {
 	return strictBelow(child, parent, true)
 }
 
 func hasSuffix(child, parent DN) bool {
 	off := len(child.rdns) - len(parent.rdns)
 	tail := DN{rdns: child.rdns[off:]}
-	return tail.Equal(parent)
+	return tail.EqualLoose(parent)
 }
 
 // foldString maps each rune to the smallest member of its simple case-fold

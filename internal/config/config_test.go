@@ -129,6 +129,36 @@ func TestWarningsVariants(t *testing.T) {
 	}
 }
 
+func TestAuditAllowNonDurable(t *testing.T) {
+	t.Parallel()
+	def, err := decode(t, `{"server":{"dev_mode":true}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Audit.AllowNonDurable || strings.Contains(strings.Join(def.Meta.Warnings, "|"), "AUDIT IS NOT DURABLE") {
+		t.Errorf("default must be durable-only: %+v %v", def.Audit, def.Meta.Warnings)
+	}
+	file, err := decode(t, `{"server":{"dev_mode":true},"audit":{"allow_non_durable":true}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := Decode(strings.NewReader(`{"server":{"dev_mode":true}}`), []string{"FD_AUDIT_ALLOW_NON_DURABLE=true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]*Config{"file": file, "env": env} {
+		if !c.Audit.AllowNonDurable || !strings.Contains(strings.Join(c.Meta.Warnings, "|"), "AUDIT IS NOT DURABLE") {
+			t.Errorf("%s: %+v %v", name, c.Audit, c.Meta.Warnings)
+		}
+		if c.Meta.Digest == def.Meta.Digest {
+			t.Errorf("%s: digest must reflect the setting", name)
+		}
+	}
+	if _, err := Decode(strings.NewReader(`{"server":{"dev_mode":true}}`), []string{"FD_AUDIT_ALLOW_NON_DURABLE=maybe"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("bad bool: %v", err)
+	}
+}
+
 func TestValidationTable(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
