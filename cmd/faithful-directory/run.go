@@ -145,6 +145,12 @@ func serve(ctx context.Context, cfg *config.Config, stderr io.Writer) int {
 	logger.Info("starting", slog.String("build", version.String()),
 		slog.String("config_source", cfg.Meta.Source), slog.String("config_sha256", cfg.Meta.Digest))
 
+	// The notice goes straight to stderr, not through the logger, so the
+	// configured log level (for example "error") cannot hide it.
+	if cfg.Audit.AllowNonDurable {
+		say(stderr, "WARNING: AUDIT IS NOT DURABLE: audit events go only to the log, which has no tamper evidence (audit.allow_non_durable / --dev-allow-log-audit). Development use only; /readyz reports \"audit\":\"non_durable\".\n")
+	}
+
 	// Interim sink: audit events are written to the log until the ledger is
 	// connected (Phase 1). LogAuditSink is not durable, so server.New refuses
 	// it unless audit.allow_non_durable or --dev-allow-log-audit is set.

@@ -425,3 +425,48 @@ func TestCheckConfigReportsAuditDurability(t *testing.T) {
 		t.Errorf("env: %q", out)
 	}
 }
+
+// FD-PR1-R6-03: the startup notice must not depend on the log threshold.
+func TestNonDurableNoticeSurvivesErrorLogLevel(t *testing.T) {
+	t.Parallel()
+	ln, err := listenLocal(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if cerr := ln.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	path := writeConfig(t, `{"server":{"dev_mode":true,"listen":"`+addr+`"},"logging":{"level":"error"}}`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var out bytes.Buffer
+	errb := &lockedBuffer{}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"--config", path, "--dev-allow-log-audit"}, nil, &out, errb)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/readyz", http.NoBody)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if resp, derr := http.DefaultClient.Do(req); derr == nil {
+			_ = resp.Body.Close()
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if code := <-done; code != exitOK {
+		t.Fatalf("code %d stderr %s", code, errb.String())
+	}
+	got := errb.String()
+	if !strings.Contains(got, "WARNING: AUDIT IS NOT DURABLE") {
+		t.Errorf("notice missing at error level: %s", got)
+	}
+	if strings.Contains(got, `"level":"WARN"`) {
+		t.Errorf("logger warning leaked past the error threshold: %s", got)
+	}
+}

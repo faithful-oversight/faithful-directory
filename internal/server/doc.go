@@ -31,7 +31,12 @@
 //     startup and /readyz carries "audit":"non_durable". Known gap: the
 //     binary still wires LogAuditSink because the internal/audit ledger is not
 //     connected to the server until Phase 1, so every real run needs the
-//     override (--dev-allow-log-audit) until then.
+//     override (--dev-allow-log-audit) until then. Operator contract: the
+//     signals that audit is non-durable are a "WARNING: AUDIT IS NOT DURABLE"
+//     line the CLI writes straight to stderr at startup (not filtered by
+//     logging.level), the server's own WARN log line (subject to the log
+//     level), and "audit":"non_durable" in the /readyz body. Do not rely on
+//     the log line alone.
 //   - Per-client rate limiting uses the TCP peer address (IPv6 grouped by
 //     /64). Forwarded-for headers are ignored until a trusted-proxy setting
 //     exists, because trusting them lets clients spoof their identity.
