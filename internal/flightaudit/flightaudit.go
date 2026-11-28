@@ -122,17 +122,29 @@ var shapes = map[flight.EventType]shape{
 
 func shapeFor(ev flight.Event) (shape, bool) {
 	if ev.Type == flight.EventFlightTransition {
-		switch ev.To {
-		case flight.StagePromoted:
-			return shape{audit.ActionFlightPromote, audit.StatusSuccess, 0, "flight promoted"}, true
-		case flight.StageRolledBack:
-			return shape{audit.ActionFlightRollback, audit.StatusSuccess, 0, "flight rolled back"}, true
-		default:
-			return shape{audit.ActionFlightStage, audit.StatusSuccess, 0, "flight stage changed"}, true
-		}
+		return transitionShape(ev.To), true
+	}
+	if ev.Type == flight.EventFlightTransitionAborted {
+		// The retraction of a transition event: the same action and target
+		// stage as the event it retracts, but a failure, so a reader of the
+		// trail sees that the move did not take effect.
+		sh := transitionShape(ev.To)
+		sh.status, sh.severity, sh.label = audit.StatusFailure, audit.SeverityMedium, "flight transition aborted (not committed)"
+		return sh, true
 	}
 	sh, ok := shapes[ev.Type]
 	return sh, ok
+}
+
+func transitionShape(to flight.Stage) shape {
+	switch to {
+	case flight.StagePromoted:
+		return shape{audit.ActionFlightPromote, audit.StatusSuccess, 0, "flight promoted"}
+	case flight.StageRolledBack:
+		return shape{audit.ActionFlightRollback, audit.StatusSuccess, 0, "flight rolled back"}
+	default:
+		return shape{audit.ActionFlightStage, audit.StatusSuccess, 0, "flight stage changed"}
+	}
 }
 
 const maxText = 300
@@ -206,7 +218,7 @@ func message(sh shape, ev flight.Event, note string) string {
 	if len(ev.Gates) > 0 {
 		msg += " [" + gateSummary(ev.Gates) + "; decision " + string(ev.Decision) + "]"
 	}
-	if ev.Type == flight.EventFlightTransition {
+	if ev.Type == flight.EventFlightTransition || ev.Type == flight.EventFlightTransitionAborted {
 		msg += fmt.Sprintf(" (%s to %s)", ev.From, ev.To)
 	}
 	return clean(msg)

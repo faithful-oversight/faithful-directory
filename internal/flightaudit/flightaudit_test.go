@@ -403,3 +403,33 @@ func TestMalformedIntentIDIsOmittedNotFatal(t *testing.T) {
 		t.Fatalf("%+v", ae.Authorization)
 	}
 }
+
+// A retracted transition keeps the action and target stage of the transition
+// it retracts but is a failure, so a reader of the trail sees that the move
+// did not take effect.
+func TestAbortedTransitionIsAFailureOfTheSameAction(t *testing.T) {
+	t.Parallel()
+	s, _ := newSink(t, nil)
+	for to, want := range map[flight.Stage]audit.Action{
+		flight.StagePromoted:   audit.ActionFlightPromote,
+		flight.StageRolledBack: audit.ActionFlightRollback,
+		flight.StageObserve:    audit.ActionFlightStage,
+	} {
+		commit := sample(flight.EventFlightTransition)
+		commit.From, commit.To = flight.StageObserve, to
+		abort := commit
+		abort.Type, abort.Err = flight.EventFlightTransitionAborted, "not committed: lease lost"
+		c, err := s.Map(commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := s.Map(abort)
+		if err != nil {
+			t.Fatalf("%s: %v", to, err)
+		}
+		if a.Action != want || a.Action != c.Action || a.Status != audit.StatusFailure || c.Status != audit.StatusSuccess ||
+			a.Correlation.FlightStage != string(to) || !strings.Contains(a.Message, "aborted") || !strings.Contains(a.Message, "not committed") {
+			t.Fatalf("%s: %+v", to, a)
+		}
+	}
+}

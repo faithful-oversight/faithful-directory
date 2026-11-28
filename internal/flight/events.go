@@ -14,24 +14,29 @@ type EventType string
 
 // Domain events emitted by the engine and the runner.
 const (
-	EventFlightCreated      EventType = "flight.created"
-	EventFlightTransition   EventType = "flight.transition"
-	EventFlightDenied       EventType = "flight.denied"
-	EventFlightApproved     EventType = "flight.approved"
-	EventFlightHeld         EventType = "flight.held"
-	EventFlightReleased     EventType = "flight.released"
-	EventFlightResumed      EventType = "flight.resumed"
-	EventStepApplying       EventType = "flight.step.applying"
-	EventStepApplied        EventType = "flight.step.applied"
-	EventStepFailed         EventType = "flight.step.failed"
-	EventStepVerified       EventType = "flight.step.verified"
-	EventStepRolledBack     EventType = "flight.step.rolled_back"
-	EventStepIrreversible   EventType = "flight.step.irreversible"
-	EventRollbackStarted    EventType = "flight.rollback.started"
-	EventRollbackVerified   EventType = "flight.rollback.verified"
-	EventRollbackUnverified EventType = "flight.rollback.unverified"
-	EventGatesEvaluated     EventType = "flight.gates.evaluated"
-	EventMetricsFailed      EventType = "flight.metrics.failed"
+	EventFlightCreated    EventType = "flight.created"
+	EventFlightTransition EventType = "flight.transition"
+	// EventFlightTransitionAborted retracts an EventFlightTransition that was
+	// published and then not committed (the run lost its claim, a commit-time
+	// precondition failed, or the save failed). From, To, Actor and Reason are
+	// those of the retracted event; Err says why.
+	EventFlightTransitionAborted EventType = "flight.transition.aborted"
+	EventFlightDenied            EventType = "flight.denied"
+	EventFlightApproved          EventType = "flight.approved"
+	EventFlightHeld              EventType = "flight.held"
+	EventFlightReleased          EventType = "flight.released"
+	EventFlightResumed           EventType = "flight.resumed"
+	EventStepApplying            EventType = "flight.step.applying"
+	EventStepApplied             EventType = "flight.step.applied"
+	EventStepFailed              EventType = "flight.step.failed"
+	EventStepVerified            EventType = "flight.step.verified"
+	EventStepRolledBack          EventType = "flight.step.rolled_back"
+	EventStepIrreversible        EventType = "flight.step.irreversible"
+	EventRollbackStarted         EventType = "flight.rollback.started"
+	EventRollbackVerified        EventType = "flight.rollback.verified"
+	EventRollbackUnverified      EventType = "flight.rollback.unverified"
+	EventGatesEvaluated          EventType = "flight.gates.evaluated"
+	EventMetricsFailed           EventType = "flight.metrics.failed"
 )
 
 // Event is one domain event. It never carries step parameters or other
@@ -83,7 +88,7 @@ func eventFor(t EventType, f *Flight, at time.Time) Event {
 // a mapping; a test here keeps the list in step with the constants.
 func EventTypes() []EventType {
 	return []EventType{
-		EventFlightCreated, EventFlightTransition, EventFlightDenied, EventFlightApproved,
+		EventFlightCreated, EventFlightTransition, EventFlightTransitionAborted, EventFlightDenied, EventFlightApproved,
 		EventFlightHeld, EventFlightReleased, EventFlightResumed,
 		EventStepApplying, EventStepApplied, EventStepFailed, EventStepVerified,
 		EventStepRolledBack, EventStepIrreversible,

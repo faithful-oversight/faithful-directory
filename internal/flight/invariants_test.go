@@ -6,9 +6,15 @@ package flight
 // A model-based fault-injection test. A seeded scheduler drives one flight
 // through random operations (Start, Watch, Promote, Resume, Rollback, Hold,
 // Release, interrupted at random points, with random clock jumps in between)
-// against synthetic collaborators that fail, stall and lie at random. After
-// every operation the persisted flight is compared with the model executor's
-// ground truth, and the structural invariants of the runner are asserted:
+// against synthetic collaborators that fail, stall and lie at random. One to
+// three separately constructed runners share the store and the executor, some
+// with the same default owner, some with different ones. At random points of
+// an operation (any store call, any executor call) the scheduler lets the
+// lease run out and another runner take the flight over, and between
+// operations runners whose claims are long gone make late renewals and
+// releases. After every operation the persisted flight is compared with the
+// model executor's ground truth, and the structural invariants of the runner
+// are asserted:
 //
 //	(a) every step the executor applied and did not undo is in the persisted
 //	    rollback set (Flight.Applied), which only ever grows;
@@ -21,17 +27,35 @@ package flight
 //	(f) a breach that was persisted always leads to a rollback marker;
 //	(g) no operation loses its lease;
 //	(h) a pending rollback or an applied step is always recoverable once the
-//	    collaborators behave.
+//	    collaborators behave;
+//	(i) no save is made by a run whose claim (token and epoch) is not the
+//	    stored one, unexpired, at the moment of the save: each save is
+//	    attributed to the claim carried by its context and compared with the
+//	    persisted state;
+//	(j) a stale claim never renews, releases or displaces a newer lease: a
+//	    late renewal or release leaves the stored flight untouched, and a new
+//	    claim is only ever written over an empty or expired lease;
+//	(k) no flight is committed as Promoted on gate data that is stale at the
+//	    moment of the save (measured at the commit, not at Apply);
+//	(l) every published transition event either matches a committed
+//	    transition or has been retracted by an explicit aborted event (a
+//	    retraction that could not be delivered is the only allowed gap).
+//
+// The executor in the model honors the fencing token: a call from a run whose
+// epoch is older than the stored one is refused, as the Executor contract
+// asks.
 //
 // Durations are small and real time and fake time share one scale: a stalled
 // wait advances the fake clock by exactly what its deadline allowed.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math/rand"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,6 +80,7 @@ type faultCfg struct {
 	applyPre, applyPost, undoErr, undoPost, verifyErr  float64
 	metErr, metStale, metBreach, metStall, metPartial  float64
 	metFuture, jump, sinkSlow, outage                  float64
+	takeover, late, pause, undoStuck                   float64
 }
 
 func drawFaults(rng *rand.Rand) faultCfg {
@@ -69,6 +94,7 @@ func drawFaults(rng *rand.Rand) faultCfg {
 		applyPre: p(0.20), applyPost: p(0.15), undoErr: p(0.25), undoPost: p(0.10), verifyErr: p(0.20),
 		metErr: p(0.20), metStale: p(0.20), metBreach: p(0.15), metStall: p(0.03), metPartial: p(0.10),
 		metFuture: p(0.05), jump: p(0.5), sinkSlow: p(0.4), outage: p(0.15),
+		takeover: p(0.02), late: p(1), pause: p(0.15), undoStuck: p(0.06),
 	}
 }
 
@@ -90,7 +116,8 @@ type invModel struct {
 	cfg  faultCfg
 	clk  *fakeClock
 	mem  *MemoryStore
-	run  *Runner
+	run  *Runner   // the first of runs, used for setup and the final drain
+	runs []*Runner // separately constructed, sharing store, engine and executor
 	id   string
 
 	mu        sync.Mutex // guards rng, truth and the counters below (collaborators run on several goroutines)
@@ -112,6 +139,23 @@ type invModel struct {
 	seq         int
 	tl          []string      // timeline of the current operation, for diagnosis
 	burst       chan struct{} // while non-nil, the sink ignores its context and blocks on it
+
+	depth     int  // 1 while a takeover or late action runs inside an operation
+	hooksLeft int  // takeovers still allowed in the current operation
+	tookOver  bool // the current operation was overtaken: lease loss is expected
+	paused    bool // a pause moved the clock during the current operation (idem)
+	ended     bool // the flight reached a terminal stage; the next step starts another
+	seen      map[claim]bool
+	led       map[string]*ledger // the audit trail, per flight
+}
+
+// ledger is what the model's sink acknowledged for one flight, per stage.
+type ledger struct {
+	pub, ab, abTry map[Stage]int
+}
+
+func newLedger() *ledger {
+	return &ledger{pub: map[Stage]int{}, ab: map[Stage]int{}, abTry: map[Stage]int{}}
 }
 
 func (m *invModel) roll(p float64) bool {
@@ -209,6 +253,7 @@ func (s *invStore) Load(ctx context.Context, id string) (*Flight, error) {
 	if err := s.fault(); err != nil {
 		return nil, err
 	}
+	s.m.hook(ctx)
 	return s.Store.Load(ctx, id)
 }
 
@@ -218,11 +263,69 @@ func (s *invStore) Save(ctx context.Context, f *Flight) error {
 		return err
 	}
 	if f.LeaseToken != "" {
-		s.m.note("save lease %s expires t=%.2fms", f.LeaseToken, float64(f.LeaseExpires.Sub(t0))/1e6)
+		s.m.note("save lease %s/%d expires t=%.2fms", f.LeaseToken, f.LeaseEpoch, float64(f.LeaseExpires.Sub(t0))/1e6)
 	} else {
 		s.m.note("save (no lease)")
 	}
-	return s.Store.Save(ctx, f)
+	// The commit is judged as of this instant; whatever the hook does next
+	// is another runner getting in between the check and the write, which the
+	// revision check must catch.
+	at := s.m.clk.Now()
+	s.m.hook(ctx)
+	s.m.auditSave(ctx, f, at)
+	err := s.Store.Save(ctx, f)
+	if err == nil && f.LeaseToken != "" {
+		s.m.mu.Lock()
+		s.m.seen[claim{f.LeaseToken, f.LeaseEpoch}] = true
+		s.m.mu.Unlock()
+	}
+	return err
+}
+
+// current is the model's own definition of a claim that is current: the
+// stored token and epoch, unexpired at the given instant. It deliberately does
+// not share code with the runner.
+func current(token string, epoch int64, cur *Flight, at time.Time) bool {
+	return token != "" && cur.LeaseToken == token && cur.LeaseEpoch == epoch && at.Before(cur.LeaseExpires)
+}
+
+// auditSave checks invariants (i), (j) and (k) for a save that is about to
+// reach the store: if the revision no longer matches it cannot change
+// anything and there is nothing to check.
+func (m *invModel) auditSave(ctx context.Context, f *Flight, at time.Time) {
+	cur, err := m.mem.Load(context.WithoutCancel(ctx), f.ID)
+	if err != nil || cur.Rev != f.Rev {
+		return
+	}
+	if c, ok := claimFrom(ctx); ok {
+		if !current(c.token, c.epoch, cur, at) {
+			m.fail("(i) a save by claim %s/%d while the stored claim is %q/%d (expires %v, now %v)",
+				c.token, c.epoch, cur.LeaseToken, cur.LeaseEpoch, cur.LeaseExpires.Sub(t0), at.Sub(t0))
+		}
+		if f.LeaseToken != "" && (f.LeaseToken != cur.LeaseToken || f.LeaseEpoch != cur.LeaseEpoch) {
+			m.fail("(j) a save by claim %s/%d replaced the stored claim %q/%d", c.token, c.epoch, cur.LeaseToken, cur.LeaseEpoch)
+		}
+	} else if f.LeaseToken != cur.LeaseToken || f.LeaseEpoch != cur.LeaseEpoch || !f.LeaseExpires.Equal(cur.LeaseExpires) {
+		live := cur.LeaseToken != "" && at.Before(cur.LeaseExpires)
+		if live || f.LeaseToken == "" || f.LeaseEpoch != cur.LeaseEpoch+1 {
+			m.fail("(j) a write without a claim changed the lease %q/%d -> %q/%d while it was live=%v",
+				cur.LeaseToken, cur.LeaseEpoch, f.LeaseToken, f.LeaseEpoch, live)
+		}
+	}
+	if f.Stage == StagePromoted && cur.Stage != StagePromoted && !gatesFresh(f.Gates, at, m.run.cfg.Eval) {
+		m.fail("(k) the flight was committed as Promoted on gate data that is stale at the commit: %v", f.Gates)
+	}
+}
+
+// fenced reports whether the run calling the executor has been overtaken: its
+// epoch is older than the stored one. A correct executor refuses such calls.
+func (m *invModel) fenced(ctx context.Context) bool {
+	e, ok := FencingToken(ctx)
+	if !ok {
+		return false
+	}
+	cur, err := m.mem.Load(context.WithoutCancel(ctx), m.id)
+	return err == nil && cur.LeaseEpoch > e
 }
 
 // --- executor ---
@@ -239,11 +342,22 @@ func (x invExec) Apply(ctx context.Context, s Step) error {
 	if !ok {
 		m.fail("(e) Apply(%s) without a successful audit of its applying event", s.ID)
 	}
+	if m.fenced(ctx) {
+		cover("executor refused a stale run")
+		return errors.New("fenced: stale epoch")
+	}
 	if !s.Canary {
 		f, err := m.mem.Load(context.WithoutCancel(ctx), m.id)
 		if err != nil || f.Stage != StageObserve || !gatesFresh(f.Gates, m.clk.Now(), m.run.cfg.Eval) {
 			m.fail("(e) promotion Apply(%s) on stale or unfit gate data (err %v)", s.ID, err)
 		}
+	}
+	// Whatever happens between the runner's last check and the effect is the
+	// hazard window that only the executor's fencing can close.
+	m.hook(ctx)
+	if m.fenced(ctx) {
+		cover("executor refused a stale run")
+		return errors.New("fenced: stale epoch")
 	}
 	if m.roll(m.cfg.applyPre) {
 		return errors.New("apply failed before taking effect")
@@ -257,11 +371,19 @@ func (x invExec) Apply(ctx context.Context, s Step) error {
 	return nil
 }
 
-func (x invExec) Rollback(_ context.Context, s Step) error {
+func (x invExec) Rollback(ctx context.Context, s Step) error {
 	m := x.m
 	m.tick()
+	m.hook(ctx)
+	if m.fenced(ctx) {
+		cover("executor refused a stale run")
+		return errors.New("fenced: stale epoch")
+	}
 	if m.roll(m.cfg.undoErr) {
 		return errors.New("undo failed")
+	}
+	if m.roll(m.cfg.undoStuck) {
+		return nil // reports success, changes nothing: only the read-back can tell
 	}
 	m.mu.Lock()
 	delete(m.truth, s.ID) // undo of a step that never ran is a no-op
@@ -272,9 +394,10 @@ func (x invExec) Rollback(_ context.Context, s Step) error {
 	return nil
 }
 
-func (x invExec) Verify(_ context.Context, s Step) (bool, error) {
+func (x invExec) Verify(ctx context.Context, s Step) (bool, error) {
 	m := x.m
 	m.tick()
+	m.hook(ctx)
 	if m.roll(m.cfg.verifyErr) {
 		return false, errors.New("read-back failed")
 	}
@@ -326,6 +449,32 @@ func (x invMetrics) Samples(ctx context.Context, _ []string) ([]Sample, error) {
 type invSink struct{ m *invModel }
 
 func (x invSink) Emit(ctx context.Context, ev Event) error {
+	if ev.Type == EventFlightTransitionAborted {
+		x.m.ledgerOf(ev.FlightID, func(l *ledger) { l.abTry[ev.To]++ })
+	}
+	err := x.emit(ctx, ev)
+	if err == nil && ev.Type == EventFlightTransition {
+		x.m.ledgerOf(ev.FlightID, func(l *ledger) { l.pub[ev.To]++ })
+	}
+	if err == nil && ev.Type == EventFlightTransitionAborted {
+		x.m.ledgerOf(ev.FlightID, func(l *ledger) { l.ab[ev.To]++ })
+		cover("transition retracted by an aborted event")
+	}
+	return err
+}
+
+func (m *invModel) ledgerOf(id string, fn func(*ledger)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l := m.led[id]
+	if l == nil {
+		l = newLedger()
+		m.led[id] = l
+	}
+	fn(l)
+}
+
+func (x invSink) emit(ctx context.Context, ev Event) error {
 	m := x.m
 	m.tick()
 	m.note("emit %s begin (deadline in %v)", ev.Type, func() time.Duration { d, _ := ctx.Deadline(); return time.Until(d).Round(time.Millisecond) }())
@@ -356,6 +505,19 @@ func (x invSink) Emit(ctx context.Context, ev Event) error {
 		cover("slow audit delivery")
 		m.waited(ctx, func(until time.Duration) time.Duration { return time.Duration(m.intn(int(max(1, until)))) })
 	}
+	if ev.Type == EventFlightTransition && m.roll(m.cfg.pause) {
+		// The process stalls (a GC pause, a suspended VM) for a while after the
+		// delivery was accepted: the clock moves, possibly past the lease and
+		// the samples' freshness, before the caller goes on to commit.
+		m.clk.Advance(time.Duration(m.intn(int(2 * invLease))))
+		m.mu.Lock()
+		m.paused = true
+		m.mu.Unlock()
+		cover("pause during a transition's audit delivery")
+	}
+	if err := ctx.Err(); err != nil {
+		return err // an answer that comes after the caller gave up is no acknowledgement
+	}
 	if ev.Type == EventStepApplying {
 		m.mu.Lock()
 		m.applyOK[ev.StepID]++
@@ -368,17 +530,34 @@ func (x invSink) Emit(ctx context.Context, ev Event) error {
 
 func newInvModel(seed int64) (*invModel, error) {
 	m := &invModel{seed: seed, rng: rand.New(rand.NewSource(seed)), clk: newClock(), mem: NewMemoryStore(), id: "FLT-1842",
-		truth: map[string]bool{}, applyCall: map[string]int{}, applyOK: map[string]int{}, release: make(chan struct{})}
+		truth: map[string]bool{}, applyCall: map[string]int{}, applyOK: map[string]int{}, release: make(chan struct{}),
+		seen: map[claim]bool{}, led: map[string]*ledger{}}
 	m.cfg = drawFaults(m.rng)
 	eng, err := NewEngine(allowAll, m.clk, invSink{m})
 	if err != nil {
 		return nil, err
 	}
-	m.run, err = NewRunner(RunnerConfig{Engine: eng, Store: &invStore{Store: m.mem, m: m}, Executor: invExec{m}, Metrics: invMetrics{m},
-		Interval: invInterval, LeaseTTL: invLease, MetricsTimeout: invMetricsTO, AuditTimeout: invAuditTO,
-		Eval: EvalOptions{MaxSampleAge: invMaxAge, FutureTolerance: 5 * time.Millisecond}})
-	if err != nil {
-		return nil, err
+	// One to three runners, constructed separately. Owners: all the default
+	// (so their tokens could collide if they were not random), all different,
+	// or a mix.
+	n := []int{1, 2, 2, 3}[m.rng.Intn(4)]
+	mode := m.rng.Intn(3)
+	for i := range n {
+		owner := ""
+		if mode == 1 || (mode == 2 && i > 0) {
+			owner = fmt.Sprintf("runner-%c", 'a'+i)
+		}
+		run, err := NewRunner(RunnerConfig{Engine: eng, Store: &invStore{Store: m.mem, m: m}, Executor: invExec{m}, Metrics: invMetrics{m},
+			Owner: owner, Interval: invInterval, LeaseTTL: invLease, MetricsTimeout: invMetricsTO, AuditTimeout: invAuditTO,
+			Eval: EvalOptions{MaxSampleAge: invMaxAge, FutureTolerance: 5 * time.Millisecond}})
+		if err != nil {
+			return nil, err
+		}
+		m.runs = append(m.runs, run)
+	}
+	m.run = m.runs[0]
+	if n > 1 && mode != 1 {
+		cover("runners sharing the default owner")
 	}
 	spec := testSpec()
 	spec.RequiresApproval, spec.WatchWindow = false, invWindow
@@ -397,6 +576,10 @@ var invOps = []string{"start", "watch", "watch", "promote", "promote", "resume",
 
 // step runs one random operation and checks the invariants.
 func (m *invModel) step() {
+	if m.ended {
+		m.ended = false
+		m.nextFlight()
+	}
 	op := m.pickOp()
 	if m.roll(1) && m.intn(100) < int(m.cfg.jump*100) {
 		m.clk.Advance(time.Duration(m.intn(int(4 * invLease))))
@@ -404,6 +587,10 @@ func (m *invModel) step() {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
 	m.outage = m.rng.Float64() < m.cfg.outage
+	m.tookOver, m.paused, m.hooksLeft = false, false, 0
+	if m.cfg.takeover > 0 {
+		m.hooksLeft = 1 + m.rng.Intn(2)
+	}
 	m.cancel, m.countdown = cancel, -1
 	if op == "watch" || op == "resume" || m.rng.Intn(2) == 0 {
 		m.countdown = 3 + m.rng.Intn(120)
@@ -413,14 +600,15 @@ func (m *invModel) step() {
 	m.mu.Lock()
 	m.tl = nil
 	m.mu.Unlock()
+	m.lateActions(ctx)
 	pre := m.snapshot(ctx)
-	out, err := m.exec(ctx, op)
+	out, err := m.exec(ctx, m.runs[m.intn(len(m.runs))], op)
 	cancel()
 	m.mu.Lock()
 	m.cancel = nil
 	m.mu.Unlock()
 	m.trace = append(m.trace, fmt.Sprintf("%s -> %q %v", op, out, err))
-	m.check(op, pre, out, err)
+	m.check(ctx, op, pre, out, err)
 }
 
 // burstDeliveries fires many concurrent deliveries at a sink that ignores its
@@ -456,26 +644,143 @@ func (m *invModel) burstDeliveries(ctx context.Context) error {
 	return nil
 }
 
-func (m *invModel) exec(ctx context.Context, op string) (Outcome, error) {
+func (m *invModel) exec(ctx context.Context, run *Runner, op string) (Outcome, error) {
 	const who, why = "mchen", "model"
 	switch op {
 	case "burst":
 		return "", m.burstDeliveries(ctx)
 	case "start":
-		return "", m.run.Start(ctx, m.id, who, why)
+		return "", run.Start(ctx, m.id, who, why)
 	case "watch":
-		return m.run.Watch(ctx, m.id)
+		return run.Watch(ctx, m.id)
 	case "promote":
-		return "", m.run.Promote(ctx, m.id, who, why)
+		return "", run.Promote(ctx, m.id, who, why)
 	case "resume":
-		return m.run.Resume(ctx, m.id, who, why)
+		return run.Resume(ctx, m.id, who, why)
 	case "rollback":
-		return "", m.run.Rollback(ctx, m.id, "sam", why)
+		return "", run.Rollback(ctx, m.id, "sam", why)
 	case "hold":
-		return "", m.run.Hold(ctx, m.id, "sam", why)
+		return "", run.Hold(ctx, m.id, "sam", why)
 	default:
-		return "", m.run.Release(ctx, m.id, "sam", why)
+		return "", run.Release(ctx, m.id, "sam", why)
 	}
+}
+
+// bare is ctx without cancellation and without any run's claim or lease
+// budget: the context of an operator or of another process.
+func bare(ctx context.Context) context.Context {
+	return context.WithValue(context.WithValue(context.WithoutCancel(ctx), claimKey{}, nil), budgetKey{}, nil)
+}
+
+// hook is called at every store and executor call of a run. Now and then it
+// lets the lease of whoever is running expire and another runner act on the
+// flight, to completion, before the call proceeds: a takeover in the middle of
+// an operation. The interrupted run then continues with a claim that is no
+// longer current.
+func (m *invModel) hook(ctx context.Context) {
+	m.mu.Lock()
+	ok := m.depth == 0 && m.hooksLeft > 0 && m.faultsOn && m.rng.Float64() < m.cfg.takeover
+	if ok {
+		m.hooksLeft--
+		m.depth++
+		m.tookOver = true
+	}
+	m.mu.Unlock()
+	if !ok {
+		return
+	}
+	defer func() { m.mu.Lock(); m.depth--; m.mu.Unlock() }()
+	cover("takeover inside an operation")
+	m.clk.Advance(invLease + time.Duration(m.intn(int(invLease))))
+	m.nestedOp(ctx, []string{"resume", "resume", "watch", "promote", "rollback", "start"}[m.intn(6)])
+	if m.intn(3) == 0 {
+		m.lateActionsLocked(ctx)
+	}
+}
+
+// nestedOp runs one operation of a random runner inside another's call.
+func (m *invModel) nestedOp(ctx context.Context, op string) {
+	nctx, cancel := context.WithCancel(bare(ctx))
+	m.mu.Lock()
+	oc, ocd, op0 := m.cancel, m.countdown, m.paused
+	m.paused = false
+	m.cancel, m.countdown = cancel, 3+m.rng.Intn(80)
+	run := m.runs[m.rng.Intn(len(m.runs))]
+	m.mu.Unlock()
+	pre := m.snapshot(nctx)
+	out, err := m.exec(nctx, run, op)
+	cancel()
+	m.mu.Lock()
+	m.cancel, m.countdown, m.paused = oc, ocd, op0 || m.paused
+	m.mu.Unlock()
+	m.trace = append(m.trace, fmt.Sprintf("  (takeover) %s -> %q %v", op, out, err))
+	m.check(ctx, op, pre, out, err)
+}
+
+// lateActions has runners whose claims are long gone renew and release them,
+// between operations.
+func (m *invModel) lateActions(ctx context.Context) {
+	m.mu.Lock()
+	ok := m.faultsOn && m.rng.Float64() < m.cfg.late*0.3
+	if ok {
+		m.depth++
+	}
+	m.mu.Unlock()
+	if !ok {
+		return
+	}
+	defer func() { m.mu.Lock(); m.depth--; m.mu.Unlock() }()
+	m.lateActionsLocked(ctx)
+}
+
+// lateActionsLocked performs the late renewals and releases; the caller has
+// disabled hooks (depth > 0).
+func (m *invModel) lateActionsLocked(ctx context.Context) {
+	ctx = bare(ctx)
+	m.mu.Lock()
+	old := make([]claim, 0, len(m.seen))
+	for c := range m.seen {
+		old = append(old, c)
+	}
+	m.mu.Unlock()
+	slices.SortFunc(old, func(a, b claim) int {
+		if a.epoch != b.epoch {
+			return cmp.Compare(a.epoch, b.epoch)
+		}
+		return strings.Compare(a.token, b.token)
+	})
+	for range 1 + m.intn(3) {
+		if len(old) == 0 {
+			return
+		}
+		c := old[m.intn(len(old))]
+		run := m.runs[m.intn(len(m.runs))]
+		before := m.snapshot(ctx)
+		if current(c.token, c.epoch, before, m.clk.Now()) {
+			continue // current, so not late
+		}
+		if m.intn(2) == 0 {
+			cctx := context.WithValue(ctx, claimKey{}, c)
+			if _, err := run.mutateOwned(cctx, m.id, func(*Flight) error { return nil }); err == nil {
+				m.fail("(j) a late renewal by claim %s/%d succeeded", c.token, c.epoch)
+			}
+			cover("late renewal refused")
+		} else {
+			if err := run.releaseClaim(ctx, m.id, c); err != nil && !m.storeFaulty(err) {
+				m.fail("(j) a late release returned %v", err)
+			}
+			cover("late release made")
+		}
+		if after := m.snapshot(ctx); after.Rev != before.Rev {
+			m.fail("(j) a stale claim %s/%d wrote to the flight: rev %d -> %d, lease %q/%d -> %q/%d", c.token, c.epoch,
+				before.Rev, after.Rev, before.LeaseToken, before.LeaseEpoch, after.LeaseToken, after.LeaseEpoch)
+		}
+	}
+}
+
+// storeFaulty reports whether err is an injected store failure.
+func (m *invModel) storeFaulty(err error) bool {
+	return strings.Contains(err.Error(), "store unavailable")
 }
 
 func (m *invModel) snapshot(ctx context.Context) *Flight {
@@ -490,8 +795,8 @@ func (m *invModel) snapshot(ctx context.Context) *Flight {
 func rolledBack(f *Flight) bool { return f.Stage == StageRolledBack && f.RollbackVerified }
 func pendingRB(f *Flight) bool  { return f.Rollback != nil && !f.Stage.Terminal() }
 
-func (m *invModel) check(op string, pre *Flight, out Outcome, err error) {
-	f := m.snapshot(context.Background())
+func (m *invModel) check(ctx context.Context, op string, pre *Flight, out Outcome, err error) {
+	f := m.snapshot(ctx)
 	m.mu.Lock()
 	truth := make([]string, 0, len(m.truth))
 	for id := range m.truth {
@@ -499,31 +804,42 @@ func (m *invModel) check(op string, pre *Flight, out Outcome, err error) {
 	}
 	peak := m.peak
 	m.mu.Unlock()
+	m.mu.Lock()
+	nested, overtaken := m.depth > 0, (m.tookOver && m.depth == 0) || m.paused
+	m.mu.Unlock()
 	m.checkRollbackSet(f, truth)
-	m.checkOutcome(op, pre, f, out, err)
+	m.checkOutcome(op, pre, f, out, err, overtaken)
+	if !nested {
+		m.checkTrail(f)
+	}
 	if peak > maxOutstandingDeliveries {
 		m.fail("(d) %d sink calls outstanding, cap %d", peak, maxOutstandingDeliveries)
 	}
-	if errors.Is(err, ErrLeaseLost) {
+	if overtaken && errors.Is(err, ErrLeaseLost) {
+		cover("overtaken run stopped with lease lost")
+	}
+	if errors.Is(err, ErrLeaseLost) && !overtaken {
 		m.mu.Lock()
 		tl := strings.Join(m.tl[max(0, len(m.tl)-40):], "\n      ")
 		m.mu.Unlock()
 		m.fail("(g) %s lost its lease: %v\n      timeline:\n      %s", op, err, tl)
 	}
-	if breachPersisted(f) && !sameGates(f, pre) && m.storeFaults.Load() == 0 && f.Rollback == nil && !rolledBack(f) {
+	// A run that was overtaken may not write the marker any more: the new
+	// owner's first evaluation sees the breach again.
+	if breachPersisted(f) && !sameGates(f, pre) && m.storeFaults.Load() == 0 && f.Rollback == nil && !rolledBack(f) && !overtaken {
 		m.fail("(f) a breach was persisted in %s with no rollback marker (stage %s): %v", op, f.Stage, err)
 	}
 	m.cover(pre, f, out, err)
 	m.prev = f
-	if f.Stage.Terminal() && len(m.violations) == 0 {
-		m.nextFlight(f)
+	if f.Stage.Terminal() && len(m.violations) == 0 && !nested {
+		m.ended = true // step starts the next flight
 	}
 }
 
 // nextFlight starts a fresh flight once the current one has ended, so a run
 // keeps exercising early stages. The directory is reset to empty: if the last
 // flight was RolledBack, check already required that nothing was left applied.
-func (m *invModel) nextFlight(done *Flight) {
+func (m *invModel) nextFlight() {
 	m.seq++
 	spec := testSpec()
 	spec.ID = fmt.Sprintf("FLT-%d", 1842+m.seq)
@@ -539,8 +855,8 @@ func (m *invModel) nextFlight(done *Flight) {
 	m.mu.Lock()
 	m.id, m.prev = spec.ID, nil
 	m.truth, m.applyCall, m.applyOK = map[string]bool{}, map[string]int{}, map[string]int{}
+	m.seen = map[claim]bool{}
 	m.mu.Unlock()
-	_ = done
 }
 
 // pickOp mostly moves the flight along its natural path and sometimes does
@@ -589,6 +905,9 @@ func (m *invModel) cover(pre, f *Flight, out Outcome, err error) {
 	}
 	if outage && f.Rollback != nil && pre.Rollback == nil {
 		cover("rollback begun during an audit/metrics outage")
+	}
+	if errors.Is(err, ErrNotEligible) && strings.Contains(err.Error(), "went stale before the commit") {
+		cover("terminal commit refused: samples went stale during the audit wait")
 	}
 	if errors.Is(err, ErrNotEligible) {
 		switch {
@@ -660,8 +979,41 @@ func (m *invModel) checkRollbackSet(f *Flight, truth []string) {
 	}
 }
 
-func (m *invModel) checkOutcome(op string, pre, f *Flight, out Outcome, err error) {
+// checkTrail asserts (l): the transition events the sink acknowledged, less
+// those it saw retracted, are all backed by committed transitions. Events whose
+// retraction could not be delivered are the only allowed excess. Safety moves
+// may be committed with no event (the audit failed), so fewer events than
+// commits is fine. It is only meaningful when no run is in the middle of
+// publishing, so nested checks skip it.
+func (m *invModel) checkTrail(f *Flight) {
+	committed := map[Stage]int{}
+	for _, h := range f.History {
+		if h.Event == EventTransition {
+			committed[h.To]++
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l := m.led[f.ID]
+	if l == nil {
+		return
+	}
+	for _, st := range []Stage{StageCanary, StageObserve, StagePromoted, StageRolledBack, StageFailed} {
+		net, lost := l.pub[st]-l.ab[st], l.abTry[st]-l.ab[st]
+		if net < 0 || net > committed[st]+lost {
+			m.violations = append(m.violations, fmt.Sprintf("(l) %s: %d transition events to %s published and %d retracted (%d retractions undelivered), but %d committed",
+				f.ID, l.pub[st], st, l.ab[st], lost, committed[st]))
+		}
+	}
+}
+
+func (m *invModel) checkOutcome(op string, pre, f *Flight, out Outcome, err error, overtaken bool) {
 	unconfirmed := errors.Is(err, errStateUnconfirmed)
+	if overtaken {
+		// A run that was overtaken reports what it saw when it stopped;
+		// the new owner may have finished the work since.
+		unconfirmed = true
+	}
 	switch {
 	case out == OutcomeRolledBack && !rolledBack(f):
 		m.fail("(b) %s reported rolled_back; persisted stage %s verified=%v", op, f.Stage, f.RollbackVerified)
@@ -676,7 +1028,7 @@ func (m *invModel) checkOutcome(op string, pre, f *Flight, out Outcome, err erro
 	case op == "rollback" && err == nil && !rolledBack(f):
 		m.fail("(b) operator rollback succeeded but persisted stage is %s", f.Stage)
 	}
-	if op != "watch" && op != "resume" {
+	if (op != "watch" && op != "resume") || overtaken {
 		return
 	}
 	switch {
@@ -714,7 +1066,7 @@ func (m *invModel) drain() {
 			return
 		}
 		m.trace = append(m.trace, fmt.Sprintf("drain -> %q %v", out, err))
-		m.check("drain", pre, out, err)
+		m.check(context.Background(), "drain", pre, out, err)
 	}
 	f := m.snapshot(context.Background())
 	m.mu.Lock()

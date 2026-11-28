@@ -126,6 +126,51 @@
 // FencingToken). An executor should refuse a call whose token is lower
 // than one it has already seen, so a stale run that lost its lease cannot act.
 //
+// # Claims and fenced writes
+//
+// A run's claim on a flight is the pair (token, epoch). The token is unique
+// across runners, processes and restarts: the owner name, readable, followed by
+// 128 random bits (Runner owners need not differ). The epoch is the
+// LeaseEpoch the claim wrote. Whatever a run does to a flight, other than
+// claiming and releasing, goes through one path (mutateOwned), which on every
+// revision retry loads the flight and requires both halves of the claim to be
+// the stored ones and the lease unexpired; applies the change (which may wait
+// on the audit sink); requires the claim again at the commit, with the clock
+// read then; runs the commit-time guards; renews the lease in the same write;
+// and saves. A run that lost its claim, by expiry or takeover, therefore
+// writes nothing: its renewal fails with ErrLeaseLost, its release is a no-op
+// that never clears a newer claim, and a rollback in progress keeps its marker
+// for the new owner, who verifies and finishes it. An audit error and a
+// successful save never accompany a lost claim. Operator actions that hold no
+// lease (Approve, Hold, Release, a rollback request) are authorized by the
+// Policy and checked only by the revision. A test (TestRunnerWritesOnlyThroughFencedPaths)
+// fails if runner code saves a flight any other way.
+//
+// Moves that depend on the time of the commit carry a guard evaluated there:
+// the terminal Promoted transition re-checks that every gate sample is still
+// fresh after the audit wait. If it is not, nothing is committed, the flight
+// stays in Observe with its promotion started, and a later Resume decides on
+// fresh data (the error wraps ErrNotEligible). The store is judged at the
+// moment of the save: a Store that makes a write take effect later than it is
+// issued is outside what the runner can check.
+//
+// # Retracted transitions
+//
+// A forward move is audited before it is committed, so the event can be
+// published and the commit then not happen (the claim was lost, a commit-time
+// guard refused, the revision moved, the save failed). The runner then emits
+// EventFlightTransitionAborted for each such transition, with the same From,
+// To, Actor and Reason and the cause in Err, so the trail never says a move
+// happened that did not. flightaudit maps it to the same action as the
+// transition (flight.promote, flight.rollback or flight.stage) with a failure
+// status. A retry after a revision conflict publishes and retracts the
+// attempts that did not commit. A retraction that cannot be delivered is
+// counted as an audit failure and joined into the returned error, even when a
+// later attempt committed. A safety move whose own event failed was never
+// published and needs no retraction. A delivery that failed or timed out may
+// still have been recorded by the sink; that is not something the engine can
+// know.
+//
 // # Threat-relevant behavior
 //
 // Titles, reasons and step parameters are untrusted text. They are length

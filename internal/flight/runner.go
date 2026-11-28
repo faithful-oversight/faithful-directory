@@ -5,6 +5,7 @@ package flight
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"math"
@@ -118,14 +119,44 @@ const DefaultLeaseTTL = 5 * time.Minute
 // flight places a Hold; the run stops at the next step boundary.
 type Runner struct {
 	cfg RunnerConfig
-	seq atomic.Uint64
 
 	metricsMu      sync.Mutex
 	metricsPending map[string]chan metricsResult
 }
 
-type leaseKey struct{}
-type epochKey struct{}
+// claim is the identity of one run's hold on a flight: the unique token it
+// wrote and the epoch that write produced. Both must match what is stored
+// before the run may renew, release or change the flight. The token alone is
+// not enough on a store shared by several processes, and the epoch alone does
+// not say whose claim it was.
+type claim struct {
+	token string
+	epoch int64
+}
+
+type claimKey struct{}
+
+func claimFrom(ctx context.Context) (claim, bool) {
+	c, ok := ctx.Value(claimKey{}).(claim)
+	return c, ok
+}
+
+// newToken makes a claim token that cannot repeat across runners, processes or
+// restarts: the owner (for people reading a stored flight) plus 128 bits from
+// the system's random source.
+func newToken(owner string) string { return owner + "#" + rand.Text() }
+
+// matches reports whether f carries this claim: the same token written at the
+// same epoch.
+func (c claim) matches(f *Flight) bool {
+	return c.token != "" && f.LeaseToken == c.token && f.LeaseEpoch == c.epoch
+}
+
+// holds reports whether f carries this claim and the claim has not expired at
+// now. An expired claim is stale even when nobody has taken over yet.
+func (c claim) holds(f *Flight, now time.Time) bool {
+	return c.matches(f) && now.Before(f.LeaseExpires)
+}
 
 // FencingToken returns the lease epoch of the run that is calling the
 // Executor. It increases on every claim of the flight, so an Executor that
@@ -133,13 +164,8 @@ type epochKey struct{}
 // writer (a run whose lease expired) with a lower one. ok is false outside a
 // runner call.
 func FencingToken(ctx context.Context) (epoch int64, ok bool) {
-	e, ok := ctx.Value(epochKey{}).(int64)
-	return e, ok
-}
-
-func tokenFrom(ctx context.Context) string {
-	t, _ := ctx.Value(leaseKey{}).(string)
-	return t
+	c, ok := claimFrom(ctx)
+	return c.epoch, ok
 }
 
 // leaseBudget is the part of a run's lease that is still unspent, carried in
@@ -174,12 +200,13 @@ func (b *leaseBudget) cap(d time.Duration) time.Duration {
 	return max(0, min(d, b.left()-b.margin))
 }
 
-// noteLease records the stored lease expiry of the calling run's own lease in
-// its budget. Flights that someone else holds or that carry no lease are
-// ignored.
+// noteLease records the stored lease expiry of the calling run's own claim
+// (token and epoch) in its budget. Flights that someone else holds, or that
+// carry an older claim of the same owner, are ignored.
 func noteLease(ctx context.Context, f *Flight) {
 	b := budgetFrom(ctx)
-	if b == nil || tokenFrom(ctx) == "" || f.LeaseToken != tokenFrom(ctx) {
+	c, ok := claimFrom(ctx)
+	if b == nil || !ok || !c.matches(f) {
 		return
 	}
 	b.set(f.LeaseExpires)
@@ -190,35 +217,21 @@ func noteLease(ctx context.Context, f *Flight) {
 // pass through. It must not be called from inside a store mutation.
 func (r *Runner) ensureBudget(ctx context.Context, id string, need time.Duration) error {
 	b := budgetFrom(ctx)
-	if b == nil || b.left()-b.margin >= need {
+	if _, held := claimFrom(ctx); b == nil || !held || b.left()-b.margin >= need {
 		return nil
 	}
-	_, err := r.mutate(ctx, id, func(f *Flight) error { return r.touchLease(ctx, f) })
+	_, err := r.mutateOwned(ctx, id, func(*Flight) error { return nil })
 	return err
-}
-
-// touchLease verifies and renews the caller's lease inside a mutate. Calls
-// that hold no lease (operator Hold and Release) pass through.
-func (r *Runner) touchLease(ctx context.Context, f *Flight) error {
-	tok := tokenFrom(ctx)
-	if tok == "" {
-		return nil
-	}
-	now := r.cfg.Engine.clock.Now()
-	if f.LeaseToken != tok || !now.Before(f.LeaseExpires) {
-		return ErrLeaseLost
-	}
-	f.LeaseExpires = now.Add(r.cfg.LeaseTTL)
-	return nil
 }
 
 // claim acquires the lease and returns a context carrying the token plus a
 // function that releases it.
 func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() error, error) {
-	tok := fmt.Sprintf("%s#%d", r.cfg.Owner, r.seq.Add(1))
+	tok := newToken(r.cfg.Owner)
 	var epoch int64
 	var expires time.Time
-	_, err := r.mutate(ctx, id, func(f *Flight) error {
+	// The one write that is not fenced by a claim: it creates one.
+	_, err := r.mutate(ctx, id, nil, func(f *Flight) error {
 		now := r.cfg.Engine.clock.Now()
 		if f.LeaseToken != "" && now.Before(f.LeaseExpires) {
 			return fmt.Errorf("%w: held by %s until %s", ErrLeased, f.LeaseToken, f.LeaseExpires.Format(time.RFC3339))
@@ -232,23 +245,33 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 		expires = f.LeaseExpires
 		f.PreemptBy, f.PreemptReason = "", ""
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		return ctx, nil, err
 	}
-	release := func() error {
-		_, err := r.mutate(context.WithoutCancel(ctx), id, func(f *Flight) error {
-			if f.LeaseToken == tok {
-				f.LeaseToken, f.LeaseExpires = "", time.Time{}
-			}
-			return nil
-		})
-		return err
-	}
+	mine := claim{token: tok, epoch: epoch}
+	release := func() error { return r.releaseClaim(ctx, id, mine) }
 	b := &leaseBudget{clock: r.cfg.Engine.clock, margin: r.cfg.Interval}
 	b.set(expires)
-	lctx := context.WithValue(context.WithValue(ctx, leaseKey{}, tok), epochKey{}, epoch)
-	return context.WithValue(lctx, budgetKey{}, b), release, nil
+	lctx := context.WithValue(context.WithValue(ctx, claimKey{}, mine), budgetKey{}, b)
+	return lctx, release, nil
+}
+
+// releaseClaim clears the lease if, and only if, it is this very claim and
+// still unexpired. Anything else (a newer claim, an expired one, none) is left
+// exactly as it is, with no write at all, so a late release can never undo
+// someone else's lease. The claim travels in the write's context so that the
+// author of the write is known to whatever audits the store.
+func (r *Runner) releaseClaim(ctx context.Context, id string, mine claim) error {
+	rctx := context.WithValue(context.WithoutCancel(ctx), claimKey{}, mine)
+	_, err := r.mutate(rctx, id, nil, func(f *Flight) error {
+		if !mine.holds(f, r.cfg.Engine.clock.Now()) {
+			return errNoChange
+		}
+		f.LeaseToken, f.LeaseExpires = "", time.Time{}
+		return nil
+	}, nil)
+	return err
 }
 
 // withLease runs fn under a lease, releasing it afterwards.
@@ -319,35 +342,150 @@ func rollbackPending(f *Flight) bool { return f.Rollback != nil && !f.Stage.Term
 
 const maxMutateAttempts = 5
 
+// errNoChange, returned by a mutation, ends it without a write.
+var errNoChange = errors.New("flight: nothing to change")
+
+// commitGuard is a precondition that depends on the time of the commit. It is
+// evaluated against the flight as it is about to be saved, with the clock read
+// at that moment, after every wait the mutation made (an audit delivery) and
+// on every revision retry.
+type commitGuard func(f *Flight, now time.Time) error
+
+// mutateOwned is how a run changes a flight it holds: the only write path of
+// runner code, apart from claiming and releasing the lease itself. On every
+// revision retry it loads the flight, requires the caller's claim (token and
+// epoch) to be the stored one and unexpired, applies fn, requires the claim
+// once more at the commit (fn may have waited on the audit sink), runs the
+// guards, renews the lease and saves. A caller that lost its claim therefore
+// changes nothing, whatever fn did, and gets ErrLeaseLost. Calls without a
+// claim are refused for the same reason.
+func (r *Runner) mutateOwned(ctx context.Context, id string, fn func(*Flight) error, guards ...commitGuard) (*Flight, error) {
+	c, ok := claimFrom(ctx)
+	if !ok {
+		return nil, fmt.Errorf("%w: no claim on the flight", ErrLeaseLost)
+	}
+	return r.mutate(ctx, id, &c, fn, guards)
+}
+
+// mutateOperator is how an operator action that holds no lease (Hold,
+// Release, Approve, a rollback request) changes a flight: revision-checked
+// only. It never uses a claim, even when ctx carries one (an Executor that
+// puts a hold from inside Apply passes the run's context): the actor is
+// authorized by the Policy, not by the lease.
+func (r *Runner) mutateOperator(ctx context.Context, id string, fn func(*Flight) error) (*Flight, error) {
+	return r.mutate(ctx, id, nil, fn, nil)
+}
+
 // mutate loads the flight, applies fn and saves, retrying on revision
-// conflicts. Persistence ignores cancellation so a canceled run still saves.
-func (r *Runner) mutate(ctx context.Context, id string, fn func(*Flight) error) (*Flight, error) {
+// conflicts. With attempt it is the one place that calls Store.Save for the runner; use
+// mutateOwned or mutateOperator, except for claim and release, which create
+// and end a claim. Persistence ignores cancellation so a canceled run still
+// saves. With c set, c must hold the flight at the load and again at the
+// commit (see mutateOwned).
+func (r *Runner) mutate(ctx context.Context, id string, c *claim, fn func(*Flight) error, guards []commitGuard) (*Flight, error) {
 	sctx := context.WithoutCancel(ctx)
 	var lastErr error
+	var aborts []error
 	for range maxMutateAttempts {
-		f, err := r.cfg.Store.Load(sctx, id)
-		if err != nil {
-			return nil, err
-		}
-		before := len(f.History)
-		ferr := fn(f)
-		// A failed sink on a safety move still changed the flight: save it.
-		if ferr != nil && (!errors.Is(ferr, ErrSink) || len(f.History) == before) {
-			return f, ferr
-		}
-		if err := r.cfg.Store.Save(sctx, f); err != nil {
-			if errors.Is(err, ErrConflict) {
-				lastErr = err
-				continue
+		f, retry, aerr, err := r.attempt(ctx, sctx, id, c, fn, guards)
+		if !retry {
+			if len(aborts) == 0 {
+				return f, err
 			}
-			return f, errors.Join(ferr, err)
+			// A retraction that could not be delivered for an attempt that was
+			// retried is still an audit failure: report it next to the result.
+			return f, errors.Join(append(aborts, err)...)
 		}
-		// Only a saved renewal extends the budget: a write that failed did not
-		// move the stored expiry, and the run must not plan on time it lacks.
-		noteLease(ctx, f)
-		return f, ferr
+		lastErr = err
+		aborts = append(aborts, aerr)
 	}
-	return nil, lastErr
+	return nil, errors.Join(append(aborts, lastErr)...)
+}
+
+// attempt is one try of mutate. retry is true when the revision moved under it
+// (err is then the conflict, and aerr the result of retracting what it
+// published).
+func (r *Runner) attempt(ctx, sctx context.Context, id string, c *claim, fn func(*Flight) error, guards []commitGuard) (f *Flight, retry bool, aerr, err error) {
+	f, err = r.cfg.Store.Load(sctx, id)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	var until time.Time
+	if c != nil {
+		if !c.holds(f, r.cfg.Engine.clock.Now()) {
+			return f, false, nil, ErrLeaseLost
+		}
+		until = f.LeaseExpires
+	}
+	before := len(f.History)
+	ferr := fn(f)
+	if errors.Is(ferr, errNoChange) {
+		return f, false, nil, nil
+	}
+	// A failed sink on a safety move still changed the flight: save it.
+	if ferr != nil && (!errors.Is(ferr, ErrSink) || len(f.History) == before) {
+		return f, false, nil, ferr
+	}
+	// The commit point. Whatever fn waited for, the claim and the
+	// time-dependent preconditions must hold now, or nothing is saved.
+	now := r.cfg.Engine.clock.Now()
+	if cerr := commitCheck(c, until, f, now, guards); cerr != nil {
+		return f, false, nil, errors.Join(ferr, cerr, r.abortUnsaved(ctx, f, before, ferr, cerr))
+	}
+	if c != nil {
+		f.LeaseExpires = now.Add(r.cfg.LeaseTTL)
+	}
+	if serr := r.cfg.Store.Save(sctx, f); serr != nil {
+		aerr = r.abortUnsaved(ctx, f, before, ferr, serr)
+		if errors.Is(serr, ErrConflict) {
+			return f, true, aerr, serr
+		}
+		return f, false, nil, errors.Join(ferr, serr, aerr)
+	}
+	// Only a saved renewal extends the budget: a write that failed did not
+	// move the stored expiry, and the run must not plan on time it lacks.
+	noteLease(ctx, f)
+	return f, false, nil, ferr
+}
+
+// commitCheck is the commit-time test of mutate: the claim, if any, must still
+// be unexpired at now (until is the stored expiry it was loaded with), and
+// every guard must pass.
+func commitCheck(c *claim, until time.Time, f *Flight, now time.Time, guards []commitGuard) error {
+	if c != nil && (!c.matches(f) || !now.Before(until)) {
+		return ErrLeaseLost
+	}
+	for _, g := range guards {
+		if err := g(f, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// abortUnsaved makes the audit trail true when a mutation emitted a
+// transition event and then did not commit it (the claim was lost, a guard
+// refused, the revision moved or the save failed): for each transition fn
+// recorded it emits an explicit flight.transition.aborted event. Events whose
+// delivery failed (ferr is a sink error) were never published and need none.
+// The abort is delivered whatever the lease budget says: it corrects the
+// record, it is not a step of the run.
+func (r *Runner) abortUnsaved(ctx context.Context, f *Flight, before int, ferr, cause error) error {
+	if errors.Is(ferr, ErrSink) {
+		return nil
+	}
+	actx := context.WithValue(context.WithoutCancel(ctx), budgetKey{}, (*leaseBudget)(nil))
+	var errs []error
+	for _, t := range f.History[before:] {
+		if t.Event != EventTransition {
+			continue
+		}
+		ev := eventFor(EventFlightTransitionAborted, f, r.cfg.Engine.clock.Now())
+		ev.From, ev.To, ev.Actor, ev.Reason = t.From, t.To, t.Actor, t.Reason
+		ev.Err = "not committed: " + cause.Error()
+		errs = append(errs, r.cfg.Engine.emit(actx, ev))
+	}
+	return errors.Join(errs...)
 }
 
 func (r *Runner) load(ctx context.Context, id string) (*Flight, error) {
@@ -411,19 +549,19 @@ func runtimeFieldsClear(f *Flight) error {
 
 // Approve records an approval (never by the creator).
 func (r *Runner) Approve(ctx context.Context, id, actor, reason string) error {
-	_, err := r.mutate(ctx, id, func(f *Flight) error { return r.cfg.Engine.Approve(ctx, f, actor, reason) })
+	_, err := r.mutateOperator(ctx, id, func(f *Flight) error { return r.cfg.Engine.Approve(ctx, f, actor, reason) })
 	return err
 }
 
 // Hold blocks forward movement of the flight.
 func (r *Runner) Hold(ctx context.Context, id, actor, reason string) error {
-	_, err := r.mutate(ctx, id, func(f *Flight) error { return r.cfg.Engine.Hold(ctx, f, actor, reason) })
+	_, err := r.mutateOperator(ctx, id, func(f *Flight) error { return r.cfg.Engine.Hold(ctx, f, actor, reason) })
 	return err
 }
 
 // Release lifts a hold.
 func (r *Runner) Release(ctx context.Context, id, actor, reason string) error {
-	_, err := r.mutate(ctx, id, func(f *Flight) error { return r.cfg.Engine.Release(ctx, f, actor, reason) })
+	_, err := r.mutateOperator(ctx, id, func(f *Flight) error { return r.cfg.Engine.Release(ctx, f, actor, reason) })
 	return err
 }
 
@@ -448,7 +586,7 @@ func (r *Runner) start(ctx context.Context, id, actor, reason string) error {
 		return refuse(f, StageCanary, ErrWrongStage, "start applies to drafts")
 	}
 	if verr := f.Validate(); verr != nil {
-		_, ferr := r.mutate(ctx, id, func(f *Flight) error {
+		_, ferr := r.mutateOwned(ctx, id, func(f *Flight) error {
 			return r.cfg.Engine.transitionPreauthorized(ctx, f, StageFailed, RunnerActor, "invalid plan: "+verr.Error())
 		})
 		return errors.Join(verr, ferr)
@@ -456,7 +594,7 @@ func (r *Runner) start(ctx context.Context, id, actor, reason string) error {
 	if f.OneStep {
 		return r.runOneStep(ctx, id, actor, reason)
 	}
-	if _, err := r.mutate(ctx, id, func(f *Flight) error {
+	if _, err := r.mutateOwned(ctx, id, func(f *Flight) error {
 		return r.cfg.Engine.Transition(ctx, f, StageCanary, actor, reason)
 	}); err != nil {
 		return err
@@ -503,10 +641,7 @@ func (r *Runner) runStep(ctx context.Context, id string, s Step, needFresh bool)
 // markApplied records, before the side effect, that s is about to be applied.
 // For a promotion step it first refuses stale samples.
 func (r *Runner) markApplied(ctx context.Context, id string, s Step, needFresh bool) (*Flight, error) {
-	return r.mutate(ctx, id, func(f *Flight) error {
-		if err := r.touchLease(ctx, f); err != nil {
-			return err
-		}
+	return r.mutateOwned(ctx, id, func(f *Flight) error {
 		if needFresh && !r.gatesFreshNow(f) {
 			return refuse(f, StagePromoted, ErrNotEligible, "gate samples are stale")
 		}
@@ -519,10 +654,7 @@ func (r *Runner) markApplied(ctx context.Context, id string, s Step, needFresh b
 
 // markVerified records that s was applied and read back.
 func (r *Runner) markVerified(ctx context.Context, id string, s Step) error {
-	_, err := r.mutate(ctx, id, func(f *Flight) error {
-		if err := r.touchLease(ctx, f); err != nil {
-			return err
-		}
+	_, err := r.mutateOwned(ctx, id, func(f *Flight) error {
 		if !contains(f.Verified, s.ID) {
 			f.Verified = append(f.Verified, s.ID)
 		}
@@ -601,7 +733,7 @@ func (r *Runner) runCanary(ctx context.Context, id string) error {
 			}
 		}
 		if !found {
-			_, err := r.mutate(ctx, id, func(f *Flight) error {
+			_, err := r.mutateOwned(ctx, id, func(f *Flight) error {
 				return r.cfg.Engine.transitionPreauthorized(ctx, f, StageObserve, RunnerActor, "canary steps applied and verified")
 			})
 			return err
@@ -632,7 +764,7 @@ func (r *Runner) runOneStep(ctx context.Context, id, actor, reason string) error
 			return r.failStep(ctx, id, err)
 		}
 	}
-	_, err = r.mutate(ctx, id, func(f *Flight) error {
+	_, err = r.mutateOwned(ctx, id, func(f *Flight) error {
 		f.ReadBackOK = true
 		return r.cfg.Engine.transitionPreauthorized(ctx, f, StagePromoted, actor, reason)
 	})
@@ -675,13 +807,10 @@ var errStateUnconfirmed = errors.New("flight: cannot confirm the stored rollback
 func (r *Runner) beginRollback(ctx context.Context, id, actor, reason string) error {
 	// Rollback must finish even if the caller's context is canceled.
 	dctx := context.WithoutCancel(ctx)
-	f, err := r.mutate(dctx, id, func(f *Flight) error {
+	f, err := r.mutateOwned(dctx, id, func(f *Flight) error {
 		// A run that lost its lease, or a flight that already ended, must
 		// never start a rollback: its side effects would hit a flight that
 		// someone else now owns.
-		if err := r.touchLease(dctx, f); err != nil {
-			return err
-		}
 		if f.Stage.Terminal() {
 			return refuse(f, StageRolledBack, ErrTerminal, "flight already ended")
 		}
@@ -724,10 +853,7 @@ func (r *Runner) finishRollback(ctx context.Context, id string) error {
 		if err := r.undoStep(ctx, id, f, s, &sinkErrs); err != nil {
 			return err
 		}
-		if _, err := r.mutate(ctx, id, func(f *Flight) error {
-			if err := r.touchLease(ctx, f); err != nil {
-				return err
-			}
+		if _, err := r.mutateOwned(ctx, id, func(f *Flight) error {
 			f.Rollback.Done = append(f.Rollback.Done, sid)
 			return nil
 		}); err != nil {
@@ -739,7 +865,7 @@ func (r *Runner) finishRollback(ctx context.Context, id string) error {
 	if err != nil {
 		return errors.Join(append(sinkErrs, err)...)
 	}
-	_, err = r.mutate(ctx, id, func(f *Flight) error {
+	_, err = r.mutateOwned(ctx, id, func(f *Flight) error {
 		f.RollbackVerified = true
 		return r.cfg.Engine.transitionPreauthorized(ctx, f, StageRolledBack, f.Rollback.Actor, f.Rollback.Reason)
 	})
@@ -769,10 +895,7 @@ func (r *Runner) undoStep(ctx context.Context, id string, f *Flight, s Step, sin
 // store) and refuses when the lease was lost or the flight ended. Side effects
 // that undo changes call it first, so a stale run does nothing.
 func (r *Runner) leaseCheckpoint(ctx context.Context, id string) error {
-	_, err := r.mutate(ctx, id, func(f *Flight) error {
-		if err := r.touchLease(ctx, f); err != nil {
-			return err
-		}
+	_, err := r.mutateOwned(ctx, id, func(f *Flight) error {
 		if f.Stage.Terminal() {
 			return refuse(f, StageRolledBack, ErrTerminal, "flight already ended")
 		}
@@ -784,7 +907,7 @@ func (r *Runner) leaseCheckpoint(ctx context.Context, id string) error {
 // unmarkRolledBack removes sid from the rollback's Done list so that the next
 // resume undoes the step again.
 func (r *Runner) unmarkRolledBack(ctx context.Context, id, sid string) error {
-	_, err := r.mutate(ctx, id, func(f *Flight) error {
+	_, err := r.mutateOwned(ctx, id, func(f *Flight) error {
 		f.Rollback.Done = slices.DeleteFunc(slices.Clone(f.Rollback.Done), func(d string) bool { return d == sid })
 		return nil
 	})
@@ -861,7 +984,7 @@ func (r *Runner) preempt(ctx context.Context, id, actor, reason string) (context
 	if err := r.cfg.Engine.Authorize(ctx, f, StageRolledBack, actor, reason); err != nil {
 		return ctx, nil, err
 	}
-	if _, err := r.mutate(ctx, id, func(f *Flight) error {
+	if _, err := r.mutateOperator(ctx, id, func(f *Flight) error {
 		if f.Stage.Terminal() {
 			return refuse(f, StageRolledBack, ErrTerminal, "flight already ended")
 		}
@@ -873,7 +996,7 @@ func (r *Runner) preempt(ctx context.Context, id, actor, reason string) (context
 	lctx, release, err := r.waitForLease(ctx, id)
 	if err != nil {
 		// A request that timed out must not linger and stop a later watch.
-		_, cerr := r.mutate(context.WithoutCancel(ctx), id, func(f *Flight) error {
+		_, cerr := r.mutateOperator(context.WithoutCancel(ctx), id, func(f *Flight) error {
 			if f.PreemptBy == actor {
 				f.PreemptBy, f.PreemptReason = "", ""
 			}
@@ -1044,10 +1167,7 @@ func (r *Runner) evaluateGates(ctx context.Context, id string, f *Flight, al *au
 	// any retry or wait inside it) took counts against the samples' age.
 	now := r.cfg.Engine.clock.Now()
 	ev := Evaluate(f.Gates, samples, now, r.cfg.Eval)
-	f, err := r.mutate(ctx, id, func(f *Flight) error {
-		if err := r.touchLease(ctx, f); err != nil {
-			return err
-		}
+	f, err := r.mutateOwned(ctx, id, func(f *Flight) error {
 		f.Gates = ev.Gates
 		f.UpdatedAt = now
 		return nil
@@ -1194,7 +1314,7 @@ func (r *Runner) watchVerdict(ctx context.Context, id string, ev Evaluation, now
 }
 
 func (r *Runner) autoHold(ctx context.Context, id, reason string) error {
-	_, err := r.mutate(ctx, id, func(f *Flight) error {
+	_, err := r.mutateOwned(ctx, id, func(f *Flight) error {
 		if f.Held {
 			return nil
 		}
@@ -1249,7 +1369,7 @@ func (r *Runner) promote(ctx context.Context, id, actor, reason string) error {
 		if !f.Eligible(r.cfg.Engine.clock.Now()) {
 			return refuse(f, StagePromoted, ErrNotEligible, "watch window open or gates not ok")
 		}
-		if _, err := r.mutate(ctx, id, func(f *Flight) error { f.Promoting = true; return nil }); err != nil {
+		if _, err := r.mutateOwned(ctx, id, func(f *Flight) error { f.Promoting = true; return nil }); err != nil {
 			return err
 		}
 	}
@@ -1308,15 +1428,21 @@ func (r *Runner) promotionTick(ctx context.Context, id, actor, reason string) (d
 		return true, err
 	}
 	if !found {
-		_, err := r.mutate(ctx, id, func(f *Flight) error {
-			if err := r.touchLease(ctx, f); err != nil {
-				return err
-			}
-			// Checked in the same commit as the transition.
+		from := f.Stage
+		_, err := r.mutateOwned(ctx, id, func(f *Flight) error {
+			from = f.Stage
+			// Checked once here, before the audit event, and again at the
+			// commit by the guard below: the audit wait in between is time
+			// the samples age.
 			if !gatesFresh(f.Gates, r.cfg.Engine.clock.Now(), r.cfg.Eval) {
 				return refuse(f, StagePromoted, ErrNotEligible, "gate samples are stale")
 			}
 			return r.cfg.Engine.transitionPreauthorized(ctx, f, StagePromoted, actor, reason)
+		}, func(f *Flight, now time.Time) error {
+			if !gatesFresh(f.Gates, now, r.cfg.Eval) {
+				return &TransitionError{From: from, To: StagePromoted, Reason: "gate samples went stale before the commit", Err: ErrNotEligible}
+			}
+			return nil
 		})
 		return true, err
 	}
