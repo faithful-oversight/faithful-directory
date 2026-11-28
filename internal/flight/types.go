@@ -11,6 +11,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -162,21 +163,48 @@ type Transition struct {
 	At     time.Time `json:"at"`
 	Actor  string    `json:"actor"`
 	Reason string    `json:"reason"`
-	// AttemptID identifies a stage transition in the audit trail (see
-	// AttemptID); empty for hold, release and approval records.
+	// AttemptID identifies the record in the audit trail: its attempt, its
+	// completion and any abort carry it (see AttemptID and recordAttemptID).
+	// A record is in History if and only if its write was committed.
 	AttemptID string `json:"attempt_id,omitempty"`
 }
 
-// Completion is a committed stage transition whose completion event may not
-// have reached the audit sink yet. It is written in the same commit as the
-// transition and cleared once the event was delivered, so a completion whose
-// delivery failed is delivered by the next run that claims the flight.
-type Completion struct {
-	AttemptID string `json:"attempt_id"`
-	From      Stage  `json:"from"`
-	To        Stage  `json:"to"`
-	Actor     string `json:"actor"`
-	Reason    string `json:"reason"`
+// PendingEvent is an audit event the flight record still owes the trail: the
+// completion of a committed record (written in the same commit as the
+// record), or the abort of an attempt whose own abort could not be delivered
+// (written by a later write, see Runner). It is cleared once delivered, so an
+// event whose delivery failed is delivered by the next operation on the
+// flight. Type is the event to publish; Record is the History event name
+// (EventTransition, EventApprove, EventHold or EventRelease).
+type PendingEvent struct {
+	AttemptID string    `json:"attempt_id"`
+	Type      EventType `json:"type"`
+	Record    string    `json:"record"`
+	From      Stage     `json:"from"`
+	To        Stage     `json:"to"`
+	Actor     string    `json:"actor"`
+	Reason    string    `json:"reason"`
+	Err       string    `json:"err,omitempty"`
+}
+
+// recordAttemptID is the attempt ID of an approval, hold or release record:
+// the flight ID and AuditNonce, the record's kind and stage, its place in
+// History, and its actor and reason. Every try of the same request at the
+// same point carries the same ID; a request that lands after another record
+// gets a new one (its earlier try was aborted, so nothing is lost).
+// Transitions use AttemptID, which needs no position because each move
+// happens at most once.
+func recordAttemptID(f *Flight, record, actor, reason string) string {
+	return attemptHash(f.ID, f.AuditNonce, record, string(f.Stage), strconv.Itoa(len(f.History)), actor, reason)
+}
+
+func attemptHash(parts ...string) string {
+	h := sha256.New()
+	for _, part := range parts {
+		_, _ = h.Write([]byte(part))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
 // AttemptID returns the audit identity of the transition of f from one stage
@@ -187,12 +215,7 @@ type Completion struct {
 // matched in the trail. The stage graph has no cycles, so a flight makes each
 // (from, to) move at most once. The ID is 32 lower-case hex digits.
 func AttemptID(f *Flight, from, to Stage) string {
-	h := sha256.New()
-	for _, part := range []string{f.ID, f.AuditNonce, string(from), string(to)} {
-		_, _ = h.Write([]byte(part))
-		_, _ = h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil))[:32]
+	return attemptHash(f.ID, f.AuditNonce, string(from), string(to))
 }
 
 // Transition event names.
@@ -270,9 +293,9 @@ type Flight struct {
 	// AuditNonce, set by Runner.Create, makes the flight's transition attempt
 	// IDs unique to this flight record (see AttemptID).
 	AuditNonce string `json:"audit_nonce,omitempty"`
-	// PendingCompletions lists committed transitions whose completion event
-	// has not been delivered yet (see Completion).
-	PendingCompletions []Completion `json:"pending_completions,omitempty"`
+	// PendingEvents lists the completions and aborts the record still owes
+	// the audit trail (see PendingEvent).
+	PendingEvents []PendingEvent `json:"pending_events,omitempty"`
 
 	// Rev is the optimistic-concurrency revision owned by the Store.
 	Rev int64 `json:"rev"`
@@ -315,7 +338,7 @@ func (f *Flight) Clone() *Flight {
 	c.History = append([]Transition(nil), f.History...)
 	c.Applied = append([]string(nil), f.Applied...)
 	c.Verified = append([]string(nil), f.Verified...)
-	c.PendingCompletions = append([]Completion(nil), f.PendingCompletions...)
+	c.PendingEvents = append([]PendingEvent(nil), f.PendingEvents...)
 	if f.Rollback != nil {
 		r := *f.Rollback
 		r.Done = append([]string(nil), f.Rollback.Done...)

@@ -103,9 +103,6 @@ func Mapping(t flight.EventType) (audit.Action, bool) {
 var shapes = map[flight.EventType]shape{
 	flight.EventFlightCreated:      {audit.ActionFlightCreate, audit.StatusSuccess, 0, "flight created"},
 	flight.EventFlightDenied:       {audit.ActionFlightDeny, audit.StatusDenied, 0, "flight.denied"},
-	flight.EventFlightApproved:     {audit.ActionFlightApprove, audit.StatusSuccess, 0, "flight.approved"},
-	flight.EventFlightHeld:         {audit.ActionFlightHold, audit.StatusSuccess, 0, "flight held"},
-	flight.EventFlightReleased:     {audit.ActionFlightRelease, audit.StatusSuccess, 0, "flight.released (hold lifted)"},
 	flight.EventFlightResumed:      {audit.ActionFlightResume, audit.StatusSuccess, 0, "flight.resumed"},
 	flight.EventStepApplying:       {audit.ActionFlightStep, audit.StatusPending, 0, "flight.step.applying"},
 	flight.EventStepApplied:        {audit.ActionFlightStep, audit.StatusSuccess, 0, "flight.step.applied"},
@@ -120,32 +117,62 @@ var shapes = map[flight.EventType]shape{
 	flight.EventMetricsFailed:      {audit.ActionFlightGate, audit.StatusFailure, audit.SeverityMedium, "flight.metrics.failed"},
 }
 
-// shapeFor maps an event. The three transition events share the action of
-// the target stage and differ in status: the attempt, published before the
-// commit, is Pending (it is not evidence that the move happened); the
-// completion, published after the commit, is Success; the abort is Failure.
-// All three carry the attempt ID, so a reader resolves each attempt.
-func shapeFor(ev flight.Event) (shape, bool) {
-	switch ev.Type {
-	case flight.EventFlightTransition:
-		sh := transitionShape(ev.To)
-		sh.status, sh.label = audit.StatusPending, "flight transition attempted (not committed yet)"
-		return sh, true
-	case flight.EventFlightTransitionCompleted:
-		return transitionShape(ev.To), true
-	case flight.EventFlightTransitionAborted:
-		sh := transitionShape(ev.To)
-		sh.status, sh.severity, sh.label = audit.StatusFailure, audit.SeverityMedium, "flight transition aborted (not committed)"
-		return sh, true
+// claiming maps the attempt, completion and abort event of every claiming
+// record (flight.ClaimingEvents) to the record's kind.
+var claiming = func() map[flight.EventType]string {
+	out := map[flight.EventType]string{}
+	for rec, evs := range flight.ClaimingEvents() {
+		out[evs.Attempt], out[evs.Completed], out[evs.Aborted] = rec, rec, rec
+	}
+	return out
+}()
+
+// recordShape is the completed (Success) shape of a claiming record.
+func recordShape(rec string, to flight.Stage) shape {
+	switch rec {
+	case flight.EventApprove:
+		return shape{audit.ActionFlightApprove, audit.StatusSuccess, 0, "flight approved"}
+	case flight.EventHold:
+		return shape{audit.ActionFlightHold, audit.StatusSuccess, 0, "flight held"}
+	case flight.EventRelease:
+		return shape{audit.ActionFlightRelease, audit.StatusSuccess, 0, "flight released (hold lifted)"}
 	default:
-		sh, ok := shapes[ev.Type]
-		return sh, ok
+		return transitionShape(to)
 	}
 }
 
-func isTransition(t flight.EventType) bool {
-	return t == flight.EventFlightTransition || t == flight.EventFlightTransitionCompleted || t == flight.EventFlightTransitionAborted
+var recordNoun = map[string]string{
+	flight.EventTransition: "flight transition", flight.EventApprove: "flight approval",
+	flight.EventHold: "flight hold", flight.EventRelease: "flight release",
 }
+
+// shapeFor maps an event. The three events of a claiming record (a
+// transition, an approval, a hold, a release) share the record's action and
+// differ in status: the attempt, published before the write is committed, is
+// Pending (it is not evidence that the write happened); the completion,
+// published after the commit, is Success; the abort is Failure. All three
+// carry the attempt ID, so a reader resolves each attempt.
+func shapeFor(ev flight.Event) (shape, bool) {
+	rec, ok := claiming[ev.Type]
+	if !ok {
+		sh, ok := shapes[ev.Type]
+		return sh, ok
+	}
+	sh := recordShape(rec, ev.To)
+	evs := flight.ClaimingEvents()[rec]
+	switch ev.Type {
+	case evs.Attempt:
+		sh.status, sh.label = audit.StatusPending, recordNoun[rec]+" attempted (not committed yet)"
+	case evs.Aborted:
+		sh.status, sh.severity, sh.label = audit.StatusFailure, audit.SeverityMedium, recordNoun[rec]+" aborted (not committed)"
+	default:
+	}
+	return sh, true
+}
+
+func isClaiming(t flight.EventType) bool { _, ok := claiming[t]; return ok }
+
+func isTransition(t flight.EventType) bool { return claiming[t] == flight.EventTransition }
 
 func transitionShape(to flight.Stage) shape {
 	switch to {
@@ -231,9 +258,9 @@ func message(sh shape, ev flight.Event, note string) string {
 	}
 	if isTransition(ev.Type) {
 		msg += fmt.Sprintf(" (%s to %s)", ev.From, ev.To)
-		if ev.AttemptID != "" {
-			msg += ", attempt " + ev.AttemptID
-		}
+	}
+	if isClaiming(ev.Type) && ev.AttemptID != "" {
+		msg += ", attempt " + ev.AttemptID
 	}
 	return clean(msg)
 }
@@ -302,11 +329,12 @@ func (s *Sink) Map(ev flight.Event) (audit.Event, error) {
 	return out, nil
 }
 
-// attemptRef is the audit request ID of a transition event: its attempt ID,
-// which the attempt, its completion and any abort share. Other events, and an
-// attempt ID that is not the 32 hex digits flight.AttemptID makes, carry none.
+// attemptRef is the audit request ID of a claiming record's event: its
+// attempt ID, which the attempt, its completion and any abort share. Other
+// events, and an attempt ID that is not the 32 hex digits the flight package
+// makes, carry none.
 func attemptRef(ev flight.Event) string {
-	if !isTransition(ev.Type) || len(ev.AttemptID) != 32 || strings.Trim(ev.AttemptID, "0123456789abcdef") != "" {
+	if !isClaiming(ev.Type) || len(ev.AttemptID) != 32 || strings.Trim(ev.AttemptID, "0123456789abcdef") != "" {
 		return ""
 	}
 	return ev.AttemptID

@@ -39,14 +39,17 @@ package flight
 //	(k) no flight is committed as Promoted on gate data that is stale at the
 //	    moment of the save (measured at the store's write instant, not at
 //	    Apply and not when the runner called Save);
-//	(l) per attempt ID, the audit trail tells the truth: a completion is
-//	    recorded only for a committed transition; every committed transition
-//	    has a recorded completion or still lists it as pending in the stored
-//	    flight; and every recorded attempt that was not committed has a
-//	    recorded abort (an abort whose own delivery failed is the only allowed
-//	    gap; the attempt then stays unresolved, never a success). "Recorded"
-//	    means what the sink wrote, which includes events it wrote and then
-//	    failed to acknowledge (sealed, then the response timed out).
+//	(l) per attempt ID, for every claiming record (transition, approval,
+//	    hold, release), the audit trail tells the truth: a completion is
+//	    recorded only for a committed record; every committed record has a
+//	    recorded completion or still lists it as pending in the stored flight;
+//	    and every recorded attempt that was not committed has a recorded
+//	    abort, or one pending in the stored flight, or one queued by the
+//	    runner that saw the failure (to go into its next write of the flight).
+//	    Once every collaborator behaves, one operation per runner leaves
+//	    nothing pending or queued and every attempt resolved. "Recorded" means
+//	    what the sink wrote, which includes events it wrote and then failed to
+//	    acknowledge (sealed, then the response timed out).
 //
 // The executor in the model honors the fencing token: a call from a run whose
 // epoch is older than the stored one is refused, as the Executor contract
@@ -66,6 +69,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,7 +96,7 @@ type faultCfg struct {
 	metErr, metStale, metBreach, metStall, metPartial  float64
 	metFuture, jump, sinkSlow, outage                  float64
 	takeover, late, pause, undoStuck                   float64
-	saveDelay, sealLost, completionErr                 float64
+	saveDelay, sealLost, completionErr, abortErr       float64
 }
 
 func drawFaults(rng *rand.Rand) faultCfg {
@@ -107,7 +111,7 @@ func drawFaults(rng *rand.Rand) faultCfg {
 		metErr: p(0.20), metStale: p(0.20), metBreach: p(0.15), metStall: p(0.03), metPartial: p(0.10),
 		metFuture: p(0.05), jump: p(0.5), sinkSlow: p(0.4), outage: p(0.15),
 		takeover: p(0.02), late: p(1), pause: p(0.15), undoStuck: p(0.06),
-		saveDelay: p(0.12), sealLost: p(0.10), completionErr: p(0.6),
+		saveDelay: p(0.12), sealLost: p(0.10), completionErr: p(0.6), abortErr: p(0.7),
 	}
 }
 
@@ -166,13 +170,23 @@ type invModel struct {
 // attempts, completions and aborts it wrote (acknowledged or not), and the
 // aborts the runner tried to deliver.
 type ledger struct {
-	attempt, done, abort, abortTry map[string]int
-	to                             map[string]Stage
+	attempt, done, abort map[string]int
+	kind                 map[string]string
 }
 
 func newLedger() *ledger {
-	return &ledger{attempt: map[string]int{}, done: map[string]int{}, abort: map[string]int{}, abortTry: map[string]int{}, to: map[string]Stage{}}
+	return &ledger{attempt: map[string]int{}, done: map[string]int{}, abort: map[string]int{}, kind: map[string]string{}}
 }
+
+// claimKinds classifies the claiming events: the record kind and which of
+// attempt, completion and abort an event is.
+var claimKinds = func() map[EventType][2]string {
+	out := map[EventType][2]string{}
+	for rec, evs := range ClaimingEvents() {
+		out[evs.Attempt], out[evs.Completed], out[evs.Aborted] = [2]string{rec, "attempt"}, [2]string{rec, "done"}, [2]string{rec, "abort"}
+	}
+	return out
+}()
 
 func (m *invModel) roll(p float64) bool {
 	m.mu.Lock()
@@ -491,30 +505,28 @@ func (x invMetrics) Samples(ctx context.Context, _ []string) ([]Sample, error) {
 
 type invSink struct{ m *invModel }
 
-func (x invSink) Emit(ctx context.Context, ev Event) error {
-	if ev.Type == EventFlightTransitionAborted {
-		x.m.ledgerOf(ev.FlightID, func(l *ledger) { l.abortTry[ev.AttemptID]++ })
-	}
-	return x.emit(ctx, ev)
-}
+func (x invSink) Emit(ctx context.Context, ev Event) error { return x.emit(ctx, ev) }
 
 // seal records ev in the model's audit trail: from here on it is in the
 // ledger whether or not the caller ever hears so.
 func (m *invModel) seal(ev Event) {
+	k, ok := claimKinds[ev.Type]
+	if !ok || ev.AttemptID == "" { // observations, and the burst's synthetic events
+		return
+	}
 	m.ledgerOf(ev.FlightID, func(l *ledger) {
-		switch ev.Type {
-		case EventFlightTransition:
+		l.kind[ev.AttemptID] = k[0]
+		switch k[1] {
+		case "attempt":
 			l.attempt[ev.AttemptID]++
-			l.to[ev.AttemptID] = ev.To
-		case EventFlightTransitionCompleted:
+		case "done":
 			l.done[ev.AttemptID]++
-		case EventFlightTransitionAborted:
-			l.abort[ev.AttemptID]++
 		default:
+			l.abort[ev.AttemptID]++
 		}
 	})
-	if ev.Type == EventFlightTransitionAborted {
-		cover("transition retracted by an aborted event")
+	if k[1] == "abort" {
+		cover("retracted by an aborted event: " + k[0])
 	}
 }
 
@@ -555,11 +567,16 @@ func (x invSink) emit(ctx context.Context, ev Event) error {
 		return m.stall(ctx, false)
 	case m.roll(m.cfg.sinkErr):
 		return errors.New("audit sink error")
-	case ev.Type == EventFlightTransitionCompleted && m.roll(m.cfg.completionErr):
+	case claimKinds[ev.Type][1] == "done" && m.roll(m.cfg.completionErr):
 		// Completions alone fail, so pending markers outlive operations and
 		// every later operation runs with one in the record.
 		cover("completion delivery failed")
 		return errors.New("audit sink refused the completion")
+	case claimKinds[ev.Type][1] == "abort" && m.roll(m.cfg.abortErr):
+		// Aborts alone fail, so a retraction has to be kept by the runner
+		// and written into the record for later delivery.
+		cover("abort delivery failed")
+		return errors.New("audit sink refused the abort")
 	case m.roll(m.cfg.sealLost):
 		// The ledger seals the event, then the response is held up (a
 		// checkpoint callback, a lost reply) until the caller gives up.
@@ -630,7 +647,7 @@ func newInvModel(seed int64) (*invModel, error) {
 		cover("runners sharing the default owner")
 	}
 	spec := testSpec()
-	spec.RequiresApproval, spec.WatchWindow = false, invWindow
+	spec.RequiresApproval, spec.WatchWindow = m.rng.Intn(2) == 0, invWindow
 	f, err := New(spec, m.clk.Now())
 	if err != nil {
 		return nil, err
@@ -642,7 +659,7 @@ func newInvModel(seed int64) (*invModel, error) {
 	return m, nil
 }
 
-var invOps = []string{"start", "watch", "watch", "promote", "promote", "resume", "resume", "rollback", "hold", "release"}
+var invOps = []string{"start", "watch", "watch", "promote", "promote", "resume", "resume", "rollback", "hold", "release", "approve"}
 
 // step runs one random operation and checks the invariants.
 func (m *invModel) step() {
@@ -731,6 +748,8 @@ func (m *invModel) exec(ctx context.Context, run *Runner, op string) (Outcome, e
 		return "", run.Rollback(ctx, m.id, "sam", why)
 	case "hold":
 		return "", run.Hold(ctx, m.id, "sam", why)
+	case "approve":
+		return "", run.Approve(ctx, m.id, "sam", why)
 	default:
 		return "", run.Release(ctx, m.id, "sam", why)
 	}
@@ -841,11 +860,32 @@ func (m *invModel) lateActionsLocked(ctx context.Context) {
 			}
 			cover("late release made")
 		}
-		if after := m.snapshot(ctx); after.Rev != before.Rev {
+		// A stale run may add the aborts it owes the trail to the record
+		// (Runner.recordQueued), and nothing else.
+		if after := m.snapshot(ctx); after.Rev != before.Rev && !onlyAuditAdded(before, after) {
 			m.fail("(j) a stale claim %s/%d wrote to the flight: rev %d -> %d, lease %q/%d -> %q/%d", c.token, c.epoch,
 				before.Rev, after.Rev, before.LeaseToken, before.LeaseEpoch, after.LeaseToken, after.LeaseEpoch)
+		} else if after.Rev != before.Rev {
+			cover("stale run recorded the aborts it owed, and nothing else")
 		}
 	}
+}
+
+// onlyAuditAdded reports whether b differs from a only by its revision and
+// by aborts added to PendingEvents.
+func onlyAuditAdded(a, b *Flight) bool {
+	if len(b.PendingEvents) <= len(a.PendingEvents) {
+		return false
+	}
+	for _, p := range b.PendingEvents[len(a.PendingEvents):] {
+		if claimKinds[p.Type][1] != "abort" {
+			return false
+		}
+	}
+	x, y := a.Clone(), b.Clone()
+	x.Rev, y.Rev = 0, 0
+	x.PendingEvents, y.PendingEvents = nil, nil
+	return reflect.DeepEqual(x, y)
 }
 
 // storeFaulty reports whether err is an injected store failure.
@@ -880,7 +920,7 @@ func (m *invModel) check(ctx context.Context, op string, pre *Flight, out Outcom
 	m.checkRollbackSet(f, truth)
 	m.checkOutcome(op, pre, f, out, err, overtaken)
 	if !nested {
-		m.checkTrail(f)
+		m.checkTrail(f, false)
 	}
 	if peak > maxOutstandingDeliveries {
 		m.fail("(d) %d sink calls outstanding, cap %d", peak, maxOutstandingDeliveries)
@@ -913,7 +953,7 @@ func (m *invModel) nextFlight() {
 	m.seq++
 	spec := testSpec()
 	spec.ID = fmt.Sprintf("FLT-%d", 1842+m.seq)
-	spec.RequiresApproval, spec.WatchWindow = false, invWindow
+	spec.RequiresApproval, spec.WatchWindow = m.intn(2) == 0, invWindow
 	f, err := New(spec, m.clk.Now())
 	if err == nil {
 		err = m.mem.Create(context.Background(), f)
@@ -941,6 +981,8 @@ func (m *invModel) pickOp() string {
 	}
 	f := m.snapshot(context.Background())
 	switch {
+	case f.Stage == StageDraft && f.RequiresApproval && f.ApprovedBy == "":
+		return "approve"
 	case f.Stage == StageDraft:
 		return "start"
 	case f.Stage == StageCanary || pendingRB(f):
@@ -1051,20 +1093,41 @@ func (m *invModel) checkRollbackSet(f *Flight, truth []string) {
 
 // checkTrail asserts (l) per attempt ID, against what the sink recorded
 // (acknowledged or not). It is only meaningful when no run is in the middle of
-// publishing, so nested checks skip it.
-func (m *invModel) checkTrail(f *Flight) {
-	committed := map[string]Stage{}
+// publishing, so nested checks skip it. strict (the drain) allows nothing to
+// be left pending or queued.
+func (m *invModel) checkTrail(f *Flight, strict bool) {
+	committed := map[string]string{}
 	for _, h := range f.History {
-		if h.Event == EventTransition {
-			committed[h.AttemptID] = h.To
+		if h.AttemptID != "" {
+			committed[h.AttemptID] = h.Event
 		}
 	}
-	pending := map[string]bool{}
-	for _, p := range f.PendingCompletions {
-		pending[p.AttemptID] = true
-		if _, ok := committed[p.AttemptID]; !ok {
-			m.fail("(l) %s: a pending completion %s (to %s) for a transition that is not in the history", f.ID, p.AttemptID, p.To)
+	pendingDone, pendingAbort := map[string]bool{}, map[string]bool{}
+	for _, p := range f.PendingEvents {
+		_, isCommitted := committed[p.AttemptID]
+		switch claimKinds[p.Type][1] {
+		case "done":
+			pendingDone[p.AttemptID] = true
+			if !isCommitted {
+				m.fail("(l) %s: a pending completion %s (%s) for a record that is not in the history", f.ID, p.AttemptID, p.Record)
+			}
+		case "abort":
+			pendingAbort[p.AttemptID] = true
+			cover("abort kept in the record for later delivery")
+		default:
+			m.fail("(l) %s: pending event %s is neither a completion nor an abort", f.ID, p.Type)
 		}
+	}
+	queued := map[string]bool{}
+	for _, run := range m.runs {
+		run.queueMu.Lock()
+		for _, p := range run.queued[f.ID] {
+			queued[p.AttemptID] = true
+		}
+		run.queueMu.Unlock()
+	}
+	if len(queued) > 0 {
+		cover("abort queued by the runner (record write failed)")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1073,22 +1136,25 @@ func (m *invModel) checkTrail(f *Flight) {
 		l = newLedger()
 	}
 	bad := func(format string, args ...any) { m.violations = append(m.violations, fmt.Sprintf(format, args...)) }
-	for id, to := range committed {
-		if l.done[id] == 0 && !pending[id] {
-			bad("(l) %s: the transition to %s (attempt %s) was committed, but no completion was recorded and none is pending", f.ID, to, id)
+	if strict && (len(f.PendingEvents) > 0 || len(queued) > 0) {
+		bad("(l) %s: with every collaborator behaving, still pending %v and queued %v", f.ID, f.PendingEvents, queued)
+	}
+	for id, kind := range committed {
+		if l.done[id] == 0 && !pendingDone[id] {
+			bad("(l) %s: the %s record (attempt %s) was committed, but no completion was recorded and none is pending", f.ID, kind, id)
 		}
 	}
 	for id, n := range l.done {
 		if _, ok := committed[id]; !ok && n > 0 {
-			bad("(l) %s: a completion was recorded for attempt %s (to %s), which was never committed", f.ID, id, l.to[id])
+			bad("(l) %s: a completion was recorded for attempt %s (%s), which was never committed", f.ID, id, l.kind[id])
 		}
 	}
 	for id, n := range l.attempt {
 		if _, ok := committed[id]; ok || n == 0 {
 			continue
 		}
-		if l.abort[id] == 0 && l.abortTry[id] <= l.abort[id] {
-			bad("(l) %s: attempt %s (to %s) was recorded %d times and not committed, and no abort was recorded or even tried", f.ID, id, l.to[id], n)
+		if l.abort[id] == 0 && !pendingAbort[id] && !queued[id] {
+			bad("(l) %s: attempt %s (%s) was recorded %d times and not committed, and no abort was recorded, pending or queued", f.ID, id, l.kind[id], n)
 		}
 	}
 }
@@ -1164,24 +1230,28 @@ func (m *invModel) drain() {
 	m.drainCompletions(f)
 }
 
-// drainCompletions checks the other half of (l): a completion left pending
-// by a faulty run is delivered, and its marker cleared, by the next operation
-// on the flight once the sink behaves, whichever runner makes it (here the
-// last one, which may differ from the run that committed).
+// drainCompletions checks the other half of (l): what a faulty run left
+// pending in the record, or queued in a runner, is delivered once the sink
+// and the store behave, by the next operation on the flight, whichever runner
+// makes it. Each runner then makes one operation (its claim is a write, which
+// carries its queue into the record, and the operation delivers what the
+// record owes), and afterwards nothing may be left and every attempt must be
+// resolved.
 func (m *invModel) drainCompletions(f *Flight) {
-	if len(f.PendingCompletions) == 0 {
-		return
+	owed := len(f.PendingEvents) > 0
+	for _, run := range m.runs {
+		owed = owed || run.hasQueued(f.ID)
 	}
-	cover("completion left pending until the drain")
-	m.clk.Advance(5 * invLease)
-	run := m.runs[len(m.runs)-1]
-	_, err := run.Resume(context.Background(), m.id, "mchen", "drain")
-	m.trace = append(m.trace, fmt.Sprintf("drain completions -> %v", err))
-	g := m.snapshot(context.Background())
-	if len(g.PendingCompletions) != 0 {
-		m.fail("(l) %s: completions %v still pending after an operation with a healthy sink (%v)", m.id, g.PendingCompletions, err)
+	if owed {
+		cover("audit events left owed until the drain")
+		for i := range m.runs {
+			m.clk.Advance(5 * invLease)
+			run := m.runs[len(m.runs)-1-i]
+			_, err := run.Resume(context.Background(), m.id, "mchen", "drain")
+			m.trace = append(m.trace, fmt.Sprintf("drain audit (runner %d) -> %v", len(m.runs)-1-i, err))
+		}
 	}
-	m.check(context.Background(), "drain", f, "", err)
+	m.checkTrail(m.snapshot(context.Background()), true)
 }
 
 // runSeed plays one seed and returns its violations.

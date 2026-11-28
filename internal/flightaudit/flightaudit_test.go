@@ -463,9 +463,56 @@ func TestTransitionAttemptCompletionAndAbort(t *testing.T) {
 			t.Fatalf("%q: %v %q", bad, err, ae.Correlation.RequestID)
 		}
 	}
-	ev := sample(flight.EventFlightHeld)
-	ev.AttemptID = id
-	if ae, err := s.Map(ev); err != nil || ae.Correlation.RequestID != "" || strings.Contains(ae.Message, "attempt") {
-		t.Fatalf("a non-transition event took an attempt ID: %v %+v", err, ae.Correlation)
+	for _, typ := range []flight.EventType{flight.EventGatesEvaluated, flight.EventFlightResumed, flight.EventFlightDenied, flight.EventStepApplying} {
+		ev := sample(typ)
+		ev.AttemptID = id
+		if ae, err := s.Map(ev); err != nil || ae.Correlation.RequestID != "" || strings.Contains(ae.Message, "attempt") {
+			t.Fatalf("%s, which claims no write, took an attempt ID: %v %+v", typ, err, ae.Correlation)
+		}
+	}
+}
+
+// Approvals, holds and releases follow the same rule as transitions: the
+// event published before the write is a Pending attempt of the record's own
+// action, the completion is Success and the abort Failure, all with the
+// attempt ID. ClaimingEvents is the list, so a new kind of record cannot be
+// added without a mapping here.
+func TestEveryClaimingRecordHasAttemptCompletionAndAbort(t *testing.T) {
+	t.Parallel()
+	s, _ := newSink(t, nil)
+	const id = "fedcba9876543210fedcba9876543210"
+	want := map[string]audit.Action{
+		flight.EventTransition: audit.ActionFlightPromote, // with To promoted, below
+		flight.EventApprove:    audit.ActionFlightApprove,
+		flight.EventHold:       audit.ActionFlightHold,
+		flight.EventRelease:    audit.ActionFlightRelease,
+	}
+	kinds := flight.ClaimingEvents()
+	if len(kinds) != len(want) {
+		t.Fatalf("claiming records %v, mapped %v", kinds, want)
+	}
+	for rec, evs := range kinds {
+		for typ, status := range map[flight.EventType]audit.Status{
+			evs.Attempt: audit.StatusPending, evs.Completed: audit.StatusSuccess, evs.Aborted: audit.StatusFailure,
+		} {
+			ev := sample(typ)
+			ev.AttemptID, ev.Err = id, ""
+			if rec == flight.EventTransition {
+				ev.To = flight.StagePromoted
+			}
+			if typ == evs.Aborted {
+				ev.Err = "not committed: disk full"
+			}
+			ae, err := s.Map(ev)
+			if err != nil {
+				t.Fatalf("%s: %v", typ, err)
+			}
+			if err := audit.Validate(ae); err != nil {
+				t.Fatalf("%s: %v", typ, err)
+			}
+			if ae.Action != want[rec] || ae.Status != status || ae.Correlation.RequestID != id || !strings.Contains(ae.Message, "attempt "+id) {
+				t.Fatalf("%s: action %s status %s request %q message %q", typ, ae.Action, ae.Status, ae.Correlation.RequestID, ae.Message)
+			}
+		}
 	}
 }

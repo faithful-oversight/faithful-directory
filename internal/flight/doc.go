@@ -31,7 +31,8 @@
 //     safety actions (hold, rollback) are committed even if the sink fails and
 //     the sink error is returned alongside. The event audited before a
 //     transition is its attempt; only a completion event, published after
-//     the commit, says the transition happened (see "Transition attempts").
+//     the commit, says the transition happened (see "Attempts, completions
+//     and aborts"); approvals, holds and releases are audited the same way.
 //   - A flight reaches RolledBack only after every rollback step ran and its
 //     read-back confirmed the change is gone; otherwise the rollback stays
 //     pending and the flight stays resumable.
@@ -177,52 +178,98 @@
 // late (see Precondition). A refused save leaves the stored flight as it was,
 // so a rollback marker or a started promotion stays for the next run.
 //
-// # Transition attempts, completions and aborts
+// # Attempts, completions and aborts
 //
-// A transition is audited before it is committed, and a delivery that failed
-// or timed out may still have been recorded (a ledger can seal an event and
-// then answer late), so the event published before the commit cannot be
-// evidence that the move happened. Each transition therefore has an attempt
-// ID (AttemptID: the flight ID, the flight's AuditNonce and the two stages),
-// which is the same for every try of the same move, and three events:
+// A write is audited before it is committed, and a delivery that failed or
+// timed out may still have been recorded (a ledger can seal an event and then
+// answer late), so an event published before a write cannot be evidence that
+// the write happened. Every record that claims a write is therefore audited
+// as an attempt with three events sharing one attempt ID (ClaimingEvents):
 //
-//   - EventFlightTransition, the attempt, before the commit. A forward move is
-//     committed only once it was acknowledged (the forward gate fails closed).
-//     flightaudit maps it to Pending.
-//   - EventFlightTransitionCompleted, after the commit. The commit itself
-//     records the completion as pending in the flight (PendingCompletions),
-//     and the event is published from that committed record; once delivered,
-//     the marker is cleared through the fenced path. If the delivery fails or
-//     times out, the marker stays, and the next leased operation on the
-//     flight (Start, Promote, Resume, Watch or Rollback, by any runner, also
-//     on a flight that has ended) delivers it before doing anything else.
-//     flightaudit maps it to Success.
-//   - EventFlightTransitionAborted, whenever a try published, or tried to
-//     publish, an attempt and then did not commit it: the claim was lost, a
-//     guard or the store refused, the revision moved, the save failed, or the
-//     attempt's own delivery failed. The abort is sent even when the
-//     attempt's delivery failed, because that delivery may have been recorded:
-//     a duplicate abort is harmless, a missing one is not. flightaudit maps
-//     it to Failure.
+//   - transitions: EventFlightTransition, EventFlightTransitionCompleted and
+//     EventFlightTransitionAborted; the ID is AttemptID (flight ID,
+//     AuditNonce, the two stages), the same for every try of the move;
+//   - approvals, holds (operator and automatic) and releases:
+//     EventFlightApproved, EventFlightHeld and EventFlightReleased with their
+//     .completed and .aborted events; the ID is the flight ID, AuditNonce, the
+//     record's kind and stage, its position in History, its actor and its
+//     reason, the same for every try of one request at one point.
+//
+// The attempt is published before the write. A forward record (a forward
+// transition, an approval, a release) is committed only once its attempt was
+// acknowledged (fail closed); a safety record (a hold, a rollback, a failure)
+// is committed regardless. flightaudit maps the attempt to Pending.
+//
+// The completion is published after the commit, from the committed record:
+// the commit itself lists it in PendingEvents, and the marker is cleared once
+// it was delivered (through the fenced path by a run, through the
+// revision-checked path by an operator call). If the delivery fails, the
+// marker stays and the next operation on the flight delivers it: any leased
+// operation (Start, Promote, Resume, Watch or Rollback, by any runner, also
+// on a flight that has ended) before doing anything else, and any operator
+// call that writes a record. A run delivers within its lease budget, renewing
+// first, so delivering what the record owes never costs it its lease.
+// flightaudit maps the completion to Success.
+//
+// The abort is published whenever a try published, or tried to publish, an
+// attempt and then did not commit it: the claim was lost, a guard or the
+// store refused, the revision moved, the save failed, or the attempt's own
+// delivery failed (it may have been recorded all the same: a duplicate abort
+// is harmless, a missing one is not). flightaudit maps it to Failure. While
+// the run's lease is live the abort's wait is capped by the lease budget. An
+// abort that cannot be delivered is not lost: the write that failed cannot
+// carry it, so the runner keeps it and writes it into PendingEvents with its
+// next write of that flight, or, if no write follows, with a write of its own
+// that adds only that audit record. That write is checked by the revision
+// alone, because it may come from a run whose claim is gone, and it is safe
+// without a claim: it changes no lease, stage, marker or other fenced state,
+// and the revision orders it with every other write (a current owner's next
+// save may have to retry once). An abort whose record has been committed
+// since, by a later try of the same request, is dropped, since its completion
+// speaks for it. Once written, the abort is delivered like a completion. If
+// the store is down the abort waits in the runner's memory for its next
+// successful write of the flight; a process that ends first loses it, and
+// the attempt then stays unresolved in the trail (Pending, never Success).
 //
 // A reader resolves an attempt ID from the trail: any completion means the
-// move was committed (a completion is published only from committed state,
-// and supersedes the aborts of earlier tries of the same move); otherwise an
-// abort means it was not committed; an attempt alone is unresolved (its abort
-// could not be delivered, or its completion is still pending), and the flight
-// record decides: the transition is in History, with its attempt ID, if and
-// only if it was committed. Completions and aborts may be repeated; they are
-// identified by the attempt ID. An abort or completion that cannot be
-// delivered is counted as an audit failure and joined into the returned error.
+// write was committed (a completion is published only from committed state,
+// and supersedes the aborts of earlier tries); otherwise an abort means it
+// was not; an attempt alone is unresolved, and the flight record decides: the
+// record is in History, with its attempt ID, if and only if its write was
+// committed, and PendingEvents lists what the trail is still owed. Events may
+// be repeated; they are identified by the attempt ID. An event that cannot be
+// delivered is counted as an audit failure and joined into the returned
+// error.
 //
-// Caller guidance. A committed move whose completion could not be delivered
-// returns an error wrapping ErrSink alongside the committed state: the move
-// happened (Load the flight to see it) and its completion is still pending;
-// the next operation on the flight delivers it. Integrations that read the
-// audit trail must treat a transition attempt (Pending) as "not yet known",
-// never as the move. Engine used on its own (without a Runner, as tests and
-// tools do) records the pending completion on the flight it changes but
-// publishes no completion: only a Runner, which persists the flight, does.
+// Events that claim no write are exempt, because nothing about them can
+// later turn out not to have happened:
+//
+//   - post-commit records, published only after their write committed:
+//     flight.created (after Store.Create), flight.step.applying (after the
+//     step joined the rollback set; Pending, as it only announces the
+//     Executor call), flight.step.verified, flight.rollback.started and
+//     flight.gates.evaluated (each after its write);
+//   - observations of a collaborator, true when published whatever is saved
+//     next: flight.step.applied, flight.step.failed, flight.step.rolled_back,
+//     flight.step.irreversible, flight.rollback.verified and
+//     flight.rollback.unverified (Executor results; the RolledBack record
+//     that follows has its own attempt) and flight.metrics.failed;
+//   - decisions and requests that change nothing: flight.denied (the Policy
+//     refused; nothing is written) and flight.resumed (an operation began).
+//
+// The rollback request (Runner.Rollback recording PreemptBy) and lease claims
+// and releases emit no event. A post-commit record whose delivery fails is a
+// gap in the trail, counted and reported as an audit failure, never a false
+// claim.
+//
+// Caller guidance. A committed write whose completion could not be delivered
+// returns an error wrapping ErrSink alongside the committed state (an
+// approval, hold, release or move that happened, which Load shows); the next
+// operation on the flight delivers the completion. Integrations that read the
+// audit trail must treat an attempt (Pending) as "not yet known", never as
+// the write. Engine used on its own (without a Runner, as tests and tools do)
+// records pending completions on the flight it changes but publishes none:
+// only a Runner, which persists the flight, does.
 //
 // # Threat-relevant behavior
 //

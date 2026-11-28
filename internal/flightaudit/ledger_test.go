@@ -33,13 +33,14 @@ type realLedger struct {
 	store *audit.MemoryStore
 	l     *audit.Ledger
 
-	last    atomic.Pointer[audit.Event] // the event being appended
-	mu      sync.Mutex
-	hold    func(audit.Event) bool // block the callback once after a matching seal
-	held    chan struct{}          // closed when the callback blocks
-	release chan struct{}
-	late    sync.WaitGroup
-	fail    func(audit.Event) bool // refuse before the ledger: nothing sealed
+	last     atomic.Pointer[audit.Event] // the event being appended
+	mu       sync.Mutex
+	hold     func(audit.Event) bool // block the callback once after a matching seal
+	held     chan struct{}          // closed when the callback blocks
+	release  chan struct{}
+	late     sync.WaitGroup
+	fail     func(audit.Event) bool // refuse before the ledger: nothing sealed
+	failLeft int                    // how many more matching events to refuse
 }
 
 func newRealLedger(t *testing.T) *realLedger {
@@ -104,7 +105,10 @@ func (rl *realLedger) Append(ctx context.Context, e audit.Event) error {
 	rl.mu.Lock()
 	fail := rl.fail != nil && rl.fail(e)
 	if fail {
-		rl.fail = nil
+		rl.failLeft--
+		if rl.failLeft <= 0 {
+			rl.fail = nil
+		}
 	}
 	rl.mu.Unlock()
 	if fail {
@@ -120,9 +124,11 @@ func (rl *realLedger) holdAfterSeal(f func(audit.Event) bool) {
 	rl.mu.Unlock()
 }
 
-func (rl *realLedger) failNext(f func(audit.Event) bool) {
+func (rl *realLedger) failNext(f func(audit.Event) bool) { rl.failTimes(f, 1) }
+
+func (rl *realLedger) failTimes(f func(audit.Event) bool, n int) {
 	rl.mu.Lock()
-	rl.fail = f
+	rl.fail, rl.failLeft = f, n
 	rl.mu.Unlock()
 }
 
@@ -213,15 +219,22 @@ func (m healthyMetrics) Samples(context.Context, []string) ([]flight.Sample, err
 // refusingStore makes the next save into a chosen stage fail with err.
 type refusingStore struct {
 	flight.Store
-	mu  sync.Mutex
-	to  flight.Stage
-	err error
+	mu    sync.Mutex
+	to    flight.Stage
+	match func(*flight.Flight) bool // instead of to, when set
+	err   error
+}
+
+func (s *refusingStore) refuseNext(match func(*flight.Flight) bool, err error) {
+	s.mu.Lock()
+	s.match, s.err = match, err
+	s.mu.Unlock()
 }
 
 func (s *refusingStore) Save(ctx context.Context, f *flight.Flight, pre flight.Precondition) error {
 	s.mu.Lock()
 	err := s.err
-	hit := err != nil && f.Stage == s.to
+	hit := err != nil && (s.match == nil && f.Stage == s.to || s.match != nil && s.match(f))
 	if hit {
 		s.err = nil
 	}
@@ -263,12 +276,14 @@ func (w *world) runner() *flight.Runner {
 	return run
 }
 
-func (w *world) oneStep(run *flight.Runner) *flight.Flight {
+func (w *world) oneStep(run *flight.Runner) *flight.Flight { return w.oneStepApproval(run, false) }
+
+func (w *world) oneStepApproval(run *flight.Runner, approval bool) *flight.Flight {
 	w.t.Helper()
 	f, err := flight.New(flight.Spec{
 		ID: "FLT-501", Kind: flight.KindDirectory, Title: "set one attribute", IntentID: "INT-014", IntentVersion: 12, CorrelationID: "FD-501",
 		Plan:      []flight.Step{{ID: "s1", Target: "CN=x", Operation: "op", InverseOp: "inv"}},
-		CreatedBy: "mchen", OneStep: true}, at)
+		CreatedBy: "mchen", OneStep: true, RequiresApproval: approval}, at)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -336,8 +351,8 @@ func TestRealLedgerTimeoutAfterSealIsRetractedThenCompleted(t *testing.T) {
 	if id2 != id || resolve(st) != audit.StatusSuccess || st[len(st)-1] != audit.StatusSuccess {
 		t.Fatalf("after resume: %s %v", id2, st)
 	}
-	if got := w.stage(f.ID); got.Stage != flight.StagePromoted || len(got.PendingCompletions) != 0 {
-		t.Fatalf("after resume: %s %v", got.Stage, got.PendingCompletions)
+	if got := w.stage(f.ID); got.Stage != flight.StagePromoted || len(got.PendingEvents) != 0 {
+		t.Fatalf("after resume: %s %v", got.Stage, got.PendingEvents)
 	}
 }
 
@@ -427,8 +442,8 @@ func TestRealLedgerPendingCompletionDeliveredByAnotherRunner(t *testing.T) {
 				t.Fatalf("start: %v", err)
 			}
 			got := w.stage(f.ID)
-			if got.Stage != flight.StagePromoted || len(got.PendingCompletions) != 1 {
-				t.Fatalf("after commit: %s %v", got.Stage, got.PendingCompletions)
+			if got.Stage != flight.StagePromoted || len(got.PendingEvents) != 1 {
+				t.Fatalf("after commit: %s %v", got.Stage, got.PendingEvents)
 			}
 			if sealed {
 				<-w.led.held
@@ -438,8 +453,8 @@ func TestRealLedgerPendingCompletionDeliveredByAnotherRunner(t *testing.T) {
 			if out, err := w.runner().Watch(context.Background(), f.ID); err != nil || out != flight.OutcomePromoted {
 				t.Fatalf("watch by another runner: %v %v", out, err)
 			}
-			if got := w.stage(f.ID); len(got.PendingCompletions) != 0 {
-				t.Fatalf("marker not cleared: %v", got.PendingCompletions)
+			if got := w.stage(f.ID); len(got.PendingEvents) != 0 {
+				t.Fatalf("marker not cleared: %v", got.PendingEvents)
 			}
 			_, st := only(t, w.led.trail(audit.ActionFlightPromote))
 			want := []audit.Status{audit.StatusPending, audit.StatusSuccess}
@@ -450,5 +465,90 @@ func TestRealLedgerPendingCompletionDeliveredByAnotherRunner(t *testing.T) {
 				t.Fatalf("sealed trail: %v", st)
 			}
 		})
+	}
+}
+
+// Approvals, holds and releases against the real ledger. An approval whose
+// attempt is sealed and whose answer is held up is not committed, and the
+// trail has its attempt and abort; the retry of the same request gets the
+// completion under the same request ID. A release the store refuses is
+// retracted. A hold that commits is completed.
+func TestRealLedgerOperatorRecords(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	run := w.runner()
+	f := w.oneStepApproval(run, true)
+	ctx := context.Background()
+	w.led.holdAfterSeal(func(e audit.Event) bool { return e.Action == audit.ActionFlightApprove && isPending(e) })
+	if err := run.Approve(ctx, f.ID, "sam", "reviewed"); !errors.Is(err, flight.ErrSink) {
+		t.Fatalf("approve: %v", err)
+	}
+	<-w.led.held
+	if got := w.stage(f.ID); got.ApprovedBy != "" {
+		t.Fatal("approved without an acknowledged attempt")
+	}
+	id, st := only(t, w.led.trail(audit.ActionFlightApprove))
+	if !slices.Equal(st, []audit.Status{audit.StatusPending, audit.StatusFailure}) {
+		t.Fatalf("approval trail: %v", st)
+	}
+	w.led.unblock()
+	w.led.late.Wait()
+	if err := run.Approve(ctx, f.ID, "sam", "reviewed"); err != nil {
+		t.Fatal(err)
+	}
+	if id2, st := only(t, w.led.trail(audit.ActionFlightApprove)); id2 != id || resolve(st) != audit.StatusSuccess {
+		t.Fatalf("approval after retry: %v", st)
+	}
+	if err := run.Hold(ctx, f.ID, "sam", "look"); err != nil {
+		t.Fatal(err)
+	}
+	if _, st := only(t, w.led.trail(audit.ActionFlightHold)); !slices.Equal(st, []audit.Status{audit.StatusPending, audit.StatusSuccess}) {
+		t.Fatalf("hold trail: %v", st)
+	}
+	w.store.refuseNext(func(g *flight.Flight) bool { return !g.Held }, errors.New("disk full"))
+	if err := run.Release(ctx, f.ID, "sam", "ok"); err == nil || !w.stage(f.ID).Held {
+		t.Fatalf("release on a refusing store: %v", err)
+	}
+	if _, st := only(t, w.led.trail(audit.ActionFlightRelease)); !slices.Equal(st, []audit.Status{audit.StatusPending, audit.StatusFailure}) {
+		t.Fatalf("release trail: %v", st)
+	}
+	if got := w.stage(f.ID); len(got.PendingEvents) != 0 {
+		t.Fatalf("left pending: %v", got.PendingEvents)
+	}
+}
+
+// The store refuses the promotion and the ledger refuses the abort too, both
+// when it is first sent and when the run, having written it into the flight
+// record, tries again at once. The record keeps the abort, so the trail shows
+// the attempt unresolved (Pending, never Success) until another runner's next
+// operation delivers it.
+func TestRealLedgerUndeliveredAbortIsDeliveredLater(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	run := w.runner()
+	f := w.oneStep(run)
+	w.store.refuseNext(func(g *flight.Flight) bool { return g.Stage == flight.StagePromoted }, errors.New("disk full"))
+	w.led.failTimes(func(e audit.Event) bool {
+		return e.Action == audit.ActionFlightPromote && e.Status == audit.StatusFailure
+	}, 2)
+	if err := run.Start(context.Background(), f.ID, "mchen", "go"); err == nil {
+		t.Fatal("start on a refusing store")
+	}
+	got := w.stage(f.ID)
+	if got.Stage != flight.StageDraft || len(got.PendingEvents) != 1 || got.PendingEvents[0].Type != flight.EventFlightTransitionAborted {
+		t.Fatalf("after the refusal: %s %+v", got.Stage, got.PendingEvents)
+	}
+	id, st := only(t, w.led.trail(audit.ActionFlightPromote))
+	if !slices.Equal(st, []audit.Status{audit.StatusPending}) || resolve(st) != audit.StatusPending {
+		t.Fatalf("sealed trail before delivery: %v", st)
+	}
+	if out, err := w.runner().Watch(context.Background(), f.ID); err == nil {
+		t.Fatalf("watch of a draft: %v", out)
+	}
+	if id2, st := only(t, w.led.trail(audit.ActionFlightPromote)); id2 != id || !slices.Equal(st, []audit.Status{audit.StatusPending, audit.StatusFailure}) {
+		t.Fatalf("sealed trail after delivery: %v", st)
+	}
+	if got := w.stage(f.ID); len(got.PendingEvents) != 0 {
+		t.Fatalf("not cleared: %v", got.PendingEvents)
 	}
 }

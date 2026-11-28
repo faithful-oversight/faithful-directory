@@ -159,3 +159,17 @@ The fixes:
 |---|---|---|---|---|---|
 | FD-PR1-R5-01: lease and freshness checks run before the store's actual commit | High | **Agree.** `attempt` checks the claim and guards, then calls `Store.Save`, which only compares the revision. Time spent inside `Save` is unchecked. | Fixed (`Store.Save` takes a `Precondition` covering claim, epoch, deadline and clock, evaluated in the store's atomic step; release is fenced too) | 4361b6e | `TestStoreJudgesPreconditionsAtItsCommit`, `TestMemoryStorePreconditionAtTheBoundary`, `TestEveryClaimedSaveCarriesItsClaim`, `TestRunnerInvariantsUnderFaults` |
 | FD-PR1-R5-02: the sealed audit trail can report a promotion that never committed | High | **Agree.** `flightaudit` maps the pre-commit event to success. A delivery that times out after the seal returns `ErrSink`, and both `attempt` and `abortUnsaved` skip the abort on `ErrSink`. | Fixed (attempt as Pending, completion as Success, abort as Failure, by stable attempt ID; pending completions are delivered by the next operation; uncertain attempts are always aborted) | 4361b6e | `TestForwardAttemptSealedThenTimedOutIsRetracted`, `TestPendingCompletionIsDeliveredByTheNextRunner`, `TestStuckCompletionDoesNotDisarmRollback`, the real-ledger tests in `internal/flightaudit/ledger_test.go`, `TestRunnerInvariantsUnderFaults` |
+
+### Follow-up closed before the sixth review
+
+The R5 fix left two gaps that the next review would likely find. They are now closed:
+
+- **Operator records.** Approvals, holds and releases use the same attempt, completion and abort rule as transitions, through a new `Engine.record` helper. They have their own `.completed` and `.aborted` events, and `flight.ClaimingEvents()` lists them all. `doc.go` gives each exempt event and the reason it is exempt.
+- **Failed aborts.** An abort whose own delivery fails is kept: in `PendingEvents` with the runner's next write, or through a write by revision that only adds that record. The next operation then delivers it.
+
+Invariant (l) now covers every claiming record. The 5,000-seed and 1,000-seed `-race` runs had 0 violations, and so did Claude's independent run of 2,000 more seeds. The model caught two problems in the first draft of the follow-up, and both were fixed before commit:
+
+- A delivery that outlived a live lease. `TestAbortWaitsFitInsideALiveLease` now covers it.
+- A false positive in the model itself.
+
+One full-package `-race -shuffle` run of `internal/flight` failed once while the follow-up was being built. Its output was not kept. It did not happen again in 88 later runs: 63 by the flight engineer, plus 25 by Claude with every log saved. It is recorded here as not reproduced.

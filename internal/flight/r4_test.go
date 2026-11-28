@@ -282,17 +282,21 @@ func TestTerminalAuditCrossingFreshnessDeadline(t *testing.T) {
 // only with the precondition attempt built; mutate only by the fenced and
 // operator helpers and by claim and release; the fenced helper only by
 // mutateOwned and by the completion delivery that clears its own marker; the
-// unfenced operator path only by the operator actions. A new write path has to
-// be added here on purpose. TestEveryClaimedSaveCarriesItsClaim checks what
+// unfenced operator path only by the operator actions, the rollback request and
+// the delivery that clears what it delivered; and the write that records an
+// undeliverable abort (recordQueued) only adds audit records. A new write path
+// has to be added here on purpose. TestEveryClaimedSaveCarriesItsClaim checks what
 // the precondition holds.
 func TestRunnerWritesOnlyThroughFencedPaths(t *testing.T) {
 	t.Parallel()
 	allowed := map[string][]string{
 		"Save":           {"attempt"},
-		"attempt":        {"mutate"},
-		"mutate":         {"claim", "mutateOperator", "fenced", "releaseClaim"},
-		"fenced":         {"mutateOwned", "deliverCompletions"},
-		"mutateOperator": {"Approve", "Hold", "Release", "preempt"},
+		"attempt":        {"mutateTries"},
+		"mutateTries":    {"mutate"},
+		"mutate":         {"claim", "mutateOperator", "fenced", "releaseClaim", "recordQueued"},
+		"fenced":         {"mutateOwned", "deliverPending"},
+		"mutateOperator": {"operatorWrite", "preempt", "deliverPending"},
+		"operatorWrite":  {"Approve", "Hold", "Release"},
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {

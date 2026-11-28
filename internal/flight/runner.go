@@ -122,6 +122,11 @@ type Runner struct {
 
 	metricsMu      sync.Mutex
 	metricsPending map[string]chan metricsResult
+
+	// queued holds, per flight, aborts whose delivery failed and that are not
+	// yet written into the flight record (see queueAbort).
+	queueMu sync.Mutex
+	queued  map[string][]PendingEvent
 }
 
 // claim is the identity of one run's hold on a flight: the unique token it
@@ -281,8 +286,9 @@ func (r *Runner) releaseClaim(ctx context.Context, id string, mine claim) error 
 // commit; the lease is renewed in the same write unless the write is the
 // release that ends the claim.
 type writeAs struct {
-	c       *claim
-	release bool
+	c        *claim
+	release  bool
+	annotate bool // recordQueued's own write: it does not record again
 }
 
 // withLease runs fn under a lease, releasing it afterwards.
@@ -295,7 +301,7 @@ func (r *Runner) withLease(ctx context.Context, id string, fn func(context.Conte
 		return err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	ferr := r.flushCompletions(lctx, id)
+	ferr := r.flushPending(lctx, id, true)
 	return errors.Join(fn(lctx), ferr)
 }
 
@@ -381,28 +387,36 @@ type commitGuard struct {
 // Precondition, so the store judges both at its own commit point. A caller
 // that lost its claim therefore changes nothing, whatever fn did or however
 // long the save took, and gets ErrLeaseLost. Calls without a claim are
-// refused for the same reason. If the write made a transition, its completion
-// event is delivered afterwards (flushCompletions), and a failed delivery is
-// joined into the result. Any other write never delivers: a completion left
-// pending by an earlier run is delivered at the start of the next operation,
-// so an audit outage can never turn a safety write (a gate result, a rollback
-// marker, a hold) into a failure.
+// refused for the same reason.
+//
+// If the write made a claiming record (a transition or a hold), the events
+// the flight owes the trail are delivered afterwards (flushPending), and a
+// failed delivery is joined into the result. Any other write never delivers:
+// what an earlier run left pending is delivered at the start of the next
+// operation, so an audit outage can never turn a safety write (a gate result,
+// a rollback marker) into a failure.
 func (r *Runner) mutateOwned(ctx context.Context, id string, fn func(*Flight) error, guards ...commitGuard) (*Flight, error) {
 	moved := false
-	f, err := r.fenced(ctx, id, func(f *Flight) error {
-		before := len(f.History)
-		ferr := fn(f)
-		moved = len(attempted(f.History[before:], nil)) > 0 // the last try decides
-		return ferr
-	}, guards)
+	f, err := r.fenced(ctx, id, recording(fn, &moved), guards)
 	if moved {
-		err = errors.Join(err, r.flushCompletions(ctx, id))
+		err = errors.Join(err, r.flushPending(ctx, id, true))
 	}
 	return f, err
 }
 
-// fenced is mutateOwned without the completion delivery. Only mutateOwned and
-// deliverCompletions (which clears what it delivered) call it.
+// recording wraps fn so that moved reports whether its last try added a
+// claiming record.
+func recording(fn func(*Flight) error, moved *bool) func(*Flight) error {
+	return func(f *Flight) error {
+		before := len(f.History)
+		ferr := fn(f)
+		*moved = len(attempted(f.History[before:], nil)) > 0
+		return ferr
+	}
+}
+
+// fenced is mutateOwned without the delivery of pending events. Only
+// mutateOwned and deliverPending (which clears what it delivered) call it.
 func (r *Runner) fenced(ctx context.Context, id string, fn func(*Flight) error, guards []commitGuard) (*Flight, error) {
 	c, ok := claimFrom(ctx)
 	if !ok {
@@ -411,11 +425,23 @@ func (r *Runner) fenced(ctx context.Context, id string, fn func(*Flight) error, 
 	return r.mutate(ctx, id, writeAs{c: &c}, fn, guards)
 }
 
-// mutateOperator is how an operator action that holds no lease (Hold,
-// Release, Approve, a rollback request) changes a flight: revision-checked
-// only. It never uses a claim, even when ctx carries one (an Executor that
-// puts a hold from inside Apply passes the run's context): the actor is
-// authorized by the Policy, not by the lease.
+// operatorWrite is how an operator action (Approve, Hold, Release) changes a
+// flight: through mutateOperator, then, like mutateOwned, the delivery of
+// the events the flight owes the trail, cleared through the operator path.
+func (r *Runner) operatorWrite(ctx context.Context, id string, fn func(*Flight) error) error {
+	moved := false
+	_, err := r.mutateOperator(ctx, id, recording(fn, &moved))
+	if moved {
+		err = errors.Join(err, r.flushPending(ctx, id, false))
+	}
+	return err
+}
+
+// mutateOperator is how a write that holds no lease (an operator action, a
+// rollback request, clearing delivered audit events after one) changes a
+// flight: revision-checked only. It never uses a claim, even when ctx carries
+// one (an Executor that puts a hold from inside Apply passes the run's
+// context): the actor is authorized by the Policy, not by the lease.
 func (r *Runner) mutateOperator(ctx context.Context, id string, fn func(*Flight) error) (*Flight, error) {
 	return r.mutate(ctx, id, writeAs{}, fn, nil)
 }
@@ -423,10 +449,20 @@ func (r *Runner) mutateOperator(ctx context.Context, id string, fn func(*Flight)
 // mutate loads the flight, applies fn and saves, retrying on revision
 // conflicts. With attempt it is the one place that calls Store.Save for the
 // runner; use mutateOwned or mutateOperator, except for claim and release,
-// which create and end a claim. Persistence ignores cancellation so a canceled
-// run still saves. With c set, c must hold the flight at the load, again
-// before the save, and at the store's commit (see mutateOwned).
+// which create and end a claim, and recordQueued. Persistence ignores
+// cancellation so a canceled run still saves. With a claim, the claim must
+// hold at the load, again before the save, and at the store's commit (see
+// mutateOwned). If an abort could not be delivered and is still queued once
+// the write is over, recordQueued writes it into the flight record.
 func (r *Runner) mutate(ctx context.Context, id string, w writeAs, fn func(*Flight) error, guards []commitGuard) (*Flight, error) {
+	f, err := r.mutateTries(ctx, id, w, fn, guards)
+	if !w.annotate && r.hasQueued(id) {
+		r.recordQueued(ctx, id)
+	}
+	return f, err
+}
+
+func (r *Runner) mutateTries(ctx context.Context, id string, w writeAs, fn func(*Flight) error, guards []commitGuard) (*Flight, error) {
 	sctx := context.WithoutCancel(ctx)
 	var lastErr error
 	var aborts []error
@@ -448,8 +484,9 @@ func (r *Runner) mutate(ctx context.Context, id string, w writeAs, fn func(*Flig
 
 // attempt is one try of mutate. retry is true when the revision moved under it
 // (err is then the conflict, and aerr the result of retracting what it
-// published). Every transition attempt fn published, or tried to publish, is
-// retracted whenever this try commits nothing.
+// published). Every attempt fn published, or tried to publish, is retracted
+// whenever this try commits nothing. Every write also carries the aborts this
+// runner could not deliver or record for the flight (see queueAbort).
 func (r *Runner) attempt(ctx, sctx context.Context, id string, w writeAs, fn func(*Flight) error, guards []commitGuard) (f *Flight, retry bool, aerr, err error) {
 	f, err = r.cfg.Store.Load(sctx, id)
 	if err != nil {
@@ -470,9 +507,9 @@ func (r *Runner) attempt(ctx, sctx context.Context, id string, w writeAs, fn fun
 		return f, false, nil, nil
 	}
 	tried := attempted(f.History[before:], ferr)
-	// A failed sink on a safety move still changed the flight: save it. A
-	// forward move whose attempt failed is not installed, but its attempt may
-	// have been recorded all the same: retract it.
+	// A failed sink on a safety record still changed the flight: save it. A
+	// forward record whose attempt failed is not installed, but its attempt
+	// may have been recorded all the same: retract it.
 	if ferr != nil && (!errors.Is(ferr, ErrSink) || len(f.History) == before) {
 		return f, false, nil, errors.Join(ferr, r.abortUnsaved(ctx, f, tried, ferr))
 	}
@@ -488,6 +525,7 @@ func (r *Runner) attempt(ctx, sctx context.Context, id string, w writeAs, fn fun
 	if c != nil && !w.release {
 		f.LeaseExpires = now.Add(r.cfg.LeaseTTL)
 	}
+	carried := r.carryQueued(f)
 	if serr := r.cfg.Store.Save(sctx, f, pre); serr != nil {
 		serr = refusedAtCommit(serr, f, guards)
 		aerr = r.abortUnsaved(ctx, f, tried, serr)
@@ -496,19 +534,20 @@ func (r *Runner) attempt(ctx, sctx context.Context, id string, w writeAs, fn fun
 		}
 		return f, false, nil, errors.Join(ferr, serr, aerr)
 	}
+	r.dequeue(id, carried)
 	// Only a saved renewal extends the budget: a write that failed did not
 	// move the stored expiry, and the run must not plan on time it lacks.
 	noteLease(ctx, f)
 	return f, false, nil, ferr
 }
 
-// attempted lists the transitions whose attempt event a mutation published or
-// tried to publish: those it installed, and a forward move whose delivery
-// failed (it may have been recorded even so).
+// attempted lists the claiming records whose attempt event a mutation
+// published or tried to publish: those it installed, and a forward record
+// whose delivery failed (it may have been recorded even so).
 func attempted(added []Transition, ferr error) []Transition {
 	var out []Transition
 	for _, t := range added {
-		if t.Event == EventTransition {
+		if t.AttemptID != "" {
 			out = append(out, t)
 		}
 	}
@@ -561,68 +600,201 @@ func refusedAtCommit(serr error, f *Flight, guards []commitGuard) error {
 }
 
 // abortUnsaved makes the audit trail true when a mutation published, or tried
-// to publish, a transition attempt and then did not commit it (the claim was
-// lost, a guard refused, the revision moved, the save failed, or the attempt's
-// own delivery failed): for each one it emits an explicit
-// flight.transition.aborted event with the attempt's ID. A delivery that
-// failed or timed out may still have been recorded, so the abort is sent in
-// that case too: a duplicate abort is harmless, a missing one is not. The
-// abort is delivered whatever the lease budget says: it corrects the record,
-// it is not a step of the run.
+// to publish, the attempt of a claiming record and then did not commit it
+// (the claim was lost, a guard or the store refused, the revision moved, the
+// save failed, or the attempt's own delivery failed): for each one it emits
+// the record's abort event with the attempt's ID. A delivery that failed or
+// timed out may still have been recorded, so the abort is sent in that case
+// too: a duplicate abort is harmless, a missing one is not. An abort whose
+// own delivery fails is queued (queueAbort) to be written into the flight
+// record and delivered by a later operation. While the run's lease is still
+// live, the abort's wait is capped by the lease budget like every other wait,
+// so an abort cannot use up the lease a safety path still needs (one that
+// does not fit is queued). Once the lease is gone there is nothing left to
+// protect, and the abort is delivered in full.
 func (r *Runner) abortUnsaved(ctx context.Context, f *Flight, tried []Transition, cause error) error {
-	actx := context.WithValue(context.WithoutCancel(ctx), budgetKey{}, (*leaseBudget)(nil))
+	actx := context.WithoutCancel(ctx)
+	if b := budgetFrom(ctx); b != nil && b.left() <= 0 {
+		actx = context.WithValue(actx, budgetKey{}, (*leaseBudget)(nil))
+	}
 	errs := make([]error, 0, len(tried))
 	for _, t := range tried {
-		ev := eventFor(EventFlightTransitionAborted, f, r.cfg.Engine.clock.Now())
-		ev.From, ev.To, ev.Actor, ev.Reason, ev.AttemptID = t.From, t.To, t.Actor, t.Reason, t.AttemptID
-		ev.Err = "not committed: " + cause.Error()
-		errs = append(errs, r.cfg.Engine.emit(actx, ev))
+		p := PendingEvent{AttemptID: t.AttemptID, Type: recordEvents[t.Event].Aborted, Record: t.Event,
+			From: t.From, To: t.To, Actor: t.Actor, Reason: t.Reason, Err: "not committed: " + cause.Error()}
+		if err := r.cfg.Engine.emit(actx, pendingToEvent(f, p, r.cfg.Engine.clock.Now())); err != nil {
+			r.queueAbort(f.ID, p)
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
 
-// flushCompletions delivers the completion event of every committed
-// transition that the stored flight still lists as pending, then clears the
-// delivered ones through the fenced path. It reads committed state only, so
-// whatever run calls it reports only moves that happened. A completion whose
-// delivery fails stays pending for the next run that claims the flight, and a
-// marker that could not be cleared is delivered again later: completions are
-// identified by their attempt ID, so a duplicate is harmless. Like an abort,
-// a completion is delivered whatever the lease budget says.
-func (r *Runner) flushCompletions(ctx context.Context, id string) error {
-	// A flight that cannot be read now keeps its marker for the next run; a
+func pendingToEvent(f *Flight, p PendingEvent, now time.Time) Event {
+	ev := eventFor(p.Type, f, now)
+	ev.From, ev.To, ev.Actor, ev.Reason, ev.AttemptID, ev.Err = p.From, p.To, p.Actor, p.Reason, p.AttemptID, p.Err
+	return ev
+}
+
+// Aborts that could not be delivered.
+//
+// The write that would have committed the record failed, so the abort's
+// delivery failure cannot ride on it. The runner keeps the abort in memory
+// (queueAbort) and writes it into the flight's PendingEvents with the next
+// write of that flight it makes, whatever that write is (carryQueued, in
+// attempt), and, if no other write follows, with a write of its own at the
+// end of the mutation (recordQueued). Either write is ordered by the revision
+// like any other, and adds only an audit record: it changes no lease, stage,
+// marker or other state that a claim fences, so it is safe without a claim
+// and even from a run whose claim was lost (the owner's next save may have
+// to retry once). An abort for an attempt that is in History by then (a later
+// try of the same request committed it) is dropped: its completion speaks
+// for it. Once written, the abort is delivered like a pending completion, by
+// the next operation on the flight. If the store is down, the abort waits in
+// memory for this runner's next successful write of the flight; a process
+// that ends first loses it, and the attempt then stays unresolved in the
+// trail (never a success), where the flight record decides.
+
+// queueAbort remembers an abort whose delivery failed.
+func (r *Runner) queueAbort(id string, p PendingEvent) {
+	r.queueMu.Lock()
+	defer r.queueMu.Unlock()
+	for _, q := range r.queued[id] {
+		if q.AttemptID == p.AttemptID && q.Type == p.Type {
+			return
+		}
+	}
+	if r.queued == nil {
+		r.queued = map[string][]PendingEvent{}
+	}
+	r.queued[id] = append(r.queued[id], p)
+}
+
+func (r *Runner) hasQueued(id string) bool {
+	r.queueMu.Lock()
+	defer r.queueMu.Unlock()
+	return len(r.queued[id]) > 0
+}
+
+// carryQueued adds the queued aborts for f to the write about to be saved,
+// unless the flight already owes them or has committed their record. It
+// returns every queued abort it dealt with, to be dropped from the queue once
+// the write is saved.
+func (r *Runner) carryQueued(f *Flight) []PendingEvent {
+	r.queueMu.Lock()
+	q := slices.Clone(r.queued[f.ID])
+	r.queueMu.Unlock()
+	for _, p := range q {
+		if !inHistory(f, p.AttemptID) && !owes(f, p) {
+			f.PendingEvents = append(f.PendingEvents, p)
+		}
+	}
+	return q
+}
+
+func (r *Runner) dequeue(id string, done []PendingEvent) {
+	if len(done) == 0 {
+		return
+	}
+	r.queueMu.Lock()
+	defer r.queueMu.Unlock()
+	r.queued[id] = slices.DeleteFunc(r.queued[id], func(q PendingEvent) bool {
+		return slices.ContainsFunc(done, func(d PendingEvent) bool { return d.AttemptID == q.AttemptID && d.Type == q.Type })
+	})
+	if len(r.queued[id]) == 0 {
+		delete(r.queued, id)
+	}
+}
+
+// recordQueued writes the queued aborts into the flight record, through the
+// revision-checked path and as nothing but that (see above). A failure keeps
+// them queued for the next write.
+func (r *Runner) recordQueued(ctx context.Context, id string) {
+	bctx := context.WithValue(context.WithValue(context.WithoutCancel(ctx), claimKey{}, nil), budgetKey{}, (*leaseBudget)(nil))
+	_, _ = r.mutate(bctx, id, writeAs{annotate: true}, func(f *Flight) error {
+		r.queueMu.Lock()
+		q := slices.Clone(r.queued[id])
+		r.queueMu.Unlock()
+		if slices.ContainsFunc(q, func(p PendingEvent) bool { return !inHistory(f, p.AttemptID) && !owes(f, p) }) {
+			return nil // attempt carries the queue into this write
+		}
+		r.dequeue(id, q) // all of it is already in the record
+		return errNoChange
+	}, nil)
+}
+
+func inHistory(f *Flight, attemptID string) bool {
+	return slices.ContainsFunc(f.History, func(t Transition) bool { return t.AttemptID == attemptID })
+}
+
+func owes(f *Flight, p PendingEvent) bool {
+	return slices.ContainsFunc(f.PendingEvents, func(q PendingEvent) bool { return q.AttemptID == p.AttemptID && q.Type == p.Type })
+}
+
+// flushPending delivers the events the stored flight still owes the trail:
+// the completion of each committed record, and each abort written there by
+// recordQueued (dropped without delivery if its record was committed since).
+// It reads committed state only, so whatever run calls it reports only what
+// happened. The delivered events are then cleared, through the fenced path
+// when owned (the caller holds the claim) and through the operator path
+// otherwise. An event whose delivery fails stays pending for the next
+// operation, and one that could not be cleared is delivered again later:
+// events are identified by their attempt ID, so a duplicate is harmless.
+func (r *Runner) flushPending(ctx context.Context, id string, owned bool) error {
+	// A flight that cannot be read now keeps its events for the next run; a
 	// store error here is not an audit failure of this operation.
-	if f, err := r.load(ctx, id); err == nil && len(f.PendingCompletions) > 0 {
-		return r.deliverCompletions(ctx, id, f)
+	if f, err := r.load(ctx, id); err == nil && len(f.PendingEvents) > 0 {
+		return r.deliverPending(ctx, id, f, owned)
 	}
 	return nil
 }
 
-// deliverCompletions is flushCompletions for the stored flight f.
-func (r *Runner) deliverCompletions(ctx context.Context, id string, f *Flight) error {
-	actx := context.WithValue(context.WithoutCancel(ctx), budgetKey{}, (*leaseBudget)(nil))
-	var delivered []string
+// deliverPending is flushPending for the stored flight f. A run that holds
+// the claim (owned) delivers like any other wait of the run: it renews the
+// lease first if the wait would not fit, and each delivery is capped by the
+// lease budget, so however much the record owes, delivering it never uses up
+// the lease that the operation's own safety writes need. What does not fit
+// stays pending. An operator call holds no lease and delivers without one.
+func (r *Runner) deliverPending(ctx context.Context, id string, f *Flight, owned bool) error {
+	dctx := context.WithoutCancel(ctx)
+	if !owned {
+		dctx = context.WithValue(dctx, budgetKey{}, (*leaseBudget)(nil))
+	}
+	var settled []PendingEvent
 	var errs []error
-	for _, p := range f.PendingCompletions {
-		ev := eventFor(EventFlightTransitionCompleted, f, r.cfg.Engine.clock.Now())
-		ev.From, ev.To, ev.Actor, ev.Reason, ev.AttemptID = p.From, p.To, p.Actor, p.Reason, p.AttemptID
-		if err := r.cfg.Engine.emit(actx, ev); err != nil {
+	for _, p := range f.PendingEvents {
+		if p.Type == recordEvents[p.Record].Aborted && inHistory(f, p.AttemptID) {
+			settled = append(settled, p) // committed since: its completion speaks for it
+			continue
+		}
+		if owned {
+			if r.ensureBudget(dctx, id, r.cfg.AuditTimeout) != nil {
+				break // no lease for another wait: the rest stays pending for the next operation
+			}
+		}
+		if err := r.cfg.Engine.emit(dctx, pendingToEvent(f, p, r.cfg.Engine.clock.Now())); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		delivered = append(delivered, p.AttemptID)
+		settled = append(settled, p)
 	}
-	if len(delivered) > 0 {
-		// A failure here (a lost claim, a store error) only means the
-		// completion is delivered once more later.
-		_, _ = r.fenced(ctx, id, func(f *Flight) error {
-			left := slices.DeleteFunc(slices.Clone(f.PendingCompletions), func(p Completion) bool { return slices.Contains(delivered, p.AttemptID) })
-			if len(left) == len(f.PendingCompletions) {
+	if len(settled) > 0 {
+		drop := func(f *Flight) error {
+			left := slices.DeleteFunc(slices.Clone(f.PendingEvents), func(p PendingEvent) bool {
+				return slices.ContainsFunc(settled, func(s PendingEvent) bool { return s.AttemptID == p.AttemptID && s.Type == p.Type })
+			})
+			if len(left) == len(f.PendingEvents) {
 				return errNoChange
 			}
-			f.PendingCompletions = left
+			f.PendingEvents = left
 			return nil
-		}, nil)
+		}
+		// A failure here (a lost claim, a store error) only means the event
+		// is delivered once more later.
+		if owned {
+			_, _ = r.fenced(ctx, id, drop, nil)
+		} else {
+			_, _ = r.mutateOperator(ctx, id, drop)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -682,7 +854,7 @@ func runtimeFieldsClear(f *Flight) error {
 		{f.ApprovedBy != "" || !f.ApprovedAt.IsZero() || f.ReadBackOK, "approval and read-back state are engine-owned"},
 		{!f.WatchStart.IsZero() || len(f.Applied) != 0 || len(f.Verified) != 0 || f.Promoting, "execution progress is runner-owned"},
 		{f.Rollback != nil || f.RollbackVerified, "rollback state is runner-owned"},
-		{f.AuditNonce != "" || len(f.PendingCompletions) != 0, "audit attempt state is runner-owned"},
+		{f.AuditNonce != "" || len(f.PendingEvents) != 0, "audit attempt state is runner-owned"},
 	}
 	for _, c := range checks {
 		if c.dirty {
@@ -694,20 +866,17 @@ func runtimeFieldsClear(f *Flight) error {
 
 // Approve records an approval (never by the creator).
 func (r *Runner) Approve(ctx context.Context, id, actor, reason string) error {
-	_, err := r.mutateOperator(ctx, id, func(f *Flight) error { return r.cfg.Engine.Approve(ctx, f, actor, reason) })
-	return err
+	return r.operatorWrite(ctx, id, func(f *Flight) error { return r.cfg.Engine.Approve(ctx, f, actor, reason) })
 }
 
 // Hold blocks forward movement of the flight.
 func (r *Runner) Hold(ctx context.Context, id, actor, reason string) error {
-	_, err := r.mutateOperator(ctx, id, func(f *Flight) error { return r.cfg.Engine.Hold(ctx, f, actor, reason) })
-	return err
+	return r.operatorWrite(ctx, id, func(f *Flight) error { return r.cfg.Engine.Hold(ctx, f, actor, reason) })
 }
 
 // Release lifts a hold.
 func (r *Runner) Release(ctx context.Context, id, actor, reason string) error {
-	_, err := r.mutateOperator(ctx, id, func(f *Flight) error { return r.cfg.Engine.Release(ctx, f, actor, reason) })
-	return err
+	return r.operatorWrite(ctx, id, func(f *Flight) error { return r.cfg.Engine.Release(ctx, f, actor, reason) })
 }
 
 // Start moves a Draft flight forward: Draft to Canary for a staged flight
@@ -1111,7 +1280,7 @@ func (r *Runner) Rollback(ctx context.Context, id, actor, reason string) error {
 		return err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	ferr := r.flushCompletions(lctx, id)
+	ferr := r.flushPending(lctx, id, true)
 	return errors.Join(r.rollback(lctx, id, actor, reason), ferr)
 }
 

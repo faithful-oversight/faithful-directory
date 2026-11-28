@@ -5,6 +5,7 @@ package flight
 
 import (
 	"context"
+	"maps"
 	"time"
 )
 
@@ -22,7 +23,7 @@ const (
 	EventFlightTransition EventType = "flight.transition"
 	// EventFlightTransitionCompleted records that the transition with this
 	// AttemptID was committed. It is published after the commit, from the
-	// flight's persisted PendingCompletions, so a delivery that fails is
+	// flight's persisted PendingEvents, so a delivery that fails is
 	// repeated by a later run; duplicates carry the same AttemptID.
 	EventFlightTransitionCompleted EventType = "flight.transition.completed"
 	// EventFlightTransitionAborted retracts the attempt with this AttemptID:
@@ -34,9 +35,19 @@ const (
 	// a completion with that ID supersedes any abort.
 	EventFlightTransitionAborted EventType = "flight.transition.aborted"
 	EventFlightDenied            EventType = "flight.denied"
+	// EventFlightApproved, EventFlightHeld and EventFlightReleased are, like
+	// EventFlightTransition, the attempt of a write, published before it is
+	// committed. Each has a completion (published from the committed record)
+	// and an abort (the write did not commit), with the same AttemptID.
 	EventFlightApproved          EventType = "flight.approved"
+	EventFlightApprovedCompleted EventType = "flight.approved.completed"
+	EventFlightApprovedAborted   EventType = "flight.approved.aborted"
 	EventFlightHeld              EventType = "flight.held"
+	EventFlightHeldCompleted     EventType = "flight.held.completed"
+	EventFlightHeldAborted       EventType = "flight.held.aborted"
 	EventFlightReleased          EventType = "flight.released"
+	EventFlightReleasedCompleted EventType = "flight.released.completed"
+	EventFlightReleasedAborted   EventType = "flight.released.aborted"
 	EventFlightResumed           EventType = "flight.resumed"
 	EventStepApplying            EventType = "flight.step.applying"
 	EventStepApplied             EventType = "flight.step.applied"
@@ -66,8 +77,9 @@ type Event struct {
 	Actor         string
 	Reason        string
 	StepID        string
-	// AttemptID ties a transition attempt to its completion or abort (see
-	// AttemptID). It is set on the three transition events only.
+	// AttemptID ties an attempt to its completion or abort (see AttemptID).
+	// It is set on the attempt, completion and abort events of transitions,
+	// approvals, holds and releases only.
 	AttemptID string
 	Decision  Decision
 	// Gates is a snapshot of gate states for EventGatesEvaluated.
@@ -90,6 +102,24 @@ type NopSink struct{}
 // Emit implements EventSink.
 func (NopSink) Emit(context.Context, Event) error { return nil }
 
+// RecordEvents names the three audit events of one kind of claiming record.
+type RecordEvents struct{ Attempt, Completed, Aborted EventType }
+
+// recordEvents maps each History record that is audited as an attempt to its
+// events. Every other event is an observation or a post-commit record and
+// claims no uncommitted write (see the package documentation).
+var recordEvents = map[string]RecordEvents{
+	EventTransition: {EventFlightTransition, EventFlightTransitionCompleted, EventFlightTransitionAborted},
+	EventApprove:    {EventFlightApproved, EventFlightApprovedCompleted, EventFlightApprovedAborted},
+	EventHold:       {EventFlightHeld, EventFlightHeldCompleted, EventFlightHeldAborted},
+	EventRelease:    {EventFlightReleased, EventFlightReleasedCompleted, EventFlightReleasedAborted},
+}
+
+// ClaimingEvents returns the attempt, completion and abort events of every
+// kind of record that is audited as an attempt, keyed by the History event
+// name. Mappers and tests use it to keep the three in step.
+func ClaimingEvents() map[string]RecordEvents { return maps.Clone(recordEvents) }
+
 func eventFor(t EventType, f *Flight, at time.Time) Event {
 	return Event{
 		Type: t, At: at, FlightID: f.ID, CorrelationID: f.CorrelationID,
@@ -104,8 +134,9 @@ func eventFor(t EventType, f *Flight, at time.Time) Event {
 func EventTypes() []EventType {
 	return []EventType{
 		EventFlightCreated, EventFlightTransition, EventFlightTransitionCompleted, EventFlightTransitionAborted,
-		EventFlightDenied, EventFlightApproved,
-		EventFlightHeld, EventFlightReleased, EventFlightResumed,
+		EventFlightDenied, EventFlightApproved, EventFlightApprovedCompleted, EventFlightApprovedAborted,
+		EventFlightHeld, EventFlightHeldCompleted, EventFlightHeldAborted,
+		EventFlightReleased, EventFlightReleasedCompleted, EventFlightReleasedAborted, EventFlightResumed,
 		EventStepApplying, EventStepApplied, EventStepFailed, EventStepVerified,
 		EventStepRolledBack, EventStepIrreversible,
 		EventRollbackStarted, EventRollbackVerified, EventRollbackUnverified,

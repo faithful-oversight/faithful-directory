@@ -390,15 +390,12 @@ func (e *Engine) transitionPreauthorized(ctx context.Context, f *Flight, to Stag
 
 // commit publishes the attempt of the transition and installs it into f,
 // together with the pending completion that the caller emits once f is
-// persisted (the Runner does; see Completion). A forward move whose attempt
+// persisted (the Runner does; see PendingEvent). A forward move whose attempt
 // was not acknowledged is not installed, and its error is an *attemptError,
 // because a failed or timed-out delivery may still have been recorded.
 func (e *Engine) commit(ctx context.Context, f *Flight, to Stage, actor, reason string) error {
 	now := e.clock.Now()
-	id := AttemptID(f, f.Stage, to)
 	n := f.Clone()
-	n.History = append(n.History, Transition{Event: EventTransition, From: f.Stage, To: to, At: now, Actor: actor, Reason: reason, AttemptID: id})
-	n.PendingCompletions = append(n.PendingCompletions, Completion{AttemptID: id, From: f.Stage, To: to, Actor: actor, Reason: reason})
 	n.Stage, n.UpdatedAt = to, now
 	switch to {
 	case StageObserve:
@@ -408,17 +405,34 @@ func (e *Engine) commit(ctx context.Context, f *Flight, to Stage, actor, reason 
 	case StageDraft, StageCanary, StageFailed:
 		// No stage-specific bookkeeping.
 	}
-	ev := eventFor(EventFlightTransition, f, now)
-	ev.To, ev.Actor, ev.Reason, ev.AttemptID = to, actor, reason, id
-	err := e.finish(ctx, f, n, ev, isSafetyMove(to))
-	if err != nil && !isSafetyMove(to) {
-		return &attemptError{attempt: n.History[len(n.History)-1], err: err}
+	rec := Transition{Event: EventTransition, From: f.Stage, To: to, At: now, Actor: actor, Reason: reason, AttemptID: AttemptID(f, f.Stage, to)}
+	return e.record(ctx, f, n, rec, isSafetyMove(to))
+}
+
+// record publishes the attempt of rec, a claiming record (a transition, an
+// approval, a hold or a release), and installs next into f with rec appended
+// to History and its completion appended to PendingEvents, for the caller to
+// publish once f is persisted (the Runner does). A forward record whose
+// attempt was not acknowledged is not installed, and its error is an
+// *attemptError, because a failed or timed-out delivery may still have been
+// recorded. A safety record (a hold, a rollback, a failure) is installed
+// regardless and the sink error returned alongside.
+func (e *Engine) record(ctx context.Context, f, next *Flight, rec Transition, safety bool) error {
+	evs := recordEvents[rec.Event]
+	next.History = append(next.History, rec)
+	next.PendingEvents = append(next.PendingEvents, PendingEvent{AttemptID: rec.AttemptID, Type: evs.Completed, Record: rec.Event,
+		From: rec.From, To: rec.To, Actor: rec.Actor, Reason: rec.Reason})
+	ev := eventFor(evs.Attempt, f, rec.At)
+	ev.From, ev.To, ev.Actor, ev.Reason, ev.AttemptID = rec.From, rec.To, rec.Actor, rec.Reason, rec.AttemptID
+	err := e.finish(ctx, f, next, ev, safety)
+	if err != nil && !safety {
+		return &attemptError{attempt: rec, err: err}
 	}
 	return err
 }
 
-// attemptError is the failed delivery of a forward transition's attempt. The
-// move was not installed, but the sink may have recorded the attempt (it
+// attemptError is the failed delivery of a forward record's attempt. The
+// record was not installed, but the sink may have recorded the attempt (it
 // failed or timed out after writing), so whoever drops the move must retract
 // it. It wraps the sink error (ErrSink).
 type attemptError struct {
@@ -465,10 +479,9 @@ func (e *Engine) Approve(ctx context.Context, f *Flight, actor, reason string) e
 	now := e.clock.Now()
 	n := f.Clone()
 	n.ApprovedBy, n.ApprovedAt, n.UpdatedAt = actor, now, now
-	n.History = append(n.History, Transition{Event: EventApprove, From: f.Stage, To: f.Stage, At: now, Actor: actor, Reason: reason})
-	ev := eventFor(EventFlightApproved, f, now)
-	ev.Actor, ev.Reason = actor, reason
-	return e.finish(ctx, f, n, ev, false)
+	rec := Transition{Event: EventApprove, From: f.Stage, To: f.Stage, At: now, Actor: actor, Reason: reason,
+		AttemptID: recordAttemptID(f, EventApprove, actor, reason)}
+	return e.record(ctx, f, n, rec, false)
 }
 
 // Hold blocks forward transitions. Rollback stays possible.
@@ -498,9 +511,9 @@ func (e *Engine) setHold(ctx context.Context, f *Flight, hold bool, actor, reaso
 		}
 		return refuse(f, f.Stage, ErrIllegalTransition, "not held")
 	}
-	act, evType, name := ActionRelease, EventFlightReleased, EventRelease
+	act, name := ActionRelease, EventRelease
 	if hold {
-		act, evType, name = ActionHold, EventFlightHeld, EventHold
+		act, name = ActionHold, EventHold
 	}
 	if !auto {
 		if err := e.authorize(ctx, f, act, f.Stage, actor); err != nil {
@@ -514,9 +527,8 @@ func (e *Engine) setHold(ctx context.Context, f *Flight, hold bool, actor, reaso
 	if hold {
 		n.HeldBy, n.HeldReason = actor, reason
 	}
-	n.History = append(n.History, Transition{Event: name, From: f.Stage, To: f.Stage, At: now, Actor: actor, Reason: reason})
-	ev := eventFor(evType, f, now)
-	ev.Actor, ev.Reason = actor, reason
+	rec := Transition{Event: name, From: f.Stage, To: f.Stage, At: now, Actor: actor, Reason: reason,
+		AttemptID: recordAttemptID(f, name, actor, reason)}
 	// Holding is a safety action and is committed even if the sink fails.
-	return e.finish(ctx, f, n, ev, hold)
+	return e.record(ctx, f, n, rec, hold)
 }

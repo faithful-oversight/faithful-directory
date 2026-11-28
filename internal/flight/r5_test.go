@@ -155,9 +155,9 @@ func TestStoreJudgesPreconditionsAtItsCommit(t *testing.T) {
 				}
 			}
 			got := r.load(f.ID)
-			if got.Stage == tc.to || got.RollbackVerified || len(got.PendingCompletions) != 0 {
+			if got.Stage == tc.to || got.RollbackVerified || len(got.PendingEvents) != 0 {
 				t.Fatalf("committed at the store although the precondition failed: %s verified=%v pending=%v",
-					got.Stage, got.RollbackVerified, got.PendingCompletions)
+					got.Stage, got.RollbackVerified, got.PendingEvents)
 			}
 			if tc.to == StagePromoted && (got.Stage != StageObserve || !got.Promoting) {
 				t.Fatalf("promotion not resumable: %s promoting=%v", got.Stage, got.Promoting)
@@ -179,8 +179,8 @@ func TestStoreJudgesPreconditionsAtItsCommit(t *testing.T) {
 				t.Fatalf("recover: %v %v", out, err)
 			}
 			got = r.load(f.ID)
-			if got.Stage != tc.to || len(got.PendingCompletions) != 0 || got.History[len(got.History)-1].AttemptID != id {
-				t.Fatalf("recovered: %s pending=%v history=%+v", got.Stage, got.PendingCompletions, got.History)
+			if got.Stage != tc.to || len(got.PendingEvents) != 0 || got.History[len(got.History)-1].AttemptID != id {
+				t.Fatalf("recovered: %s pending=%v history=%+v", got.Stage, got.PendingEvents, got.History)
 			}
 			at, done, _ = transitionEvents(r.sink, tc.to)
 			if len(at) != 2 || len(done) != 1 || sameAttempt(t, at, done) != id {
@@ -375,8 +375,8 @@ func TestForwardAttemptSealedThenTimedOutIsRetracted(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	got := r.load(f.ID)
-	if got.Stage != StageDraft || len(got.PendingCompletions) != 0 {
-		t.Fatalf("committed without an acknowledged attempt: %s %v", got.Stage, got.PendingCompletions)
+	if got.Stage != StageDraft || len(got.PendingEvents) != 0 {
+		t.Fatalf("committed without an acknowledged attempt: %s %v", got.Stage, got.PendingEvents)
 	}
 	at, done, ab := transitionEvents(r.sink, StagePromoted)
 	if len(at) != 1 || len(ab) != 1 || len(done) != 0 || !strings.Contains(ab[0].Err, "not committed") {
@@ -394,8 +394,8 @@ func TestForwardAttemptSealedThenTimedOutIsRetracted(t *testing.T) {
 	if len(at) != 2 || len(done) != 1 || sameAttempt(t, at, done) != id {
 		t.Fatalf("trail after resume: %v", r.sink.types())
 	}
-	if got := r.load(f.ID); got.Stage != StagePromoted || len(got.PendingCompletions) != 0 {
-		t.Fatalf("after resume: %s %v", got.Stage, got.PendingCompletions)
+	if got := r.load(f.ID); got.Stage != StagePromoted || len(got.PendingEvents) != 0 {
+		t.Fatalf("after resume: %s %v", got.Stage, got.PendingEvents)
 	}
 }
 
@@ -426,8 +426,8 @@ func TestSafetyAttemptSealedThenStoreRefusesIsRetracted(t *testing.T) {
 		t.Fatalf("rollback: %v", err)
 	}
 	got := r.load(f.ID)
-	if got.Stage == StageRolledBack || got.Rollback == nil || len(got.PendingCompletions) != 0 {
-		t.Fatalf("after the refused save: %s marker=%v pending=%v", got.Stage, got.Rollback != nil, got.PendingCompletions)
+	if got.Stage == StageRolledBack || got.Rollback == nil || len(got.PendingEvents) != 0 {
+		t.Fatalf("after the refused save: %s marker=%v pending=%v", got.Stage, got.Rollback != nil, got.PendingEvents)
 	}
 	at, done, ab := transitionEvents(r.sink, StageRolledBack)
 	if len(at) != 1 || len(ab) != 1 || len(done) != 0 {
@@ -460,10 +460,10 @@ func TestPendingCompletionIsDeliveredByTheNextRunner(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	got := r.load(f.ID)
-	if got.Stage != StagePromoted || len(got.PendingCompletions) != 1 {
-		t.Fatalf("after the commit: %s pending=%v", got.Stage, got.PendingCompletions)
+	if got.Stage != StagePromoted || len(got.PendingEvents) != 1 {
+		t.Fatalf("after the commit: %s pending=%v", got.Stage, got.PendingEvents)
 	}
-	p := got.PendingCompletions[0]
+	p := got.PendingEvents[0]
 	if p.AttemptID != got.History[len(got.History)-1].AttemptID || p.From != StageDraft || p.To != StagePromoted || p.Actor != "mchen" {
 		t.Fatalf("pending completion: %+v", p)
 	}
@@ -475,8 +475,8 @@ func TestPendingCompletionIsDeliveredByTheNextRunner(t *testing.T) {
 	if len(done) != 1 || done[0].AttemptID != p.AttemptID || done[0].Actor != "mchen" || done[0].From != StageDraft {
 		t.Fatalf("completion: %+v", done)
 	}
-	if got := r.load(f.ID); len(got.PendingCompletions) != 0 {
-		t.Fatalf("marker not cleared: %v", got.PendingCompletions)
+	if got := r.load(f.ID); len(got.PendingEvents) != 0 {
+		t.Fatalf("marker not cleared: %v", got.PendingEvents)
 	}
 	// Once cleared, nothing is delivered again.
 	if _, err := r.runner.Watch(bg, f.ID); err != nil {
@@ -578,7 +578,7 @@ func TestAttemptIDIdentity(t *testing.T) {
 	}
 	for _, mod := range []func(*Flight){
 		func(g *Flight) { g.AuditNonce = "chosen" },
-		func(g *Flight) { g.PendingCompletions = []Completion{{AttemptID: "x"}} },
+		func(g *Flight) { g.PendingEvents = []PendingEvent{{AttemptID: "x"}} },
 	} {
 		g, _ := New(func() Spec { s := testSpec(); s.ID = "FLT-3"; return s }(), r.clk.Now())
 		mod(g)
@@ -659,8 +659,8 @@ func TestStuckCompletionDoesNotDisarmRollback(t *testing.T) {
 		}
 	}
 	got := r.load(f.ID)
-	if got.Stage != StageObserve || len(got.PendingCompletions) == 0 {
-		t.Fatalf("setup: %s pending=%v", got.Stage, got.PendingCompletions)
+	if got.Stage != StageObserve || len(got.PendingEvents) == 0 {
+		t.Fatalf("setup: %s pending=%v", got.Stage, got.PendingEvents)
 	}
 	r.met.gen = func(now time.Time, _ int) ([]Sample, error) { return breachSamples(now), nil }
 	out, err := run.Watch(bg, f.ID)

@@ -98,19 +98,21 @@ Every action in this catalog emits an event on success, failure, and denial. The
 | Flight detail | `flight.approve`, `flight.release`, `flight.resume`, `flight.deny`, `flight.step`, `flight.rollback.start`, `flight.rollback.verify`, `flight.gate` |
 | Server process | `server.config.load`, `server.start`, `server.stop`, `server.panic`, `server.tls.reload`, `request.rejected` |
 
-### 4.1 Flight transition attempts
+### 4.1 Flight attempts, completions and aborts
 
-A flight stage transition is recorded as an attempt before it commits. `flight.stage`, `flight.promote` and `flight.rollback` events carry the attempt ID in the `request_id` field of the correlation object. That ID is stable across retries and across runners for the same move.
+A flight event that claims a write is first recorded as an attempt, before the write commits. These are stage transitions (`flight.stage`, `flight.promote`, `flight.rollback`), approvals (`flight.approve`), holds (`flight.hold`) and releases (`flight.release`). Each event carries an attempt ID in the `request_id` field of the correlation object, and that ID stays the same across retries and across runners.
 
-- **Attempt:** status `pending`, written before the commit. The forward gate requires this event to be acknowledged.
-- **Completion:** status `success`, written after the commit. If the completion cannot be delivered, it waits in the flight record and the next operation on that flight delivers it.
-- **Abort:** status `failure`, written when an attempt was or may have been sealed but the commit did not happen.
+- **Attempt:** status `pending`, written before the write. A forward write (a transition, approval or release) needs this attempt to be acknowledged first. A safety write (a hold, or a rollback) commits even if the acknowledgement fails.
+- **Completion:** status `success`, written after the write commits. If it cannot be delivered, the flight record keeps it, and the next operation on that flight delivers it.
+- **Abort:** status `failure`, written when an attempt was sealed, or may have been, but the write did not commit. If the abort itself cannot be delivered, it is kept in the flight record, or queued until that runner's next write. The next operation then delivers it.
+
+Events that do not claim a write have no attempt ID. Some are published only after their write has committed. Others report results from the executor or metrics source. The rest change nothing. The list is in `internal/flight/doc.go`.
 
 A reader resolves an attempt ID in this order:
 
-1. Any `success` means the transition committed.
+1. Any `success` means the write committed.
 2. Otherwise, any `failure` means it did not commit.
-3. A `pending` alone is unresolved. The flight's history decides.
+3. A `pending` alone is unresolved, and the flight's history decides. This happens only when a process ended before it could deliver a queued abort.
 
 ## 5. Retention and protection
 
