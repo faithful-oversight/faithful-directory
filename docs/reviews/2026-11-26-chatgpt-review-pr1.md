@@ -111,6 +111,31 @@ The fix applies to the whole class of bug:
 
 | Finding | Severity | Assessment | Disposition | Fix commit | Proving test |
 |---|---|---|---|---|---|
-| FD-PR1-R4-01: an expired runner can renew or clear its replacement's lease | High | **Agree.** The token is `owner#seq`, so separately constructed runners collide, and renewal and release compare only the token. | Fix in progress | | |
-| FD-PR1-R4-02: an expired runner can commit rollback status after takeover | High | **Agree.** The read-back, reopen and terminal-save path has no ownership check at commit time. | Fix in progress | | |
-| FD-PR1-R4-03: a promotion can finish after its telemetry expires | High | **Agree.** Freshness is checked before the terminal audit wait, not inside the committing write. | Fix in progress | | |
+| FD-PR1-R4-01: an expired runner can renew or clear its replacement's lease | High | **Agree.** The token is `owner#seq`, so separately constructed runners collide, and renewal and release compare only the token. | Fixed (claim = random token plus epoch; renew, release and budget require the unexpired claim; a stale release is a no-op) | daddb7e | `TestSameOwnerRunnersHaveDistinctClaims`, `TestClaimNeedsTokenEpochAndExpiry`, `TestRunnerInvariantsUnderFaults` |
+| FD-PR1-R4-02: an expired runner can commit rollback status after takeover | High | **Agree.** The read-back, reopen and terminal-save path has no ownership check at commit time. | Fixed (one fenced write path `mutateOwned`: the claim is checked on every retry and at commit after any audit wait; an AST test forbids bypass) | daddb7e | `TestReadBackAcrossTakeover`, `TestAuditWaitOutlivingTheLeaseCommitsNothing`, `TestRunnerWritesOnlyThroughFencedPaths`, `TestRunnerInvariantsUnderFaults` |
+| FD-PR1-R4-03: a promotion can finish after its telemetry expires | High | **Agree.** Freshness is checked before the terminal audit wait, not inside the committing write. | Fixed (a commit guard re-checks freshness at the terminal commit; a published but uncommitted transition is retracted with `flight.transition.aborted`) | daddb7e | `TestTerminalAuditCrossingFreshnessDeadline`, `TestRunnerInvariantsUnderFaults` |
+
+### Multi-runner invariant evidence
+
+`TestRunnerInvariantsUnderFaults` now runs one to three separately constructed runners per seed against one shared store, with these faults:
+
+- Owners are all default, all distinct, or mixed.
+- Takeovers happen inside store and executor calls.
+- Late renewals and releases come from old claims.
+- A pause during audit delivery carries the clock past the lease and past freshness.
+- An undo can report success while changing nothing.
+
+It adds four invariants:
+
+- (i) Every save is made by a current, unexpired claim.
+- (j) A stale claim never changes a newer lease.
+- (k) No Promoted commit is made on stale gates, checked at the moment of the save.
+- (l) Published transitions minus retracted ones never exceed committed transitions.
+
+Results:
+
+- The flight engineer ran 5,000 seeds (150,000 operations) and 1,000 seeds under `-race`, both with 0 violations.
+- Claude independently ran 2,000 further seeds starting at 7300000, and 300 under `-race` starting at 8100000, both with 0 violations.
+- Every reintroduced R4 bug was detected within 500 seeds.
+
+One hazard is not covered. The lease can be lost between the last check and `Executor.Apply`; only an executor that honors `FencingToken` closes that window. `doc.go` states this, and the model's executor enforces it. Phase 1 executors must honor it.
