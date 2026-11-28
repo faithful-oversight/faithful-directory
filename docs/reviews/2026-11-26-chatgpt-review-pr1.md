@@ -173,3 +173,19 @@ Invariant (l) now covers every claiming record. The 5,000-seed and 1,000-seed `-
 - A false positive in the model itself.
 
 One full-package `-race -shuffle` run of `internal/flight` failed once while the follow-up was being built. Its output was not kept. It did not happen again in 88 later runs: 63 by the flight engineer, plus 25 by Claude with every log saved. It is recorded here as not reproduced.
+
+## Sixth review at `7d1fee5` (ChatGPT, 2026-11-28) and Grok's second review
+
+ChatGPT held PR #1 on one High finding, and Grok's second review held it on another. Both confirmed that the R5 and G1 fixes are resolved. Claude checked each new finding in the code at `7d1fee5` and accepted all of them. Grok's G2-01 and ChatGPT's R6-01 have one root cause: the pending-event replay sits on the safety path. It runs before monitoring and undo, it has no total time budget, and it ignores cancellation and `PreemptBy`. A timed-out preempt then clears the operator's request. They get one fix:
+
+- Safety work comes first: the first gate sample, any pending or requested rollback, and manual undo.
+- The replay has one total budget and can be interrupted.
+- An operator's rollback request is never dropped.
+- The model gains monitoring and rollback latency invariants, tested under an audit backlog.
+
+| Finding | Severity | Assessment | Disposition | Fix commit | Proving test |
+|---|---|---|---|---|---|
+| FD-PR1-R6-01: audit replay can hide a gate breach and delay rollback | High | **Agree.** `withLease` and `Rollback` call `flushPending` first. `deliverPending` continues past each sink error and renews the lease, with no total bound. | Fix in progress | | |
+| FD-PR1-G2-01 (Grok): an operator rollback requested during a replay is erased | High | **Agree.** `PreemptBy` is read only in `watchOnce`. The preempt wait times out during the replay, and `preempt` clears the request. | Fix in progress | | |
+| FD-PR1-R6-02: signed-ledger tests are sensitive to scheduling load | Medium | **Agree.** One 100 ms deadline covers both setup and the deliberately delayed case. Channel receives after an operation error have no bound. | Fix in progress | | |
+| FD-PR1-R6-03: the development audit warning is filtered at error log level | Low | **Agree.** The warning goes through the configured logger. | Fix in progress | | |
