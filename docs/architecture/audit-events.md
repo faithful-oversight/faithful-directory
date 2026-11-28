@@ -98,6 +98,20 @@ Every action in this catalog emits an event on success, failure, and denial. The
 | Flight detail | `flight.approve`, `flight.release`, `flight.resume`, `flight.deny`, `flight.step`, `flight.rollback.start`, `flight.rollback.verify`, `flight.gate` |
 | Server process | `server.config.load`, `server.start`, `server.stop`, `server.panic`, `server.tls.reload`, `request.rejected` |
 
+### 4.1 Flight transition attempts
+
+A flight stage transition is recorded as an attempt before it commits. `flight.stage`, `flight.promote` and `flight.rollback` events carry the attempt ID in the `request_id` field of the correlation object. That ID is stable across retries and across runners for the same move.
+
+- **Attempt:** status `pending`, written before the commit. The forward gate requires this event to be acknowledged.
+- **Completion:** status `success`, written after the commit. If the completion cannot be delivered, it waits in the flight record and the next operation on that flight delivers it.
+- **Abort:** status `failure`, written when an attempt was or may have been sealed but the commit did not happen.
+
+A reader resolves an attempt ID in this order:
+
+1. Any `success` means the transition committed.
+2. Otherwise, any `failure` means it did not commit.
+3. A `pending` alone is unresolved. The flight's history decides.
+
 ## 5. Retention and protection
 
 - Retention is set per `retention_class`; defaults satisfy the longest common requirement in the matrix and are configurable by the customer's own legal or compliance owner. Default profile `max`: 93 days searchable online (PCI's "three months immediately available"), 13 months online or nearline, 7 years in a write-once archive held on a separate system. Named profiles `pci`, `hipaa`, `nydfs`, `cjis`, `gdpr-minimal` and `max` let a customer subject to only some frameworks choose shorter periods. Privacy request events are kept at least 24 months under every profile. Purges are themselves logged (`audit.retention.purge`); events under legal hold are never purged.

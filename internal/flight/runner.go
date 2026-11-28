@@ -231,7 +231,7 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 	var epoch int64
 	var expires time.Time
 	// The one write that is not fenced by a claim: it creates one.
-	_, err := r.mutate(ctx, id, nil, func(f *Flight) error {
+	_, err := r.mutate(ctx, id, writeAs{}, func(f *Flight) error {
 		now := r.cfg.Engine.clock.Now()
 		if f.LeaseToken != "" && now.Before(f.LeaseExpires) {
 			return fmt.Errorf("%w: held by %s until %s", ErrLeased, f.LeaseToken, f.LeaseExpires.Format(time.RFC3339))
@@ -258,30 +258,45 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 }
 
 // releaseClaim clears the lease if, and only if, it is this very claim and
-// still unexpired. Anything else (a newer claim, an expired one, none) is left
-// exactly as it is, with no write at all, so a late release can never undo
-// someone else's lease. The claim travels in the write's context so that the
-// author of the write is known to whatever audits the store.
+// still unexpired, at the load and at the store's commit. Anything else (a
+// newer claim, an expired one, none) is left exactly as it is, with no write
+// at all, so a late release can never undo someone else's lease. The claim
+// travels in the write's context so that the author of the write is known to
+// whatever audits the store.
 func (r *Runner) releaseClaim(ctx context.Context, id string, mine claim) error {
 	rctx := context.WithValue(context.WithoutCancel(ctx), claimKey{}, mine)
-	_, err := r.mutate(rctx, id, nil, func(f *Flight) error {
-		if !mine.holds(f, r.cfg.Engine.clock.Now()) {
-			return errNoChange
-		}
+	_, err := r.mutate(rctx, id, writeAs{c: &mine, release: true}, func(f *Flight) error {
 		f.LeaseToken, f.LeaseExpires = "", time.Time{}
 		return nil
 	}, nil)
+	if errors.Is(err, ErrLeaseLost) {
+		return nil // nothing of ours left to release
+	}
 	return err
 }
 
+// writeAs says under what authority mutate writes. With c nil the write is
+// checked by the revision only (creating a claim, an operator action). With c
+// set, the claim must hold at the load, before the save and at the store's
+// commit; the lease is renewed in the same write unless the write is the
+// release that ends the claim.
+type writeAs struct {
+	c       *claim
+	release bool
+}
+
 // withLease runs fn under a lease, releasing it afterwards.
+// Before fn runs, any completion event an earlier run could not deliver is
+// delivered (best effort: a failure is reported with fn's result and does not
+// stop fn).
 func (r *Runner) withLease(ctx context.Context, id string, fn func(context.Context) error) (err error) {
 	lctx, release, err := r.claim(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	return fn(lctx)
+	ferr := r.flushCompletions(lctx, id)
+	return errors.Join(fn(lctx), ferr)
 }
 
 // NewRunner validates the configuration.
@@ -345,26 +360,55 @@ const maxMutateAttempts = 5
 // errNoChange, returned by a mutation, ends it without a write.
 var errNoChange = errors.New("flight: nothing to change")
 
-// commitGuard is a precondition that depends on the time of the commit. It is
-// evaluated against the flight as it is about to be saved, with the clock read
-// at that moment, after every wait the mutation made (an audit delivery) and
-// on every revision retry.
-type commitGuard func(f *Flight, now time.Time) error
+// commitGuard is a precondition that depends on the time of the commit. For
+// the flight as it is about to be saved, through returns the last instant at
+// which the write may commit (false: not at all), and refusal is the error
+// to return when the commit comes too late. The runner tests it with its own
+// clock after every wait the mutation made (an audit delivery) and on every
+// revision retry, and then hands the deadline to the Store, which tests it
+// again at its commit point (Precondition.Through).
+type commitGuard struct {
+	through func(f *Flight) (time.Time, bool)
+	refusal func() error
+}
 
 // mutateOwned is how a run changes a flight it holds: the only write path of
 // runner code, apart from claiming and releasing the lease itself. On every
 // revision retry it loads the flight, requires the caller's claim (token and
 // epoch) to be the stored one and unexpired, applies fn, requires the claim
-// once more at the commit (fn may have waited on the audit sink), runs the
-// guards, renews the lease and saves. A caller that lost its claim therefore
-// changes nothing, whatever fn did, and gets ErrLeaseLost. Calls without a
-// claim are refused for the same reason.
+// once more (fn may have waited on the audit sink), runs the guards, renews
+// the lease and saves with the claim and the guards' deadline as the Store's
+// Precondition, so the store judges both at its own commit point. A caller
+// that lost its claim therefore changes nothing, whatever fn did or however
+// long the save took, and gets ErrLeaseLost. Calls without a claim are
+// refused for the same reason. If the write made a transition, its completion
+// event is delivered afterwards (flushCompletions), and a failed delivery is
+// joined into the result. Any other write never delivers: a completion left
+// pending by an earlier run is delivered at the start of the next operation,
+// so an audit outage can never turn a safety write (a gate result, a rollback
+// marker, a hold) into a failure.
 func (r *Runner) mutateOwned(ctx context.Context, id string, fn func(*Flight) error, guards ...commitGuard) (*Flight, error) {
+	moved := false
+	f, err := r.fenced(ctx, id, func(f *Flight) error {
+		before := len(f.History)
+		ferr := fn(f)
+		moved = len(attempted(f.History[before:], nil)) > 0 // the last try decides
+		return ferr
+	}, guards)
+	if moved {
+		err = errors.Join(err, r.flushCompletions(ctx, id))
+	}
+	return f, err
+}
+
+// fenced is mutateOwned without the completion delivery. Only mutateOwned and
+// deliverCompletions (which clears what it delivered) call it.
+func (r *Runner) fenced(ctx context.Context, id string, fn func(*Flight) error, guards []commitGuard) (*Flight, error) {
 	c, ok := claimFrom(ctx)
 	if !ok {
 		return nil, fmt.Errorf("%w: no claim on the flight", ErrLeaseLost)
 	}
-	return r.mutate(ctx, id, &c, fn, guards)
+	return r.mutate(ctx, id, writeAs{c: &c}, fn, guards)
 }
 
 // mutateOperator is how an operator action that holds no lease (Hold,
@@ -373,21 +417,21 @@ func (r *Runner) mutateOwned(ctx context.Context, id string, fn func(*Flight) er
 // puts a hold from inside Apply passes the run's context): the actor is
 // authorized by the Policy, not by the lease.
 func (r *Runner) mutateOperator(ctx context.Context, id string, fn func(*Flight) error) (*Flight, error) {
-	return r.mutate(ctx, id, nil, fn, nil)
+	return r.mutate(ctx, id, writeAs{}, fn, nil)
 }
 
 // mutate loads the flight, applies fn and saves, retrying on revision
-// conflicts. With attempt it is the one place that calls Store.Save for the runner; use
-// mutateOwned or mutateOperator, except for claim and release, which create
-// and end a claim. Persistence ignores cancellation so a canceled run still
-// saves. With c set, c must hold the flight at the load and again at the
-// commit (see mutateOwned).
-func (r *Runner) mutate(ctx context.Context, id string, c *claim, fn func(*Flight) error, guards []commitGuard) (*Flight, error) {
+// conflicts. With attempt it is the one place that calls Store.Save for the
+// runner; use mutateOwned or mutateOperator, except for claim and release,
+// which create and end a claim. Persistence ignores cancellation so a canceled
+// run still saves. With c set, c must hold the flight at the load, again
+// before the save, and at the store's commit (see mutateOwned).
+func (r *Runner) mutate(ctx context.Context, id string, w writeAs, fn func(*Flight) error, guards []commitGuard) (*Flight, error) {
 	sctx := context.WithoutCancel(ctx)
 	var lastErr error
 	var aborts []error
 	for range maxMutateAttempts {
-		f, retry, aerr, err := r.attempt(ctx, sctx, id, c, fn, guards)
+		f, retry, aerr, err := r.attempt(ctx, sctx, id, w, fn, guards)
 		if !retry {
 			if len(aborts) == 0 {
 				return f, err
@@ -404,39 +448,49 @@ func (r *Runner) mutate(ctx context.Context, id string, c *claim, fn func(*Fligh
 
 // attempt is one try of mutate. retry is true when the revision moved under it
 // (err is then the conflict, and aerr the result of retracting what it
-// published).
-func (r *Runner) attempt(ctx, sctx context.Context, id string, c *claim, fn func(*Flight) error, guards []commitGuard) (f *Flight, retry bool, aerr, err error) {
+// published). Every transition attempt fn published, or tried to publish, is
+// retracted whenever this try commits nothing.
+func (r *Runner) attempt(ctx, sctx context.Context, id string, w writeAs, fn func(*Flight) error, guards []commitGuard) (f *Flight, retry bool, aerr, err error) {
 	f, err = r.cfg.Store.Load(sctx, id)
 	if err != nil {
 		return nil, false, nil, err
 	}
-	var until time.Time
+	c := w.c
+	var pre Precondition
 	if c != nil {
 		if !c.holds(f, r.cfg.Engine.clock.Now()) {
 			return f, false, nil, ErrLeaseLost
 		}
-		until = f.LeaseExpires
+		pre = Precondition{Token: c.token, Epoch: c.epoch, Clock: r.cfg.Engine.clock}
 	}
+	until := f.LeaseExpires
 	before := len(f.History)
 	ferr := fn(f)
 	if errors.Is(ferr, errNoChange) {
 		return f, false, nil, nil
 	}
-	// A failed sink on a safety move still changed the flight: save it.
+	tried := attempted(f.History[before:], ferr)
+	// A failed sink on a safety move still changed the flight: save it. A
+	// forward move whose attempt failed is not installed, but its attempt may
+	// have been recorded all the same: retract it.
 	if ferr != nil && (!errors.Is(ferr, ErrSink) || len(f.History) == before) {
-		return f, false, nil, ferr
+		return f, false, nil, errors.Join(ferr, r.abortUnsaved(ctx, f, tried, ferr))
 	}
-	// The commit point. Whatever fn waited for, the claim and the
-	// time-dependent preconditions must hold now, or nothing is saved.
+	// Whatever fn waited for, the claim and the time-dependent preconditions
+	// must hold now, or nothing is saved; the store checks them once more at
+	// its commit.
 	now := r.cfg.Engine.clock.Now()
-	if cerr := commitCheck(c, until, f, now, guards); cerr != nil {
-		return f, false, nil, errors.Join(ferr, cerr, r.abortUnsaved(ctx, f, before, ferr, cerr))
+	through, cerr := commitCheck(w, until, f, now, guards)
+	if cerr != nil {
+		return f, false, nil, errors.Join(ferr, cerr, r.abortUnsaved(ctx, f, tried, cerr))
 	}
-	if c != nil {
+	pre.Through = through
+	if c != nil && !w.release {
 		f.LeaseExpires = now.Add(r.cfg.LeaseTTL)
 	}
-	if serr := r.cfg.Store.Save(sctx, f); serr != nil {
-		aerr = r.abortUnsaved(ctx, f, before, ferr, serr)
+	if serr := r.cfg.Store.Save(sctx, f, pre); serr != nil {
+		serr = refusedAtCommit(serr, f, guards)
+		aerr = r.abortUnsaved(ctx, f, tried, serr)
 		if errors.Is(serr, ErrConflict) {
 			return f, true, aerr, serr
 		}
@@ -448,42 +502,127 @@ func (r *Runner) attempt(ctx, sctx context.Context, id string, c *claim, fn func
 	return f, false, nil, ferr
 }
 
-// commitCheck is the commit-time test of mutate: the claim, if any, must still
-// be unexpired at now (until is the stored expiry it was loaded with), and
-// every guard must pass.
-func commitCheck(c *claim, until time.Time, f *Flight, now time.Time, guards []commitGuard) error {
-	if c != nil && (!c.matches(f) || !now.Before(until)) {
-		return ErrLeaseLost
-	}
-	for _, g := range guards {
-		if err := g(f, now); err != nil {
-			return err
+// attempted lists the transitions whose attempt event a mutation published or
+// tried to publish: those it installed, and a forward move whose delivery
+// failed (it may have been recorded even so).
+func attempted(added []Transition, ferr error) []Transition {
+	var out []Transition
+	for _, t := range added {
+		if t.Event == EventTransition {
+			out = append(out, t)
 		}
+	}
+	var ae *attemptError
+	if errors.As(ferr, &ae) {
+		out = append(out, ae.attempt)
+	}
+	return out
+}
+
+// commitCheck is the runner's own commit-time test in mutate: the claim, if
+// any, must still be unexpired at now (until is the stored expiry it was
+// loaded with) and, unless the write releases it, still be on the flight; and
+// every guard must pass. It returns the earliest guard deadline, which the
+// Store enforces again at its commit.
+func commitCheck(w writeAs, until time.Time, f *Flight, now time.Time, guards []commitGuard) (time.Time, error) {
+	if c := w.c; c != nil && (!now.Before(until) || !w.release && !c.matches(f)) {
+		return time.Time{}, ErrLeaseLost
+	}
+	var through time.Time
+	for _, g := range guards {
+		t, ok := g.through(f)
+		if !ok || now.After(t) {
+			return time.Time{}, g.refusal()
+		}
+		if through.IsZero() || t.Before(through) {
+			through = t
+		}
+	}
+	return through, nil
+}
+
+// refusedAtCommit turns the store's ErrNotEligible (the commit came after the
+// guards' deadline) into the refusal of the guard whose deadline passed.
+func refusedAtCommit(serr error, f *Flight, guards []commitGuard) error {
+	if !errors.Is(serr, ErrNotEligible) {
+		return serr
+	}
+	var first *commitGuard
+	var at time.Time
+	for i, g := range guards {
+		if t, ok := g.through(f); ok && (first == nil || t.Before(at)) {
+			first, at = &guards[i], t
+		}
+	}
+	if first == nil {
+		return serr
+	}
+	return errors.Join(first.refusal(), serr)
+}
+
+// abortUnsaved makes the audit trail true when a mutation published, or tried
+// to publish, a transition attempt and then did not commit it (the claim was
+// lost, a guard refused, the revision moved, the save failed, or the attempt's
+// own delivery failed): for each one it emits an explicit
+// flight.transition.aborted event with the attempt's ID. A delivery that
+// failed or timed out may still have been recorded, so the abort is sent in
+// that case too: a duplicate abort is harmless, a missing one is not. The
+// abort is delivered whatever the lease budget says: it corrects the record,
+// it is not a step of the run.
+func (r *Runner) abortUnsaved(ctx context.Context, f *Flight, tried []Transition, cause error) error {
+	actx := context.WithValue(context.WithoutCancel(ctx), budgetKey{}, (*leaseBudget)(nil))
+	errs := make([]error, 0, len(tried))
+	for _, t := range tried {
+		ev := eventFor(EventFlightTransitionAborted, f, r.cfg.Engine.clock.Now())
+		ev.From, ev.To, ev.Actor, ev.Reason, ev.AttemptID = t.From, t.To, t.Actor, t.Reason, t.AttemptID
+		ev.Err = "not committed: " + cause.Error()
+		errs = append(errs, r.cfg.Engine.emit(actx, ev))
+	}
+	return errors.Join(errs...)
+}
+
+// flushCompletions delivers the completion event of every committed
+// transition that the stored flight still lists as pending, then clears the
+// delivered ones through the fenced path. It reads committed state only, so
+// whatever run calls it reports only moves that happened. A completion whose
+// delivery fails stays pending for the next run that claims the flight, and a
+// marker that could not be cleared is delivered again later: completions are
+// identified by their attempt ID, so a duplicate is harmless. Like an abort,
+// a completion is delivered whatever the lease budget says.
+func (r *Runner) flushCompletions(ctx context.Context, id string) error {
+	// A flight that cannot be read now keeps its marker for the next run; a
+	// store error here is not an audit failure of this operation.
+	if f, err := r.load(ctx, id); err == nil && len(f.PendingCompletions) > 0 {
+		return r.deliverCompletions(ctx, id, f)
 	}
 	return nil
 }
 
-// abortUnsaved makes the audit trail true when a mutation emitted a
-// transition event and then did not commit it (the claim was lost, a guard
-// refused, the revision moved or the save failed): for each transition fn
-// recorded it emits an explicit flight.transition.aborted event. Events whose
-// delivery failed (ferr is a sink error) were never published and need none.
-// The abort is delivered whatever the lease budget says: it corrects the
-// record, it is not a step of the run.
-func (r *Runner) abortUnsaved(ctx context.Context, f *Flight, before int, ferr, cause error) error {
-	if errors.Is(ferr, ErrSink) {
-		return nil
-	}
+// deliverCompletions is flushCompletions for the stored flight f.
+func (r *Runner) deliverCompletions(ctx context.Context, id string, f *Flight) error {
 	actx := context.WithValue(context.WithoutCancel(ctx), budgetKey{}, (*leaseBudget)(nil))
+	var delivered []string
 	var errs []error
-	for _, t := range f.History[before:] {
-		if t.Event != EventTransition {
+	for _, p := range f.PendingCompletions {
+		ev := eventFor(EventFlightTransitionCompleted, f, r.cfg.Engine.clock.Now())
+		ev.From, ev.To, ev.Actor, ev.Reason, ev.AttemptID = p.From, p.To, p.Actor, p.Reason, p.AttemptID
+		if err := r.cfg.Engine.emit(actx, ev); err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		ev := eventFor(EventFlightTransitionAborted, f, r.cfg.Engine.clock.Now())
-		ev.From, ev.To, ev.Actor, ev.Reason = t.From, t.To, t.Actor, t.Reason
-		ev.Err = "not committed: " + cause.Error()
-		errs = append(errs, r.cfg.Engine.emit(actx, ev))
+		delivered = append(delivered, p.AttemptID)
+	}
+	if len(delivered) > 0 {
+		// A failure here (a lost claim, a store error) only means the
+		// completion is delivered once more later.
+		_, _ = r.fenced(ctx, id, func(f *Flight) error {
+			left := slices.DeleteFunc(slices.Clone(f.PendingCompletions), func(p Completion) bool { return slices.Contains(delivered, p.AttemptID) })
+			if len(left) == len(f.PendingCompletions) {
+				return errNoChange
+			}
+			f.PendingCompletions = left
+			return nil
+		}, nil)
 	}
 	return errors.Join(errs...)
 }
@@ -518,9 +657,14 @@ func (r *Runner) Create(ctx context.Context, f *Flight) error {
 		return err
 	}
 	f.Rev = 0 // the Store owns the revision
-	if err := r.cfg.Store.Create(ctx, f); err != nil {
+	// The nonce goes into the stored record only: the caller's value stays
+	// an untouched draft.
+	stored := f.Clone()
+	stored.AuditNonce = rand.Text()
+	if err := r.cfg.Store.Create(ctx, stored); err != nil {
 		return err
 	}
+	f.Rev = stored.Rev
 	return r.emit(ctx, f, EventFlightCreated, func(e *Event) { e.Actor, e.Reason = f.CreatedBy, f.Title })
 }
 
@@ -538,6 +682,7 @@ func runtimeFieldsClear(f *Flight) error {
 		{f.ApprovedBy != "" || !f.ApprovedAt.IsZero() || f.ReadBackOK, "approval and read-back state are engine-owned"},
 		{!f.WatchStart.IsZero() || len(f.Applied) != 0 || len(f.Verified) != 0 || f.Promoting, "execution progress is runner-owned"},
 		{f.Rollback != nil || f.RollbackVerified, "rollback state is runner-owned"},
+		{f.AuditNonce != "" || len(f.PendingCompletions) != 0, "audit attempt state is runner-owned"},
 	}
 	for _, c := range checks {
 		if c.dirty {
@@ -966,7 +1111,8 @@ func (r *Runner) Rollback(ctx context.Context, id, actor, reason string) error {
 		return err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	return r.rollback(lctx, id, actor, reason)
+	ferr := r.flushCompletions(lctx, id)
+	return errors.Join(r.rollback(lctx, id, actor, reason), ferr)
 }
 
 // preemptSpinLimit bounds the wait for runs on a clock that does not advance
@@ -1432,17 +1578,17 @@ func (r *Runner) promotionTick(ctx context.Context, id, actor, reason string) (d
 		_, err := r.mutateOwned(ctx, id, func(f *Flight) error {
 			from = f.Stage
 			// Checked once here, before the audit event, and again at the
-			// commit by the guard below: the audit wait in between is time
-			// the samples age.
+			// commit by the guard below (by the runner, then by the store):
+			// the audit wait and the save are time the samples age.
 			if !gatesFresh(f.Gates, r.cfg.Engine.clock.Now(), r.cfg.Eval) {
 				return refuse(f, StagePromoted, ErrNotEligible, "gate samples are stale")
 			}
 			return r.cfg.Engine.transitionPreauthorized(ctx, f, StagePromoted, actor, reason)
-		}, func(f *Flight, now time.Time) error {
-			if !gatesFresh(f.Gates, now, r.cfg.Eval) {
+		}, commitGuard{
+			through: func(f *Flight) (time.Time, bool) { return freshThrough(f.Gates, r.cfg.Eval) },
+			refusal: func() error {
 				return &TransitionError{From: from, To: StagePromoted, Reason: "gate samples went stale before the commit", Err: ErrNotEligible}
-			}
-			return nil
+			},
 		})
 		return true, err
 	}
@@ -1501,6 +1647,31 @@ func gatesFresh(gates []Gate, now time.Time, opts EvalOptions) bool {
 		}
 	}
 	return true
+}
+
+// freshThrough is the last instant at which every stored gate result is still
+// fresh and ok under opts and each gate's MaxAge: the deadline form of
+// gatesFresh for a commit that happens later than the check. ok is false when
+// some gate is not ok or has no sample. A sample dated in the future was
+// already refused by gatesFresh, and time only moves on from there.
+func freshThrough(gates []Gate, opts EvalOptions) (through time.Time, ok bool) {
+	opts = opts.withDefaults()
+	if len(gates) == 0 {
+		return time.Time{}, false
+	}
+	for i, g := range gates {
+		maxAge := opts.MaxSampleAge
+		if g.MaxAge > 0 {
+			maxAge = g.MaxAge
+		}
+		if g.Status != GateOK || g.LastSample.IsZero() {
+			return time.Time{}, false
+		}
+		if t := g.LastSample.Add(maxAge); i == 0 || t.Before(through) {
+			through = t
+		}
+	}
+	return through, true
 }
 
 // nextPromotionStep re-checks, before every step, that the flight is not held

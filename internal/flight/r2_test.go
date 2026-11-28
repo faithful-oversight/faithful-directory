@@ -236,11 +236,11 @@ type failSaveStore struct {
 	on atomic.Bool
 }
 
-func (s *failSaveStore) Save(ctx context.Context, f *Flight) error {
+func (s *failSaveStore) Save(ctx context.Context, f *Flight, pre Precondition) error {
 	if s.on.Load() && f.Stage == StageRolledBack {
 		return errors.New("disk full")
 	}
-	return s.Store.Save(ctx, f)
+	return s.Store.Save(ctx, f, pre)
 }
 
 // FD-PR1-R2-03: only committed, verified state is reported as rolled back.

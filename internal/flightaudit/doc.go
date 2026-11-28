@@ -13,12 +13,26 @@
 //
 // # Catalog fit
 //
-// Each event type maps to one catalog action: transitions to flight.stage,
-// flight.promote or flight.rollback by target stage; create, hold, approve,
+// Each event type maps to one catalog action: transition attempts,
+// completions and aborts to flight.stage, flight.promote or flight.rollback
+// by target stage; create, hold, approve,
 // release, resume and deny to their own actions; step events to flight.step;
 // rollback start and verification to flight.rollback.start and
 // flight.rollback.verify; gate evaluation and metrics failures to flight.gate.
 // The status of each mapping is one the catalog accepts for that action.
+//
+// # Transition attempts
+//
+// A flight transition has three events that share the action of the target
+// stage: the attempt (flight.transition, published before the commit) maps
+// to Pending, the completion (flight.transition.completed, published after
+// the commit) to Success, and the abort (flight.transition.aborted) to
+// Failure. All three carry the transition's attempt ID as
+// correlation.request_id, and the message names it. A transition is
+// committed if and only if a Success with its request ID exists; an attempt
+// is never a success, so a sealed attempt whose commit did not happen cannot
+// read as a completed move. No catalog change was needed: flight.stage,
+// flight.promote and flight.rollback accept every status.
 //
 // # Failure semantics
 //

@@ -14,12 +14,24 @@ type EventType string
 
 // Domain events emitted by the engine and the runner.
 const (
-	EventFlightCreated    EventType = "flight.created"
+	EventFlightCreated EventType = "flight.created"
+	// EventFlightTransition is the attempt of a stage transition, published
+	// before the commit (a forward move is not committed unless it was
+	// acknowledged). It is not evidence that the move happened: that is
+	// EventFlightTransitionCompleted with the same AttemptID.
 	EventFlightTransition EventType = "flight.transition"
-	// EventFlightTransitionAborted retracts an EventFlightTransition that was
-	// published and then not committed (the run lost its claim, a commit-time
-	// precondition failed, or the save failed). From, To, Actor and Reason are
-	// those of the retracted event; Err says why.
+	// EventFlightTransitionCompleted records that the transition with this
+	// AttemptID was committed. It is published after the commit, from the
+	// flight's persisted PendingCompletions, so a delivery that fails is
+	// repeated by a later run; duplicates carry the same AttemptID.
+	EventFlightTransitionCompleted EventType = "flight.transition.completed"
+	// EventFlightTransitionAborted retracts the attempt with this AttemptID:
+	// this try was not committed (the run lost its claim, a commit-time
+	// precondition failed, or the save failed). It is published whenever the
+	// attempt may have been recorded, including when its delivery failed or
+	// timed out. From, To, Actor and Reason are those of the attempt; Err
+	// says why. A later try of the same move carries the same AttemptID, and
+	// a completion with that ID supersedes any abort.
 	EventFlightTransitionAborted EventType = "flight.transition.aborted"
 	EventFlightDenied            EventType = "flight.denied"
 	EventFlightApproved          EventType = "flight.approved"
@@ -54,7 +66,10 @@ type Event struct {
 	Actor         string
 	Reason        string
 	StepID        string
-	Decision      Decision
+	// AttemptID ties a transition attempt to its completion or abort (see
+	// AttemptID). It is set on the three transition events only.
+	AttemptID string
+	Decision  Decision
 	// Gates is a snapshot of gate states for EventGatesEvaluated.
 	Gates []Gate
 	// Err is the text of a failure, if the event records one.
@@ -88,7 +103,8 @@ func eventFor(t EventType, f *Flight, at time.Time) Event {
 // a mapping; a test here keeps the list in step with the constants.
 func EventTypes() []EventType {
 	return []EventType{
-		EventFlightCreated, EventFlightTransition, EventFlightTransitionAborted, EventFlightDenied, EventFlightApproved,
+		EventFlightCreated, EventFlightTransition, EventFlightTransitionCompleted, EventFlightTransitionAborted,
+		EventFlightDenied, EventFlightApproved,
 		EventFlightHeld, EventFlightReleased, EventFlightResumed,
 		EventStepApplying, EventStepApplied, EventStepFailed, EventStepVerified,
 		EventStepRolledBack, EventStepIrreversible,

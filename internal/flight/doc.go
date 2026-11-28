@@ -29,7 +29,9 @@
 //   - Terminal stages (Promoted, RolledBack, Failed) never change.
 //   - Forward progress is audited before it is committed (fail closed);
 //     safety actions (hold, rollback) are committed even if the sink fails and
-//     the sink error is returned alongside.
+//     the sink error is returned alongside. The event audited before a
+//     transition is its attempt; only a completion event, published after
+//     the commit, says the transition happened (see "Transition attempts").
 //   - A flight reaches RolledBack only after every rollback step ran and its
 //     read-back confirmed the change is gone; otherwise the rollback stays
 //     pending and the flight stays resumable.
@@ -132,44 +134,95 @@
 // across runners, processes and restarts: the owner name, readable, followed by
 // 128 random bits (Runner owners need not differ). The epoch is the
 // LeaseEpoch the claim wrote. Whatever a run does to a flight, other than
-// claiming and releasing, goes through one path (mutateOwned), which on every
-// revision retry loads the flight and requires both halves of the claim to be
-// the stored ones and the lease unexpired; applies the change (which may wait
-// on the audit sink); requires the claim again at the commit, with the clock
-// read then; runs the commit-time guards; renews the lease in the same write;
-// and saves. A run that lost its claim, by expiry or takeover, therefore
-// writes nothing: its renewal fails with ErrLeaseLost, its release is a no-op
-// that never clears a newer claim, and a rollback in progress keeps its marker
-// for the new owner, who verifies and finishes it. An audit error and a
-// successful save never accompany a lost claim. Operator actions that hold no
-// lease (Approve, Hold, Release, a rollback request) are authorized by the
-// Policy and checked only by the revision. A test (TestRunnerWritesOnlyThroughFencedPaths)
-// fails if runner code saves a flight any other way.
+// claiming, goes through one path (mutateOwned), which on every revision retry
+// loads the flight and requires both halves of the claim to be the stored ones
+// and the lease unexpired; applies the change (which may wait on the audit
+// sink); requires the claim again, with the clock read then; runs the
+// commit-time guards; renews the lease in the same write; and saves, handing
+// the claim and the guards' deadline to the Store as the write's Precondition.
+// The release of a claim is fenced the same way. A run that lost its claim, by
+// expiry or takeover, therefore writes nothing, however long the save itself
+// took: its renewal fails with ErrLeaseLost, its release is a no-op that never
+// clears a newer claim, and a rollback in progress keeps its marker for the
+// new owner, who verifies and finishes it. An audit error and a successful
+// save never accompany a lost claim. Operator actions that hold no lease
+// (Approve, Hold, Release, a rollback request) are authorized by the Policy
+// and checked only by the revision. Tests fail if runner code saves a flight
+// any other way (TestRunnerWritesOnlyThroughFencedPaths) or saves under a
+// claim without handing it to the store (TestEveryClaimedSaveCarriesItsClaim).
 //
-// Moves that depend on the time of the commit carry a guard evaluated there:
-// the terminal Promoted transition re-checks that every gate sample is still
-// fresh after the audit wait. If it is not, nothing is committed, the flight
-// stays in Observe with its promotion started, and a later Resume decides on
-// fresh data (the error wraps ErrNotEligible). The store is judged at the
-// moment of the save: a Store that makes a write take effect later than it is
-// issued is outside what the runner can check.
+// Moves that depend on the time of the commit carry a guard: the terminal
+// Promoted transition requires every gate sample to be fresh at the commit.
+// The guard becomes a deadline (the moment the oldest sample goes stale),
+// which the runner checks after the audit wait and the store checks again at
+// its commit. If it has passed, nothing is committed, the flight stays in
+// Observe with its promotion started, and a later Resume decides on fresh data
+// (the error wraps ErrNotEligible).
 //
-// # Retracted transitions
+// # The Store's commit point
 //
-// A forward move is audited before it is committed, so the event can be
-// published and the commit then not happen (the claim was lost, a commit-time
-// guard refused, the revision moved, the save failed). The runner then emits
-// EventFlightTransitionAborted for each such transition, with the same From,
-// To, Actor and Reason and the cause in Err, so the trail never says a move
-// happened that did not. flightaudit maps it to the same action as the
-// transition (flight.promote, flight.rollback or flight.stage) with a failure
-// status. A retry after a revision conflict publishes and retracts the
-// attempts that did not commit. A retraction that cannot be delivered is
-// counted as an audit failure and joined into the returned error, even when a
-// later attempt committed. A safety move whose own event failed was never
-// published and needs no retraction. A delivery that failed or timed out may
-// still have been recorded by the sink; that is not something the engine can
-// know.
+// The runner's own checks come before Store.Save, and time passes inside Save
+// (a wait for a lock, a round trip, a slow write) with no revision change, so
+// the runner cannot be the last to judge. Save therefore takes a Precondition
+// (the claim's token and epoch, and an optional deadline) and must evaluate
+// it atomically with the revision compare-and-set, with the time read at that
+// commit point, and write nothing if it fails: ErrLeaseLost for a claim that
+// is not the stored one or has expired, ErrNotEligible for a deadline that has
+// passed. MemoryStore does this under its write lock, reading the time from
+// the precondition's clock (the runner's). A durable store must do it inside
+// its transaction, as one conditional write evaluated against its own
+// authoritative clock, never as a read in the application followed by a
+// write; if that clock can differ from the runners' clocks it must evaluate
+// with now advanced by its skew bound, so skew refuses early and never admits
+// late (see Precondition). A refused save leaves the stored flight as it was,
+// so a rollback marker or a started promotion stays for the next run.
+//
+// # Transition attempts, completions and aborts
+//
+// A transition is audited before it is committed, and a delivery that failed
+// or timed out may still have been recorded (a ledger can seal an event and
+// then answer late), so the event published before the commit cannot be
+// evidence that the move happened. Each transition therefore has an attempt
+// ID (AttemptID: the flight ID, the flight's AuditNonce and the two stages),
+// which is the same for every try of the same move, and three events:
+//
+//   - EventFlightTransition, the attempt, before the commit. A forward move is
+//     committed only once it was acknowledged (the forward gate fails closed).
+//     flightaudit maps it to Pending.
+//   - EventFlightTransitionCompleted, after the commit. The commit itself
+//     records the completion as pending in the flight (PendingCompletions),
+//     and the event is published from that committed record; once delivered,
+//     the marker is cleared through the fenced path. If the delivery fails or
+//     times out, the marker stays, and the next leased operation on the
+//     flight (Start, Promote, Resume, Watch or Rollback, by any runner, also
+//     on a flight that has ended) delivers it before doing anything else.
+//     flightaudit maps it to Success.
+//   - EventFlightTransitionAborted, whenever a try published, or tried to
+//     publish, an attempt and then did not commit it: the claim was lost, a
+//     guard or the store refused, the revision moved, the save failed, or the
+//     attempt's own delivery failed. The abort is sent even when the
+//     attempt's delivery failed, because that delivery may have been recorded:
+//     a duplicate abort is harmless, a missing one is not. flightaudit maps
+//     it to Failure.
+//
+// A reader resolves an attempt ID from the trail: any completion means the
+// move was committed (a completion is published only from committed state,
+// and supersedes the aborts of earlier tries of the same move); otherwise an
+// abort means it was not committed; an attempt alone is unresolved (its abort
+// could not be delivered, or its completion is still pending), and the flight
+// record decides: the transition is in History, with its attempt ID, if and
+// only if it was committed. Completions and aborts may be repeated; they are
+// identified by the attempt ID. An abort or completion that cannot be
+// delivered is counted as an audit failure and joined into the returned error.
+//
+// Caller guidance. A committed move whose completion could not be delivered
+// returns an error wrapping ErrSink alongside the committed state: the move
+// happened (Load the flight to see it) and its completion is still pending;
+// the next operation on the flight delivers it. Integrations that read the
+// audit trail must treat a transition attempt (Pending) as "not yet known",
+// never as the move. Engine used on its own (without a Runner, as tests and
+// tools do) records the pending completion on the flight it changes but
+// publishes no completion: only a Runner, which persists the flight, does.
 //
 // # Threat-relevant behavior
 //

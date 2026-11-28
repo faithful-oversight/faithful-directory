@@ -4,6 +4,8 @@
 package flight
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"math"
@@ -160,6 +162,37 @@ type Transition struct {
 	At     time.Time `json:"at"`
 	Actor  string    `json:"actor"`
 	Reason string    `json:"reason"`
+	// AttemptID identifies a stage transition in the audit trail (see
+	// AttemptID); empty for hold, release and approval records.
+	AttemptID string `json:"attempt_id,omitempty"`
+}
+
+// Completion is a committed stage transition whose completion event may not
+// have reached the audit sink yet. It is written in the same commit as the
+// transition and cleared once the event was delivered, so a completion whose
+// delivery failed is delivered by the next run that claims the flight.
+type Completion struct {
+	AttemptID string `json:"attempt_id"`
+	From      Stage  `json:"from"`
+	To        Stage  `json:"to"`
+	Actor     string `json:"actor"`
+	Reason    string `json:"reason"`
+}
+
+// AttemptID returns the audit identity of the transition of f from one stage
+// to another. It is a pure function of the flight ID, the flight's AuditNonce
+// and the two stages, so every try of the same move (a retry after a revision
+// conflict, a later Resume after a refused commit, another runner's take over)
+// carries the same ID, and the attempt, its abort and its completion can be
+// matched in the trail. The stage graph has no cycles, so a flight makes each
+// (from, to) move at most once. The ID is 32 lower-case hex digits.
+func AttemptID(f *Flight, from, to Stage) string {
+	h := sha256.New()
+	for _, part := range []string{f.ID, f.AuditNonce, string(from), string(to)} {
+		_, _ = h.Write([]byte(part))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
 // Transition event names.
@@ -234,6 +267,13 @@ type Flight struct {
 	PreemptBy     string `json:"preempt_by,omitempty"`
 	PreemptReason string `json:"preempt_reason,omitempty"`
 
+	// AuditNonce, set by Runner.Create, makes the flight's transition attempt
+	// IDs unique to this flight record (see AttemptID).
+	AuditNonce string `json:"audit_nonce,omitempty"`
+	// PendingCompletions lists committed transitions whose completion event
+	// has not been delivered yet (see Completion).
+	PendingCompletions []Completion `json:"pending_completions,omitempty"`
+
 	// Rev is the optimistic-concurrency revision owned by the Store.
 	Rev int64 `json:"rev"`
 }
@@ -275,6 +315,7 @@ func (f *Flight) Clone() *Flight {
 	c.History = append([]Transition(nil), f.History...)
 	c.Applied = append([]string(nil), f.Applied...)
 	c.Verified = append([]string(nil), f.Verified...)
+	c.PendingCompletions = append([]Completion(nil), f.PendingCompletions...)
 	if f.Rollback != nil {
 		r := *f.Rollback
 		r.Done = append([]string(nil), f.Rollback.Done...)

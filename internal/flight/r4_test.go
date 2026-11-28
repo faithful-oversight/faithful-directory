@@ -277,16 +277,21 @@ func TestTerminalAuditCrossingFreshnessDeadline(t *testing.T) {
 	eq(t, promoted, 2)
 }
 
-// FD-PR1-R4-02: runner code writes only through the fenced helpers. Store.Save
-// may be called only by attempt (one try of mutate); mutate only by the two helpers and by claim
-// (which creates the claim and its release); the unfenced operator path only
-// by the operator actions. A new write path has to be added here on purpose.
+// FD-PR1-R4-02, FD-PR1-R5-01: runner code writes only through the fenced
+// helpers. Store.Save may be called only by attempt (one try of mutate), and
+// only with the precondition attempt built; mutate only by the fenced and
+// operator helpers and by claim and release; the fenced helper only by
+// mutateOwned and by the completion delivery that clears its own marker; the
+// unfenced operator path only by the operator actions. A new write path has to
+// be added here on purpose. TestEveryClaimedSaveCarriesItsClaim checks what
+// the precondition holds.
 func TestRunnerWritesOnlyThroughFencedPaths(t *testing.T) {
 	t.Parallel()
 	allowed := map[string][]string{
 		"Save":           {"attempt"},
 		"attempt":        {"mutate"},
-		"mutate":         {"claim", "mutateOperator", "mutateOwned", "releaseClaim"},
+		"mutate":         {"claim", "mutateOperator", "fenced", "releaseClaim"},
+		"fenced":         {"mutateOwned", "deliverCompletions"},
 		"mutateOperator": {"Approve", "Hold", "Release", "preempt"},
 	}
 	files, err := filepath.Glob("*.go")
@@ -327,6 +332,13 @@ func TestRunnerWritesOnlyThroughFencedPaths(t *testing.T) {
 				seen[sel.Sel.Name][fd.Name.Name] = true
 				if !slices.Contains(callers, fd.Name.Name) {
 					t.Errorf("%s: %s calls %s, which only %v may call", fset.Position(call.Pos()), fd.Name.Name, sel.Sel.Name, callers)
+				}
+				// The one Save hands the store the precondition it built from
+				// the claim and the guards (FD-PR1-R5-01): never a literal.
+				if sel.Sel.Name == "Save" {
+					if id, ok := call.Args[len(call.Args)-1].(*ast.Ident); len(call.Args) != 3 || !ok || id.Name != "pre" {
+						t.Errorf("%s: Store.Save must be passed the precondition pre", fset.Position(call.Pos()))
+					}
 				}
 				return true
 			})

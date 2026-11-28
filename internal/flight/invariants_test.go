@@ -31,19 +31,30 @@ package flight
 //	(i) no save is made by a run whose claim (token and epoch) is not the
 //	    stored one, unexpired, at the moment of the save: each save is
 //	    attributed to the claim carried by its context and compared with the
-//	    persisted state;
+//	    persisted state, under the store's lock at the instant of the write
+//	    (after any delay the store took before taking the lock);
 //	(j) a stale claim never renews, releases or displaces a newer lease: a
 //	    late renewal or release leaves the stored flight untouched, and a new
 //	    claim is only ever written over an empty or expired lease;
 //	(k) no flight is committed as Promoted on gate data that is stale at the
-//	    moment of the save (measured at the commit, not at Apply);
-//	(l) every published transition event either matches a committed
-//	    transition or has been retracted by an explicit aborted event (a
-//	    retraction that could not be delivered is the only allowed gap).
+//	    moment of the save (measured at the store's write instant, not at
+//	    Apply and not when the runner called Save);
+//	(l) per attempt ID, the audit trail tells the truth: a completion is
+//	    recorded only for a committed transition; every committed transition
+//	    has a recorded completion or still lists it as pending in the stored
+//	    flight; and every recorded attempt that was not committed has a
+//	    recorded abort (an abort whose own delivery failed is the only allowed
+//	    gap; the attempt then stays unresolved, never a success). "Recorded"
+//	    means what the sink wrote, which includes events it wrote and then
+//	    failed to acknowledge (sealed, then the response timed out).
 //
 // The executor in the model honors the fencing token: a call from a run whose
 // epoch is older than the stored one is refused, as the Executor contract
 // asks.
+//
+// The store can stall before it takes its lock (time passes inside Save with
+// no competing revision), and the sink can record an event and then fail to
+// answer in time.
 //
 // Durations are small and real time and fake time share one scale: a stalled
 // wait advances the fake clock by exactly what its deadline allowed.
@@ -81,6 +92,7 @@ type faultCfg struct {
 	metErr, metStale, metBreach, metStall, metPartial  float64
 	metFuture, jump, sinkSlow, outage                  float64
 	takeover, late, pause, undoStuck                   float64
+	saveDelay, sealLost, completionErr                 float64
 }
 
 func drawFaults(rng *rand.Rand) faultCfg {
@@ -95,6 +107,7 @@ func drawFaults(rng *rand.Rand) faultCfg {
 		metErr: p(0.20), metStale: p(0.20), metBreach: p(0.15), metStall: p(0.03), metPartial: p(0.10),
 		metFuture: p(0.05), jump: p(0.5), sinkSlow: p(0.4), outage: p(0.15),
 		takeover: p(0.02), late: p(1), pause: p(0.15), undoStuck: p(0.06),
+		saveDelay: p(0.12), sealLost: p(0.10), completionErr: p(0.6),
 	}
 }
 
@@ -149,13 +162,16 @@ type invModel struct {
 	led       map[string]*ledger // the audit trail, per flight
 }
 
-// ledger is what the model's sink acknowledged for one flight, per stage.
+// ledger is what the model's sink recorded for one flight, per attempt ID:
+// attempts, completions and aborts it wrote (acknowledged or not), and the
+// aborts the runner tried to deliver.
 type ledger struct {
-	pub, ab, abTry map[Stage]int
+	attempt, done, abort, abortTry map[string]int
+	to                             map[string]Stage
 }
 
 func newLedger() *ledger {
-	return &ledger{pub: map[Stage]int{}, ab: map[Stage]int{}, abTry: map[Stage]int{}}
+	return &ledger{attempt: map[string]int{}, done: map[string]int{}, abort: map[string]int{}, abortTry: map[string]int{}, to: map[string]Stage{}}
 }
 
 func (m *invModel) roll(p float64) bool {
@@ -257,7 +273,7 @@ func (s *invStore) Load(ctx context.Context, id string) (*Flight, error) {
 	return s.Store.Load(ctx, id)
 }
 
-func (s *invStore) Save(ctx context.Context, f *Flight) error {
+func (s *invStore) Save(ctx context.Context, f *Flight, pre Precondition) error {
 	if err := s.fault(); err != nil {
 		s.m.note("save FAILED")
 		return err
@@ -267,13 +283,43 @@ func (s *invStore) Save(ctx context.Context, f *Flight) error {
 	} else {
 		s.m.note("save (no lease)")
 	}
-	// The commit is judged as of this instant; whatever the hook does next
-	// is another runner getting in between the check and the write, which the
-	// revision check must catch.
-	at := s.m.clk.Now()
+	// Time passes inside Save before the store takes its lock (a queue for
+	// the lock, a round trip, a slow disk), with no competing revision: the
+	// lease and the samples may expire here.
+	// Terminal commits are where a delay matters most, so they see it more.
+	p := s.m.cfg.saveDelay
+	if f.Stage.Terminal() {
+		p = min(1, 4*p)
+	}
+	if s.m.roll(p) {
+		// Half the delays are short, on the scale of sample freshness (so
+		// the samples can go stale while the lease holds), half on the scale
+		// of the lease.
+		scale := []time.Duration{2 * invMaxAge, 2 * invLease}[s.m.intn(2)]
+		s.m.clk.Advance(time.Duration(s.m.intn(int(scale))))
+		s.m.mu.Lock()
+		s.m.paused = true
+		s.m.mu.Unlock()
+		cover("store delayed a save before its lock")
+	}
+	// Another runner getting in between the check and the write: the
+	// revision check must catch it.
 	s.m.hook(ctx)
-	s.m.auditSave(ctx, f, at)
-	err := s.Store.Save(ctx, f)
+	// The write is judged at the instant the store makes it, under its lock:
+	// the instant its precondition was checked, or, for a write the store did
+	// not need the time for, the model's clock under the lock. (A straggling
+	// collaborator goroutine may move the shared fake clock at any moment, so
+	// reading it again here could be later than the commit.)
+	c, claimed := claimFrom(ctx)
+	err := s.m.mem.save(ctx, f, pre, func(stored, next *Flight, at time.Time) {
+		if at.IsZero() {
+			at = s.m.clk.Now()
+		}
+		s.m.auditSave(c, claimed, stored, next, at)
+	})
+	if err != nil && (errors.Is(err, ErrLeaseLost) || errors.Is(err, ErrNotEligible)) {
+		cover("store refused a save at its commit point")
+	}
 	if err == nil && f.LeaseToken != "" {
 		s.m.mu.Lock()
 		s.m.seen[claim{f.LeaseToken, f.LeaseEpoch}] = true
@@ -289,15 +335,12 @@ func current(token string, epoch int64, cur *Flight, at time.Time) bool {
 	return token != "" && cur.LeaseToken == token && cur.LeaseEpoch == epoch && at.Before(cur.LeaseExpires)
 }
 
-// auditSave checks invariants (i), (j) and (k) for a save that is about to
-// reach the store: if the revision no longer matches it cannot change
-// anything and there is nothing to check.
-func (m *invModel) auditSave(ctx context.Context, f *Flight, at time.Time) {
-	cur, err := m.mem.Load(context.WithoutCancel(ctx), f.ID)
-	if err != nil || cur.Rev != f.Rev {
-		return
-	}
-	if c, ok := claimFrom(ctx); ok {
+// auditSave checks invariants (i), (j) and (k) for a write the store is
+// making at instant at: cur is the stored flight it replaces (the revision
+// matched) and f the new one. It runs under the store's lock, so it must not
+// call the store.
+func (m *invModel) auditSave(c claim, claimed bool, cur, f *Flight, at time.Time) {
+	if claimed {
 		if !current(c.token, c.epoch, cur, at) {
 			m.fail("(i) a save by claim %s/%d while the stored claim is %q/%d (expires %v, now %v)",
 				c.token, c.epoch, cur.LeaseToken, cur.LeaseEpoch, cur.LeaseExpires.Sub(t0), at.Sub(t0))
@@ -450,17 +493,29 @@ type invSink struct{ m *invModel }
 
 func (x invSink) Emit(ctx context.Context, ev Event) error {
 	if ev.Type == EventFlightTransitionAborted {
-		x.m.ledgerOf(ev.FlightID, func(l *ledger) { l.abTry[ev.To]++ })
+		x.m.ledgerOf(ev.FlightID, func(l *ledger) { l.abortTry[ev.AttemptID]++ })
 	}
-	err := x.emit(ctx, ev)
-	if err == nil && ev.Type == EventFlightTransition {
-		x.m.ledgerOf(ev.FlightID, func(l *ledger) { l.pub[ev.To]++ })
-	}
-	if err == nil && ev.Type == EventFlightTransitionAborted {
-		x.m.ledgerOf(ev.FlightID, func(l *ledger) { l.ab[ev.To]++ })
+	return x.emit(ctx, ev)
+}
+
+// seal records ev in the model's audit trail: from here on it is in the
+// ledger whether or not the caller ever hears so.
+func (m *invModel) seal(ev Event) {
+	m.ledgerOf(ev.FlightID, func(l *ledger) {
+		switch ev.Type {
+		case EventFlightTransition:
+			l.attempt[ev.AttemptID]++
+			l.to[ev.AttemptID] = ev.To
+		case EventFlightTransitionCompleted:
+			l.done[ev.AttemptID]++
+		case EventFlightTransitionAborted:
+			l.abort[ev.AttemptID]++
+		default:
+		}
+	})
+	if ev.Type == EventFlightTransitionAborted {
 		cover("transition retracted by an aborted event")
 	}
-	return err
 }
 
 func (m *invModel) ledgerOf(id string, fn func(*ledger)) {
@@ -500,11 +555,25 @@ func (x invSink) emit(ctx context.Context, ev Event) error {
 		return m.stall(ctx, false)
 	case m.roll(m.cfg.sinkErr):
 		return errors.New("audit sink error")
+	case ev.Type == EventFlightTransitionCompleted && m.roll(m.cfg.completionErr):
+		// Completions alone fail, so pending markers outlive operations and
+		// every later operation runs with one in the record.
+		cover("completion delivery failed")
+		return errors.New("audit sink refused the completion")
+	case m.roll(m.cfg.sealLost):
+		// The ledger seals the event, then the response is held up (a
+		// checkpoint callback, a lost reply) until the caller gives up.
+		m.seal(ev)
+		cover("event sealed, then the response timed out: " + string(ev.Type))
+		return m.simulatedStall(ctx)
 	}
 	if m.roll(m.cfg.sinkSlow) { // slow, but it succeeds
 		cover("slow audit delivery")
 		m.waited(ctx, func(until time.Duration) time.Duration { return time.Duration(m.intn(int(max(1, until)))) })
 	}
+	// The ledger has written the event; whether the caller hears so in time
+	// is another matter.
+	m.seal(ev)
 	if ev.Type == EventFlightTransition && m.roll(m.cfg.pause) {
 		// The process stalls (a GC pause, a suspended VM) for a while after the
 		// delivery was accepted: the clock moves, possibly past the lease and
@@ -516,6 +585,7 @@ func (x invSink) emit(ctx context.Context, ev Event) error {
 		cover("pause during a transition's audit delivery")
 	}
 	if err := ctx.Err(); err != nil {
+		cover("event sealed after its caller gave up")
 		return err // an answer that comes after the caller gave up is no acknowledgement
 	}
 	if ev.Type == EventStepApplying {
@@ -979,30 +1049,46 @@ func (m *invModel) checkRollbackSet(f *Flight, truth []string) {
 	}
 }
 
-// checkTrail asserts (l): the transition events the sink acknowledged, less
-// those it saw retracted, are all backed by committed transitions. Events whose
-// retraction could not be delivered are the only allowed excess. Safety moves
-// may be committed with no event (the audit failed), so fewer events than
-// commits is fine. It is only meaningful when no run is in the middle of
+// checkTrail asserts (l) per attempt ID, against what the sink recorded
+// (acknowledged or not). It is only meaningful when no run is in the middle of
 // publishing, so nested checks skip it.
 func (m *invModel) checkTrail(f *Flight) {
-	committed := map[Stage]int{}
+	committed := map[string]Stage{}
 	for _, h := range f.History {
 		if h.Event == EventTransition {
-			committed[h.To]++
+			committed[h.AttemptID] = h.To
+		}
+	}
+	pending := map[string]bool{}
+	for _, p := range f.PendingCompletions {
+		pending[p.AttemptID] = true
+		if _, ok := committed[p.AttemptID]; !ok {
+			m.fail("(l) %s: a pending completion %s (to %s) for a transition that is not in the history", f.ID, p.AttemptID, p.To)
 		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l := m.led[f.ID]
 	if l == nil {
-		return
+		l = newLedger()
 	}
-	for _, st := range []Stage{StageCanary, StageObserve, StagePromoted, StageRolledBack, StageFailed} {
-		net, lost := l.pub[st]-l.ab[st], l.abTry[st]-l.ab[st]
-		if net < 0 || net > committed[st]+lost {
-			m.violations = append(m.violations, fmt.Sprintf("(l) %s: %d transition events to %s published and %d retracted (%d retractions undelivered), but %d committed",
-				f.ID, l.pub[st], st, l.ab[st], lost, committed[st]))
+	bad := func(format string, args ...any) { m.violations = append(m.violations, fmt.Sprintf(format, args...)) }
+	for id, to := range committed {
+		if l.done[id] == 0 && !pending[id] {
+			bad("(l) %s: the transition to %s (attempt %s) was committed, but no completion was recorded and none is pending", f.ID, to, id)
+		}
+	}
+	for id, n := range l.done {
+		if _, ok := committed[id]; !ok && n > 0 {
+			bad("(l) %s: a completion was recorded for attempt %s (to %s), which was never committed", f.ID, id, l.to[id])
+		}
+	}
+	for id, n := range l.attempt {
+		if _, ok := committed[id]; ok || n == 0 {
+			continue
+		}
+		if l.abort[id] == 0 && l.abortTry[id] <= l.abort[id] {
+			bad("(l) %s: attempt %s (to %s) was recorded %d times and not committed, and no abort was recorded or even tried", f.ID, id, l.to[id], n)
 		}
 	}
 }
@@ -1075,6 +1161,27 @@ func (m *invModel) drain() {
 	if !f.Stage.Terminal() && (pendingRB(f) || n > 0) {
 		m.fail("(h) not recoverable: stage %s marker=%v executor holds %d steps", f.Stage, f.Rollback != nil, n)
 	}
+	m.drainCompletions(f)
+}
+
+// drainCompletions checks the other half of (l): a completion left pending
+// by a faulty run is delivered, and its marker cleared, by the next operation
+// on the flight once the sink behaves, whichever runner makes it (here the
+// last one, which may differ from the run that committed).
+func (m *invModel) drainCompletions(f *Flight) {
+	if len(f.PendingCompletions) == 0 {
+		return
+	}
+	cover("completion left pending until the drain")
+	m.clk.Advance(5 * invLease)
+	run := m.runs[len(m.runs)-1]
+	_, err := run.Resume(context.Background(), m.id, "mchen", "drain")
+	m.trace = append(m.trace, fmt.Sprintf("drain completions -> %v", err))
+	g := m.snapshot(context.Background())
+	if len(g.PendingCompletions) != 0 {
+		m.fail("(l) %s: completions %v still pending after an operation with a healthy sink (%v)", m.id, g.PendingCompletions, err)
+	}
+	m.check(context.Background(), "drain", f, "", err)
 }
 
 // runSeed plays one seed and returns its violations.

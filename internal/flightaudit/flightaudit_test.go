@@ -404,32 +404,68 @@ func TestMalformedIntentIDIsOmittedNotFatal(t *testing.T) {
 	}
 }
 
-// A retracted transition keeps the action and target stage of the transition
-// it retracts but is a failure, so a reader of the trail sees that the move
-// did not take effect.
-func TestAbortedTransitionIsAFailureOfTheSameAction(t *testing.T) {
+// The three transition events of one attempt share the action and target
+// stage of the move and its attempt ID (as the audit request ID), and differ
+// in status: the attempt, published before the commit, is Pending and never
+// reads as a success; the completion, published after the commit, is
+// Success; the abort is Failure. (FD-PR1-R5-02)
+func TestTransitionAttemptCompletionAndAbort(t *testing.T) {
 	t.Parallel()
 	s, _ := newSink(t, nil)
+	const id = "0123456789abcdef0123456789abcdef"
 	for to, want := range map[flight.Stage]audit.Action{
 		flight.StagePromoted:   audit.ActionFlightPromote,
 		flight.StageRolledBack: audit.ActionFlightRollback,
 		flight.StageObserve:    audit.ActionFlightStage,
 	} {
-		commit := sample(flight.EventFlightTransition)
-		commit.From, commit.To = flight.StageObserve, to
-		abort := commit
-		abort.Type, abort.Err = flight.EventFlightTransitionAborted, "not committed: lease lost"
-		c, err := s.Map(commit)
-		if err != nil {
-			t.Fatal(err)
+		ev := sample(flight.EventFlightTransition)
+		ev.From, ev.To, ev.AttemptID, ev.Err = flight.StageObserve, to, id, ""
+		statuses := map[flight.EventType]audit.Status{
+			flight.EventFlightTransition:          audit.StatusPending,
+			flight.EventFlightTransitionCompleted: audit.StatusSuccess,
+			flight.EventFlightTransitionAborted:   audit.StatusFailure,
 		}
-		a, err := s.Map(abort)
-		if err != nil {
-			t.Fatalf("%s: %v", to, err)
+		for typ, status := range statuses {
+			e := ev
+			e.Type = typ
+			if typ == flight.EventFlightTransitionAborted {
+				e.Err = "not committed: lease lost"
+			}
+			ae, err := s.Map(e)
+			if err != nil {
+				t.Fatalf("%s %s: %v", to, typ, err)
+			}
+			if err := audit.Validate(ae); err != nil {
+				t.Fatalf("%s %s: %v", to, typ, err)
+			}
+			if ae.Action != want || ae.Status != status || ae.Correlation.RequestID != id || ae.Correlation.FlightStage != string(to) ||
+				!strings.Contains(ae.Message, "attempt "+id) || !strings.Contains(ae.Message, "(observe to "+string(to)+")") {
+				t.Fatalf("%s %s: %+v", to, typ, ae)
+			}
 		}
-		if a.Action != want || a.Action != c.Action || a.Status != audit.StatusFailure || c.Status != audit.StatusSuccess ||
-			a.Correlation.FlightStage != string(to) || !strings.Contains(a.Message, "aborted") || !strings.Contains(a.Message, "not committed") {
-			t.Fatalf("%s: %+v", to, a)
+		e := ev
+		e.Type = flight.EventFlightTransitionAborted
+		e.Err = "not committed: lease lost"
+		a, _ := s.Map(e)
+		if !strings.Contains(a.Message, "aborted") || !strings.Contains(a.StatusDetail, "not committed") {
+			t.Fatalf("%s: abort %+v", to, a)
 		}
+		p, _ := s.Map(ev)
+		if !strings.Contains(p.Message, "not committed yet") {
+			t.Fatalf("%s: attempt message %q", to, p.Message)
+		}
+	}
+	// Only a well-formed attempt ID on a transition event becomes the request ID.
+	for _, bad := range []string{"", "short", "0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef0123456789abcdeg"} {
+		ev := sample(flight.EventFlightTransitionCompleted)
+		ev.AttemptID = bad
+		if ae, err := s.Map(ev); err != nil || ae.Correlation.RequestID != "" {
+			t.Fatalf("%q: %v %q", bad, err, ae.Correlation.RequestID)
+		}
+	}
+	ev := sample(flight.EventFlightHeld)
+	ev.AttemptID = id
+	if ae, err := s.Map(ev); err != nil || ae.Correlation.RequestID != "" || strings.Contains(ae.Message, "attempt") {
+		t.Fatalf("a non-transition event took an attempt ID: %v %+v", err, ae.Correlation)
 	}
 }

@@ -161,7 +161,7 @@ func TestStartInvalidPlanFails(t *testing.T) {
 	// Corrupt the stored flight (as a bad migration might).
 	stored := r.load(f.ID)
 	stored.Plan[0].Target = ""
-	if err := r.store.Save(bg, stored); err != nil {
+	if err := r.store.Save(bg, stored, Precondition{}); err != nil {
 		t.Fatal(err)
 	}
 	err := r.runner.Start(bg, f.ID, "mchen", "go")
@@ -930,7 +930,7 @@ type conflictStore struct {
 	err      error
 }
 
-func (c *conflictStore) Save(ctx context.Context, f *Flight) error {
+func (c *conflictStore) Save(ctx context.Context, f *Flight, pre Precondition) error {
 	if c.err != nil {
 		return c.err
 	}
@@ -938,7 +938,7 @@ func (c *conflictStore) Save(ctx context.Context, f *Flight) error {
 		c.failures--
 		return ErrConflict
 	}
-	return c.Store.Save(ctx, f)
+	return c.Store.Save(ctx, f, pre)
 }
 
 func TestMemoryStore(t *testing.T) {
@@ -948,7 +948,7 @@ func TestMemoryStore(t *testing.T) {
 	if _, err := s.Load(bg, f.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	if err := s.Save(bg, f); !errors.Is(err, ErrNotFound) {
+	if err := s.Save(bg, f, Precondition{}); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 	if err := s.Create(bg, f); err != nil || f.Rev != 1 {
@@ -960,11 +960,11 @@ func TestMemoryStore(t *testing.T) {
 	a, _ := s.Load(bg, f.ID)
 	b, _ := s.Load(bg, f.ID)
 	a.Title = "A"
-	if err := s.Save(bg, a); err != nil || a.Rev != 2 {
+	if err := s.Save(bg, a, Precondition{}); err != nil || a.Rev != 2 {
 		t.Fatalf("save: %v", err)
 	}
 	b.Title = "B"
-	if err := s.Save(bg, b); !errors.Is(err, ErrConflict) {
+	if err := s.Save(bg, b, Precondition{}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale save: %v", err)
 	}
 	c, _ := s.Load(bg, f.ID)
@@ -977,7 +977,7 @@ func TestMemoryStore(t *testing.T) {
 	g, _ := New(func() Spec { sp := testSpec(); sp.ID = "FLT-1"; return sp }(), t0)
 	_ = s.Create(bg, g)
 	g.Stage = StageCanary
-	_ = s.Save(bg, g)
+	_ = s.Save(bg, g, Precondition{})
 	list, err := s.ListByStage(bg, StageDraft, StageCanary)
 	if err != nil || len(list) != 2 || list[0].ID != "FLT-1" {
 		t.Fatalf("list: %v %v", list, err)
@@ -993,7 +993,7 @@ func TestMemoryStore(t *testing.T) {
 	if _, err := s.Load(ctx, f.ID); err == nil {
 		t.Fatal("canceled load")
 	}
-	if err := s.Save(ctx, f); err == nil {
+	if err := s.Save(ctx, f, Precondition{}); err == nil {
 		t.Fatal("canceled save")
 	}
 	if _, err := s.ListByStage(ctx, StageDraft); err == nil {

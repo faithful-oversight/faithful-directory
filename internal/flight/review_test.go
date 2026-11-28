@@ -655,7 +655,7 @@ func TestNextClaimClearsStalePreemptRequest(t *testing.T) {
 	r, f := startedRig(t, nil)
 	stored := r.load(f.ID)
 	stored.PreemptBy = "sam"
-	if err := r.store.Save(bg, stored); err != nil {
+	if err := r.store.Save(bg, stored, Precondition{}); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := r.runner.Watch(bg, f.ID); err != nil || out != OutcomeEligible {
@@ -907,7 +907,7 @@ func TestLeaseEpochOverflowIsRefused(t *testing.T) {
 	r, f := startedRig(t, nil)
 	stored := r.load(f.ID)
 	stored.LeaseEpoch = math.MaxInt64
-	if err := r.store.Save(bg, stored); err != nil {
+	if err := r.store.Save(bg, stored, Precondition{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := r.runner.claim(bg, f.ID); !errors.Is(err, ErrInvalid) {

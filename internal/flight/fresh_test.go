@@ -418,7 +418,7 @@ func TestStoreLoadFailureAtEveryPoint(t *testing.T) {
 			if call == "resume-promote" {
 				stored := r.load(f.ID)
 				stored.Promoting = true
-				if err := r.store.Save(bg, stored); err != nil {
+				if err := r.store.Save(bg, stored, Precondition{}); err != nil {
 					t.Fatal(err)
 				}
 			}

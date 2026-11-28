@@ -120,20 +120,31 @@ var shapes = map[flight.EventType]shape{
 	flight.EventMetricsFailed:      {audit.ActionFlightGate, audit.StatusFailure, audit.SeverityMedium, "flight.metrics.failed"},
 }
 
+// shapeFor maps an event. The three transition events share the action of
+// the target stage and differ in status: the attempt, published before the
+// commit, is Pending (it is not evidence that the move happened); the
+// completion, published after the commit, is Success; the abort is Failure.
+// All three carry the attempt ID, so a reader resolves each attempt.
 func shapeFor(ev flight.Event) (shape, bool) {
-	if ev.Type == flight.EventFlightTransition {
+	switch ev.Type {
+	case flight.EventFlightTransition:
+		sh := transitionShape(ev.To)
+		sh.status, sh.label = audit.StatusPending, "flight transition attempted (not committed yet)"
+		return sh, true
+	case flight.EventFlightTransitionCompleted:
 		return transitionShape(ev.To), true
-	}
-	if ev.Type == flight.EventFlightTransitionAborted {
-		// The retraction of a transition event: the same action and target
-		// stage as the event it retracts, but a failure, so a reader of the
-		// trail sees that the move did not take effect.
+	case flight.EventFlightTransitionAborted:
 		sh := transitionShape(ev.To)
 		sh.status, sh.severity, sh.label = audit.StatusFailure, audit.SeverityMedium, "flight transition aborted (not committed)"
 		return sh, true
+	default:
+		sh, ok := shapes[ev.Type]
+		return sh, ok
 	}
-	sh, ok := shapes[ev.Type]
-	return sh, ok
+}
+
+func isTransition(t flight.EventType) bool {
+	return t == flight.EventFlightTransition || t == flight.EventFlightTransitionCompleted || t == flight.EventFlightTransitionAborted
 }
 
 func transitionShape(to flight.Stage) shape {
@@ -218,8 +229,11 @@ func message(sh shape, ev flight.Event, note string) string {
 	if len(ev.Gates) > 0 {
 		msg += " [" + gateSummary(ev.Gates) + "; decision " + string(ev.Decision) + "]"
 	}
-	if ev.Type == flight.EventFlightTransition || ev.Type == flight.EventFlightTransitionAborted {
+	if isTransition(ev.Type) {
 		msg += fmt.Sprintf(" (%s to %s)", ev.From, ev.To)
+		if ev.AttemptID != "" {
+			msg += ", attempt " + ev.AttemptID
+		}
 	}
 	return clean(msg)
 }
@@ -272,7 +286,7 @@ func (s *Sink) Map(ev flight.Event) (audit.Event, error) {
 		Actor(actor).
 		Target(audit.Target{Type: audit.TargetFlight, UID: ev.FlightID, Name: ev.FlightID, Directory: "internal"}).
 		Authz(authz).
-		Correlate(audit.Correlation{CorrelationUID: correlationID(ev), FlightID: ev.FlightID, FlightStage: stage}).
+		Correlate(audit.Correlation{CorrelationUID: correlationID(ev), FlightID: ev.FlightID, FlightStage: stage, RequestID: attemptRef(ev)}).
 		Severity(sh.severity)
 	if src != nil {
 		b.Source(*src)
@@ -286,6 +300,16 @@ func (s *Sink) Map(ev flight.Event) (audit.Event, error) {
 		return audit.Event{}, fmt.Errorf("flightaudit: mapping %s: %w", ev.Type, err)
 	}
 	return out, nil
+}
+
+// attemptRef is the audit request ID of a transition event: its attempt ID,
+// which the attempt, its completion and any abort share. Other events, and an
+// attempt ID that is not the 32 hex digits flight.AttemptID makes, carry none.
+func attemptRef(ev flight.Event) string {
+	if !isTransition(ev.Type) || len(ev.AttemptID) != 32 || strings.Trim(ev.AttemptID, "0123456789abcdef") != "" {
+		return ""
+	}
+	return ev.AttemptID
 }
 
 func firstNonEmpty(a, b string) string {

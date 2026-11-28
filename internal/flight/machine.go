@@ -388,10 +388,17 @@ func (e *Engine) transitionPreauthorized(ctx context.Context, f *Flight, to Stag
 	return e.commit(ctx, f, to, actor, reason)
 }
 
+// commit publishes the attempt of the transition and installs it into f,
+// together with the pending completion that the caller emits once f is
+// persisted (the Runner does; see Completion). A forward move whose attempt
+// was not acknowledged is not installed, and its error is an *attemptError,
+// because a failed or timed-out delivery may still have been recorded.
 func (e *Engine) commit(ctx context.Context, f *Flight, to Stage, actor, reason string) error {
 	now := e.clock.Now()
+	id := AttemptID(f, f.Stage, to)
 	n := f.Clone()
-	n.History = append(n.History, Transition{Event: EventTransition, From: f.Stage, To: to, At: now, Actor: actor, Reason: reason})
+	n.History = append(n.History, Transition{Event: EventTransition, From: f.Stage, To: to, At: now, Actor: actor, Reason: reason, AttemptID: id})
+	n.PendingCompletions = append(n.PendingCompletions, Completion{AttemptID: id, From: f.Stage, To: to, Actor: actor, Reason: reason})
 	n.Stage, n.UpdatedAt = to, now
 	switch to {
 	case StageObserve:
@@ -402,9 +409,25 @@ func (e *Engine) commit(ctx context.Context, f *Flight, to Stage, actor, reason 
 		// No stage-specific bookkeeping.
 	}
 	ev := eventFor(EventFlightTransition, f, now)
-	ev.To, ev.Actor, ev.Reason = to, actor, reason
-	return e.finish(ctx, f, n, ev, isSafetyMove(to))
+	ev.To, ev.Actor, ev.Reason, ev.AttemptID = to, actor, reason, id
+	err := e.finish(ctx, f, n, ev, isSafetyMove(to))
+	if err != nil && !isSafetyMove(to) {
+		return &attemptError{attempt: n.History[len(n.History)-1], err: err}
+	}
+	return err
 }
+
+// attemptError is the failed delivery of a forward transition's attempt. The
+// move was not installed, but the sink may have recorded the attempt (it
+// failed or timed out after writing), so whoever drops the move must retract
+// it. It wraps the sink error (ErrSink).
+type attemptError struct {
+	attempt Transition
+	err     error
+}
+
+func (e *attemptError) Error() string { return e.err.Error() }
+func (e *attemptError) Unwrap() error { return e.err }
 
 // finish publishes the event and installs next into f. Forward moves fail
 // closed (no event, no change); safety moves are installed regardless.
