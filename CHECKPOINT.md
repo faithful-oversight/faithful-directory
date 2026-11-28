@@ -2,7 +2,7 @@
 
 Read this first when resuming work. Update it before ending any session.
 
-- Updated: 2026-11-27 (Claude, main session)
+- Updated: 2026-11-28 (Claude, main session)
 - Phase: **0—foundation** ([plan](docs/engineering/phase-0-plan.md))
 - Branch: `claude/phase-0-foundation`; pull request target **`integration/v1`** (created from `main` at `c0c074c`).
 - CI: workflows are committed but gated by the repository variable `FD_CI_ENABLED`; they do not run until Filip sets it to `true`.
@@ -30,7 +30,7 @@ Convergence rule for further rounds: stop reviewing a component once a round fin
 ## Next
 
 1. Rounds 1 to 5 are closed (no Critical or High in round 5; every finding is fixed, see the dispositions tables).
-2. **PR #1 is open** (https://github.com/faithful-oversight/faithful-directory/pull/1): `claude/phase-0-foundation` → `integration/v1`. ChatGPT reviewed it four times (workspace PRs #107, #109, #111 and #113), and every finding is fixed; see the [dispositions](docs/reviews/2026-11-26-chatgpt-review-pr1.md). The flight invariant test now runs several runners against one store, with 0 violations across 8,300 seeds. The local check at `c20bced` gave 33 PASS, 4 SKIP, and the expected sign-off (`dco`) FAIL. Next: ChatGPT's fifth review, then Filip squash-merges. Phase 1 executors must honor `FencingToken`.
+2. **PR #1 is open** (https://github.com/faithful-oversight/faithful-directory/pull/1): `claude/phase-0-foundation` → `integration/v1`. ChatGPT reviewed it five times (workspace PRs #107, #109, #111, #113 and #115), and every finding is fixed; see the [dispositions](docs/reviews/2026-11-26-chatgpt-review-pr1.md). Store-side commit preconditions are in, and every claiming flight event follows the attempt, completion and abort pattern. The local check at `c5ea499` gave 33 PASS, 4 SKIP, and the expected sign-off (`dco`) FAIL. Next: ChatGPT's sixth review, then Filip squash-merges. Phase 1 executors must honor `FencingToken`, and Phase 1 durable stores must evaluate the `Precondition` inside their transaction.
 3. **Sign-off trailers (decided by Filip, 2026-11-26): squash-merge.** Pull requests into `integration/v1` are squash-merged; the PR body ends with `Signed-off-by: Claude <noreply@anthropic.com>`, so the single squashed commit carries the trailer. History on this branch is not rewritten; the local `claude/phase-0-foundation-signed` copy can be deleted.
 4. After PR #1: build org repos `faithful-oversight/repo-template` (template: license, AGENTS.md and CLAUDE.md, gated pipeline, lint configs) and `faithful-oversight/.github` (org-wide SECURITY, CONTRIBUTING, conduct, issue and PR templates) from this repository's files. Filip has a `fo-new-repo` phone script for per-repo settings.
 5. Phase 1: run a domain-controller test of accent and digit folding (R4-1, R5-6) and the deferred R3-18 and R3-19, then the directory read core per the [roadmap](docs/roadmap.md).
