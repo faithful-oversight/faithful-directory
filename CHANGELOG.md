@@ -43,6 +43,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- `AGENTS.md` names the assistant roles: Claude builds and fixes, and ChatGPT and Grok are independent reviewers. Finding IDs carry a reviewer prefix (`R` for ChatGPT, `G` for Grok).
 - Cleanup from the first full pipeline run: Windows-portable server tests (signal test moved to a Unix-only file), lint findings fixed across the core packages, REUSE annotations for `go.mod` and the Cedar golden files, Markdown code-fence languages, Vale wording and vocabulary fixes, and CI now also runs on pushes to `integration/**`.
 - `scripts/check.sh` reports a stage that skipped its tool or network host as `SKIP`, never `PASS`.
 - Audit schema revision 6 defines the `privacy.escapes` kinds. `secrets.trusted_dirs` allows symlinked secret and key files, as Kubernetes and certbot create them, inside trusted directories.
