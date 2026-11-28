@@ -259,7 +259,7 @@ CEF escapes header fields (`\\`, `\|`) and extension values (`\\`, `\=`, line br
 
 ## 8. Failure behavior
 
-The ledger fails closed: if it cannot record an event, the caller must not perform the action.
+The ledger fails closed for forward work: if it cannot record an event, the caller must not perform the action that event describes. A safety action that undoes or contains a change already made, such as a rollback or a hold, is the exception. It still proceeds when the ledger cannot record its event, and the caller returns the ledger's error alongside the safety action's result. Refusing a rollback because the audit sink is down would leave the unaudited change in place, which is worse than an audit gap that is reported. The flight runner implements this rule and its invariant test checks it. See `internal/flight/doc.go` and the attempt, completion and abort rules in [audit events, section 4.1](audit-events.md#41-flight-attempts-completions-and-aborts).
 
 | Situation | Behavior |
 |-----------|----------|
@@ -287,7 +287,7 @@ Each record is written with a single write call followed by `fsync`, and the fil
 4. **An attacker who holds the pseudonymization key** can confirm guesses of personal values and, on full-form events, forge personal fields consistently. They cannot change anything the verification form covers without the signing key once a checkpoint covers it.
 5. **Omission.** Nothing detects an action that was never logged. Fail-closed writes make a skipped log a skipped action, but only for code paths that call `Append`.
 6. **Metadata.** Event sizes, counts and timing are visible. Event `time` is as honest as the host clock; checkpoint times are signed by the writer's clock, not a trusted time source.
-7. **Denial of service.** Anyone who can fill the disk or lock the files stops the ledger. It fails closed, so this stops audited actions rather than hiding them.
+7. **Denial of service.** Anyone who can fill the disk or lock the files stops the ledger. It fails closed for forward work, so this stops new audited actions rather than hiding them. Safety actions such as a rollback or a hold still proceed, and the ledger error is reported with them (section 8).
 
 The ledger does not hide the existence of personal data in the full form; protect the files and exports with the controls in [audit events](audit-events.md) section 5.
 

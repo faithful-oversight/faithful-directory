@@ -240,8 +240,12 @@ func (l *Ledger) CheckpointErr() error {
 }
 
 // Append validates e, chains it, and persists it. It returns the sealed
-// event. If it returns an error the event was not recorded, and the caller
-// must abort the action it describes (fail closed).
+// event. If it returns an error the event was not recorded. Forward work must
+// then fail closed: the caller must not perform the action the event
+// describes. A safety action that undoes or contains a change already made
+// (a rollback or a hold) is the exception: it still proceeds, and the caller
+// returns this error beside its result (see docs/architecture/audit-ledger.md
+// section 8 and internal/flight/doc.go).
 //
 // The event is serialized exactly once. That text is parsed back with the
 // strict reader, the hash is computed from what was parsed, and the stored

@@ -44,8 +44,11 @@
 //     redacted at Build; Validate refuses any event whose strings match a
 //     secret pattern, and its errors never quote values. Fingerprints are
 //     keyed and domain-separated from pseudonyms.
-//   - Fail closed. If Append returns an error the event was not recorded and
-//     the caller must abort the action. After a store write fails the ledger
+//   - Fail closed for forward work. If Append returns an error the event was
+//     not recorded and the caller must not perform the action. A safety action
+//     that undoes or contains a change already made (a rollback or a hold)
+//     still proceeds, and the caller returns the error beside its result; see
+//     docs/architecture/audit-ledger.md section 8. After a store write fails the ledger
 //     refuses all further appends until it is reopened (and so re-verified).
 //     Too many events without a checkpoint also stops appends
 //     (Config.MaxUnanchored).

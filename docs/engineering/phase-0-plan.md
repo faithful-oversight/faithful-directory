@@ -1,7 +1,7 @@
 # Phase 0 plan and team contracts
 
 - Status: **[IN PROGRESS]** started 2026-11-22. Progress is tracked in [CHECKPOINT.md](../../CHECKPOINT.md).
-- Scope (Filip, 2026-11-22): start thorough code development in this private repository; build an extremely robust pull request and `main` pipeline that is committed but **does not run yet** (private Actions minutes are used up and the repository is not public); verbose audit logging that meets the baseline of the ten most common compliance frameworks.
+- Scope (Filip, 2026-11-22): start thorough code development in this private repository; build an extremely robust pull request and `main` pipeline that is committed but **does not run yet** (private Actions minutes are used up and the repository is not public); verbose audit logging designed to meet the baseline of the ten most common compliance frameworks (Filip's goal). **What phase 0 delivers toward that goal** is sealed-ledger primitives, draft control mappings and retention calculations (`internal/audit/compliance_controls.go`, where every control is marked unverified). Whether the controls are met at run time is **[UNVERIFIED]**. That needs four things: the ledger wired into the server independently of the log level, checkpoint anchors that leave the host, SIEM delivery with retry, and retention and legal hold that are enforced rather than calculated.
 
 ## Team
 
