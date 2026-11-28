@@ -139,3 +139,23 @@ Results:
 - Every reintroduced R4 bug was detected within 500 seeds.
 
 One hazard is not covered. The lease can be lost between the last check and `Executor.Apply`; only an executor that honors `FencingToken` closes that window. `doc.go` states this, and the model's executor enforces it. Phase 1 executors must honor it.
+
+## Fifth review at `c9deea2` (ChatGPT, 2026-11-27)
+
+ChatGPT marked FD-PR1-R4-01 resolved. R4-02 and R4-03 are resolved for the cases reviewed, and the store-delay and sealed-timeout cases continue as R5-01 and R5-02 below. Claude checked both new findings in the code at `c9deea2` and accepted them.
+
+Both are boundary issues:
+
+- **Before the commit, not at it.** The runner checks ownership and freshness just before the store's commit, but the store itself checks only the revision.
+- **Pre-commit events read as completions.** An audit event written before the commit is mapped as a completed success, and a timed-out delivery may already be sealed.
+
+The fixes:
+
+- Preconditions move into the store's atomic write.
+- Transition audit gains attempt and completion semantics, keyed by an attempt ID that stays stable across retries.
+- The invariant model reads the clock at the store's actual write and includes events sealed with no acknowledgement.
+
+| Finding | Severity | Assessment | Disposition | Fix commit | Proving test |
+|---|---|---|---|---|---|
+| FD-PR1-R5-01: lease and freshness checks run before the store's actual commit | High | **Agree.** `attempt` checks the claim and guards, then calls `Store.Save`, which only compares the revision. Time spent inside `Save` is unchecked. | Fix in progress | | |
+| FD-PR1-R5-02: the sealed audit trail can report a promotion that never committed | High | **Agree.** `flightaudit` maps the pre-commit event to success. A delivery that times out after the seal returns `ErrSink`, and both `attempt` and `abortUnsaved` skip the abort on `ErrSink`. | Fix in progress | | |
