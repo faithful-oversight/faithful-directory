@@ -164,6 +164,18 @@ type invModel struct {
 	ended     bool // the flight reached a terminal stage; the next step starts another
 	seen      map[claim]bool
 	led       map[string]*ledger // the audit trail, per flight
+
+	backlog bool    // while set, completions and aborts fail slowly (the churn op)
+	lat     latency // the running top-level operation's audit waits (m, n)
+}
+
+// latency measures, for the running top-level operation, how long it waited
+// on the audit sink before its first gate sample and before its first
+// rollback progress (a rollback marker, an undo, the flight stopped).
+type latency struct {
+	active, sampled, progressed bool
+	claimed                     bool // the operation wrote its own claim
+	preSample, preRB, doneWait  time.Duration
 }
 
 // ledger is what the model's sink recorded for one flight, per attempt ID:
@@ -228,8 +240,8 @@ func (m *invModel) note(format string, args ...any) {
 
 // stall simulates a wait that lasts until ctx's deadline: the fake clock moves
 // by what the deadline allowed, then the call blocks (or returns when ctx ends).
-func (m *invModel) stall(ctx context.Context, honoring bool) error {
-	m.waited(ctx, func(until time.Duration) time.Duration { return until })
+func (m *invModel) stall(ctx context.Context, honoring bool, kind string) error {
+	m.account(kind, m.waited(ctx, func(until time.Duration) time.Duration { return until }))
 	if honoring {
 		<-ctx.Done()
 		return ctx.Err()
@@ -242,18 +254,63 @@ func (m *invModel) stall(ctx context.Context, honoring bool) error {
 // share (chosen by how) of the time left until its deadline. A call whose
 // caller has already given up (its context ended) takes no more of the
 // caller's time, so a late goroutine cannot jump the clock under later work.
-func (m *invModel) waited(ctx context.Context, how func(untilDeadline time.Duration) time.Duration) {
+func (m *invModel) waited(ctx context.Context, how func(untilDeadline time.Duration) time.Duration) time.Duration {
 	dl, ok := ctx.Deadline()
 	if !ok || ctx.Err() != nil {
+		return 0
+	}
+	d := max(0, how(time.Until(dl)))
+	m.clk.Advance(d)
+	return d
+}
+
+// account adds a wait on the audit sink (kind is "" for a wait that is not
+// on the sink, "done" for a completion's delivery, anything else for other
+// events) to the latency measures of the running top-level operation
+// (invariants m, n and o).
+func (m *invModel) account(kind string, d time.Duration) {
+	if kind == "" || d <= 0 {
 		return
 	}
-	m.clk.Advance(max(0, how(time.Until(dl))))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.lat.active || m.depth > 0 {
+		return
+	}
+	if kind == "done" {
+		m.lat.doneWait += d
+	}
+	if !m.lat.sampled {
+		m.lat.preSample += d
+	}
+	if !m.lat.progressed {
+		m.lat.preRB += d
+	}
+}
+
+// markSample and markProgress note the first gate sample and the first
+// rollback progress of the running top-level operation.
+func (m *invModel) markSample() {
+	m.mu.Lock()
+	if m.lat.active && m.depth == 0 {
+		m.lat.sampled = true
+	}
+	m.mu.Unlock()
+}
+
+func (m *invModel) markProgress() {
+	m.mu.Lock()
+	if m.lat.active && m.depth == 0 && !m.lat.progressed {
+		m.lat.progressed = true
+		cover("rollback progress measured")
+	}
+	m.mu.Unlock()
 }
 
 // simulatedStall is a wait that uses up the whole allowance of ctx's deadline
 // in fake time and then fails, without blocking in real time.
-func (m *invModel) simulatedStall(ctx context.Context) error {
-	m.waited(ctx, func(until time.Duration) time.Duration { return until })
+func (m *invModel) simulatedStall(ctx context.Context, kind string) error {
+	m.account(kind, m.waited(ctx, func(until time.Duration) time.Duration { return until }))
 	return errors.New("stalled (simulated)")
 }
 
@@ -354,6 +411,22 @@ func current(token string, epoch int64, cur *Flight, at time.Time) bool {
 // matched) and f the new one. It runs under the store's lock, so it must not
 // call the store.
 func (m *invModel) auditSave(c claim, claimed bool, cur, f *Flight, at time.Time) {
+	if f.LeaseToken != "" && f.LeaseEpoch == cur.LeaseEpoch+1 {
+		m.mu.Lock()
+		if m.lat.active && m.depth == 0 {
+			m.lat.claimed = true
+		}
+		m.mu.Unlock()
+	}
+	if cur.PreemptBy != "" && f.PreemptBy == "" && f.Rollback == nil && f.Stage != StageRolledBack && f.Stage != StageFailed {
+		m.fail("(p) the rollback request by %s was cleared without being carried out (stage %s)", cur.PreemptBy, f.Stage)
+	}
+	if cur.PreemptBy != "" && f.Stage != cur.Stage && !isSafetyMove(f.Stage) {
+		m.fail("(r) a forward move %s -> %s was committed while a rollback request by %s was recorded", cur.Stage, f.Stage, cur.PreemptBy)
+	}
+	if f.Rollback != nil && cur.Rollback == nil || f.Stage.Terminal() && f.Stage != StagePromoted && !cur.Stage.Terminal() {
+		m.markProgress() // a rollback marker, or a flight stopped as RolledBack or Failed
+	}
 	if claimed {
 		if !current(c.token, c.epoch, cur, at) {
 			m.fail("(i) a save by claim %s/%d while the stored claim is %q/%d (expires %v, now %v)",
@@ -430,6 +503,7 @@ func (x invExec) Apply(ctx context.Context, s Step) error {
 
 func (x invExec) Rollback(ctx context.Context, s Step) error {
 	m := x.m
+	m.markProgress()
 	m.tick()
 	m.hook(ctx)
 	if m.fenced(ctx) {
@@ -453,6 +527,9 @@ func (x invExec) Rollback(ctx context.Context, s Step) error {
 
 func (x invExec) Verify(ctx context.Context, s Step) (bool, error) {
 	m := x.m
+	if f, err := m.mem.Load(context.WithoutCancel(ctx), m.id); err == nil && f.Rollback != nil {
+		m.markProgress() // a rollback's read-back
+	}
 	m.tick()
 	m.hook(ctx)
 	if m.roll(m.cfg.verifyErr) {
@@ -473,11 +550,12 @@ func (x invMetrics) Samples(ctx context.Context, _ []string) ([]Sample, error) {
 	now := m.clk.Now()
 	m.note("metrics read begin")
 	defer m.note("metrics read end")
+	m.markSample()
 	if m.inOutage() {
-		return nil, m.simulatedStall(ctx)
+		return nil, m.simulatedStall(ctx, "")
 	}
 	if m.roll(m.cfg.metStall) {
-		return nil, m.stall(ctx, m.intn(2) == 0)
+		return nil, m.stall(ctx, m.intn(2) == 0, "")
 	}
 	m.waited(ctx, func(until time.Duration) time.Duration {
 		return min(until, time.Duration(m.intn(int(invMetricsTO/2)+1)))
@@ -558,35 +636,57 @@ func (x invSink) emit(ctx context.Context, ev Event) error {
 		<-burst
 		return errors.New("late answer")
 	}
+	// An evaluation's own events mark the first evaluation (it may have had
+	// no sample: a read still outstanding), and a move into RolledBack or
+	// Failed marks the rollback's progress: their waits are part of the
+	// safety work, not a replay ahead of it.
+	switch {
+	case ev.Type == EventMetricsFailed || ev.Type == EventGatesEvaluated:
+		m.markSample()
+	case ev.Type == EventFlightTransition && (ev.To == StageRolledBack || ev.To == StageFailed),
+		ev.Type == EventRollbackStarted, ev.Type == EventRollbackVerified, ev.Type == EventRollbackUnverified,
+		ev.Type == EventStepRolledBack, ev.Type == EventStepIrreversible:
+		m.markProgress() // the rollback's own work
+	default:
+	}
+	m.mu.Lock()
+	backlog := m.backlog
+	m.mu.Unlock()
+	kind := claimKinds[ev.Type][1]
+	wk := kind // what the wait is accounted as
+	if wk == "" {
+		wk = "audit"
+	}
 	switch {
 	case m.inOutage():
-		return m.simulatedStall(ctx)
+		return m.simulatedStall(ctx, wk)
 	case m.roll(m.cfg.sinkStallHonor):
-		return m.stall(ctx, true)
+		return m.stall(ctx, true, wk)
 	case m.roll(m.cfg.sinkStallIgnore):
-		return m.stall(ctx, false)
+		return m.stall(ctx, false, wk)
 	case m.roll(m.cfg.sinkErr):
 		return errors.New("audit sink error")
-	case claimKinds[ev.Type][1] == "done" && m.roll(m.cfg.completionErr):
-		// Completions alone fail, so pending markers outlive operations and
-		// every later operation runs with one in the record.
-		cover("completion delivery failed")
-		return errors.New("audit sink refused the completion")
-	case claimKinds[ev.Type][1] == "abort" && m.roll(m.cfg.abortErr):
-		// Aborts alone fail, so a retraction has to be kept by the runner
-		// and written into the record for later delivery.
-		cover("abort delivery failed")
-		return errors.New("audit sink refused the abort")
+	case (kind == "done" || kind == "abort") && (backlog || m.roll(map[string]float64{"done": m.cfg.completionErr, "abort": m.cfg.abortErr}[kind])):
+		// Completions and aborts alone fail, so the record owes the trail
+		// events that outlive operations. Half the failures take the whole
+		// wait the caller allows (a slow, failing retry), as in the review's
+		// reproduction; while a backlog is being built, all of them fail.
+		cover(kind + " delivery failed")
+		if backlog || m.intn(2) == 0 {
+			cover("slow failing " + kind + " delivery")
+			return m.simulatedStall(ctx, wk)
+		}
+		return errors.New("audit sink refused the " + kind)
 	case m.roll(m.cfg.sealLost):
 		// The ledger seals the event, then the response is held up (a
 		// checkpoint callback, a lost reply) until the caller gives up.
 		m.seal(ev)
 		cover("event sealed, then the response timed out: " + string(ev.Type))
-		return m.simulatedStall(ctx)
+		return m.simulatedStall(ctx, wk)
 	}
 	if m.roll(m.cfg.sinkSlow) { // slow, but it succeeds
 		cover("slow audit delivery")
-		m.waited(ctx, func(until time.Duration) time.Duration { return time.Duration(m.intn(int(max(1, until)))) })
+		m.account(wk, m.waited(ctx, func(until time.Duration) time.Duration { return time.Duration(m.intn(int(max(1, until)))) }))
 	}
 	// The ledger has written the event; whether the caller hears so in time
 	// is another matter.
@@ -689,13 +789,65 @@ func (m *invModel) step() {
 	m.mu.Unlock()
 	m.lateActions(ctx)
 	pre := m.snapshot(ctx)
+	m.mu.Lock()
+	m.lat = latency{active: true}
+	m.mu.Unlock()
 	out, err := m.exec(ctx, m.runs[m.intn(len(m.runs))], op)
 	cancel()
 	m.mu.Lock()
 	m.cancel = nil
+	lat := m.lat
+	m.lat = latency{}
+	overtaken := m.tookOver || m.paused
 	m.mu.Unlock()
 	m.trace = append(m.trace, fmt.Sprintf("%s -> %q %v", op, out, err))
+	if !overtaken {
+		m.checkLatency(op, pre, lat, err)
+	}
 	m.check(ctx, op, pre, out, err)
+}
+
+// checkLatency asserts (m) and (n): an operation that monitors begins with
+// its first gate sample, and one that finds a rollback pending or requested
+// (or is a manual rollback) begins it, before any replay of owed audit
+// events. The only audit wait allowed first is Resume's own flight.resumed
+// event; Watch, Promote, Start and Rollback allow none.
+func (m *invModel) checkLatency(op string, pre *Flight, lat latency, err error) {
+	m.mu.Lock()
+	tl := strings.Join(m.tl[max(0, len(m.tl)-30):], "\n      ")
+	m.mu.Unlock()
+	bound := time.Millisecond
+	if op == "resume" {
+		bound += invAuditTO
+	}
+	monitors := (op == "watch" || op == "resume" || op == "promote") &&
+		pre.Stage == StageObserve && !pendingRB(pre) && pre.PreemptBy == ""
+	if monitors && lat.sampled {
+		cover("first-sample latency measured")
+		if lat.preSample > bound {
+			m.fail("(m) %s waited %v on the audit sink before its first gate sample (bound %v)\n      timeline:\n      %s", op, lat.preSample, bound, tl)
+		}
+	}
+	requested := pre.PreemptBy != "" && !pre.Stage.Terminal()
+	rollback := pendingRB(pre) || requested && op != "start" || requested && pre.Stage == StageDraft ||
+		op == "rollback" && (pre.Stage == StageCanary || pre.Stage == StageObserve || pre.Stage == StageDraft && len(pre.Applied) > 0)
+	leased := op == "watch" || op == "resume" || op == "promote" || op == "start" || op == "rollback"
+	if leased && lat.doneWait > invAuditTO+time.Millisecond {
+		m.fail("(o) %s spent %v replaying owed completions, over its one budget of %v", op, lat.doneWait, invAuditTO)
+	}
+	carries := leased && requested && (op != "start" || pre.Stage == StageDraft) &&
+		(op != "rollback" || pre.Stage != StageDraft || len(pre.Applied) > 0)
+	if carries && lat.claimed && !lat.progressed && m.storeFaults.Load() == 0 {
+		m.fail("(q) %s found the rollback request by %s and did not carry it out (%v)", op, pre.PreemptBy, err)
+	}
+	if carries && lat.progressed {
+		cover("recorded request carried out by the next run")
+	}
+	if rollback && leased && lat.progressed {
+		if lat.preRB > bound {
+			m.fail("(n) %s waited %v on the audit sink before its rollback began (bound %v; pending=%v requested=%v)\n      timeline:\n      %s", op, lat.preRB, bound, pendingRB(pre), requested, tl)
+		}
+	}
 }
 
 // burstDeliveries fires many concurrent deliveries at a sink that ignores its
@@ -748,11 +900,33 @@ func (m *invModel) exec(ctx context.Context, run *Runner, op string) (Outcome, e
 		return "", run.Rollback(ctx, m.id, "sam", why)
 	case "hold":
 		return "", run.Hold(ctx, m.id, "sam", why)
+	case "churn":
+		return "", m.churn(ctx)
 	case "approve":
 		return "", run.Approve(ctx, m.id, "sam", why)
 	default:
 		return "", run.Release(ctx, m.id, "sam", why)
 	}
+}
+
+// churn builds an audit backlog: several hold/release pairs whose completions
+// all fail slowly, so the record owes the trail a run of events that later
+// operations must not let stand in the way of monitoring or undo.
+func (m *invModel) churn(ctx context.Context) error {
+	m.mu.Lock()
+	m.backlog = true
+	n := 2 + m.rng.Intn(4)
+	m.mu.Unlock()
+	defer func() { m.mu.Lock(); m.backlog = false; m.mu.Unlock() }()
+	cover("audit backlog built")
+	for i := range n {
+		run := m.runs[m.intn(len(m.runs))]
+		if run.Hold(ctx, m.id, "sam", fmt.Sprintf("churn %d", i)) != nil && !m.snapshot(ctx).Held {
+			return nil
+		}
+		_ = run.Release(ctx, m.id, "sam", fmt.Sprintf("churn %d done", i))
+	}
+	return nil
 }
 
 // bare is ctx without cancellation and without any run's claim or lease
@@ -975,6 +1149,9 @@ func (m *invModel) nextFlight() {
 func (m *invModel) pickOp() string {
 	if m.intn(100) < 2 {
 		return "burst"
+	}
+	if m.intn(100) < 5 {
+		return "churn"
 	}
 	if m.intn(100) < 30 {
 		return invOps[m.intn(len(invOps))]

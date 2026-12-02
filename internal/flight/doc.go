@@ -60,8 +60,9 @@
 // released, the flight is rolled back, or the context ends. Resume of a held flight resumes watching. Each metrics
 // read runs under RunnerConfig.MetricsTimeout (default half the interval), so
 // a hung source is "unknown" for that tick, never a stall; an outstanding read
-// is not repeated. An operator Rollback records a preempt request, the watcher
-// yields the lease within one tick, and a request that times out is cleared.
+// is not repeated. An operator Rollback while another run holds the flight
+// records a rollback request, which that run carries out within one tick or
+// step (see "Rollback requests").
 //
 // # Audit outages and stale data
 //
@@ -204,12 +205,24 @@
 // the commit itself lists it in PendingEvents, and the marker is cleared once
 // it was delivered (through the fenced path by a run, through the
 // revision-checked path by an operator call). If the delivery fails, the
-// marker stays and the next operation on the flight delivers it: any leased
+// marker stays and a later operation on the flight delivers it: any leased
 // operation (Start, Promote, Resume, Watch or Rollback, by any runner, also
-// on a flight that has ended) before doing anything else, and any operator
-// call that writes a record. A run delivers within its lease budget, renewing
-// first, so delivering what the record owes never costs it its lease.
+// on a flight that has ended), and any operator call that writes a record.
 // flightaudit maps the completion to Success.
+//
+// The replay of what the record owes is never on the safety path. A leased
+// operation does its safety work first (Watch its first gate evaluation,
+// Resume and Watch a pending rollback, any run a recorded rollback request,
+// Rollback its undo) and replays afterwards: Watch after its first
+// evaluation, every operation at its end, and a run right after a write that
+// made a claiming record. All replays of one operation share one budget, one
+// AuditTimeout of waiting on the sink in total however long the queue is
+// (an operator call gets its own). Each delivery waits at most half an
+// interval and no longer than the run's lease allows, renewing first if
+// needed. Before each one the replay stops if the caller canceled or a
+// rollback has been requested, so a holder notices a request within half an
+// interval while replaying. What is not delivered stays pending: the queue
+// drains across operations once the sink recovers.
 //
 // The abort is published whenever a try published, or tried to publish, an
 // attempt and then did not commit it: the claim was lost, a guard or the
@@ -257,7 +270,8 @@
 //   - decisions and requests that change nothing: flight.denied (the Policy
 //     refused; nothing is written) and flight.resumed (an operation began).
 //
-// The rollback request (Runner.Rollback recording PreemptBy) and lease claims
+// The rollback request (Runner.Rollback recording PreemptBy; see "Rollback
+// requests") and lease claims
 // and releases emit no event. A post-commit record whose delivery fails is a
 // gap in the trail, counted and reported as an audit failure, never a false
 // claim.
@@ -270,6 +284,40 @@
 // the write. Engine used on its own (without a Runner, as tests and tools do)
 // records pending completions on the flight it changes but publishes none:
 // only a Runner, which persists the flight, does.
+//
+// # Rollback requests
+//
+// An operator's Rollback on a flight that another run holds is recorded on
+// the flight as a request (PreemptBy and PreemptReason, through a
+// revision-checked write, after the Policy allowed the actor). The rule for
+// its lifetime: a request is never cleared until it has been carried out.
+//
+//   - Every run that holds the flight carries a recorded request out itself,
+//     in the requester's name: before anything else it does (Start, Promote,
+//     Resume, Watch), at every watch tick, at every step boundary of a canary
+//     or a promotion, and when its replay of audit events stops for it. It
+//     begins the rollback (or finishes the one already under way, which
+//     serves the request), or, on a draft that has changed nothing, stops
+//     the flight as Failed.
+//   - The request is cleared only by the write that carries it out (the
+//     rollback marker, or the move to RolledBack or Failed), or replaced by a
+//     newer request. A claim does not clear it, and neither does the end of
+//     the requester's wait: Rollback waits up to two intervals for the lease
+//     and then returns ErrLeased (the request stands and will be carried out)
+//     or ErrRollbackPending (the holder has begun it), and a repeated call
+//     for a request that was carried out returns nil.
+//   - While a request is recorded, no forward move is committed: like a
+//     hold, it refuses every transition except a safety move
+//     (ErrRollbackRequested), also for a run that checked just before the
+//     request was written, because the request moves the revision.
+//
+// The earlier rule cleared a request whose wait timed out, so that a stale
+// request could not linger and stop a later watch. That dropped operators'
+// requests (FD-PR1-G2-01). A request that outlives its caller is now carried
+// out instead: rolling back is always safe, so a late or stale request can
+// cost a promotion, never safety. A request with an unusable actor or reason
+// is carried out under the runner's name or a generic reason rather than left
+// to block the flight.
 //
 // # Threat-relevant behavior
 //

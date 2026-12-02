@@ -52,6 +52,10 @@ var (
 	ErrVerifyFailed = errors.New("flight: read-back did not match the intended state")
 	// ErrRolledBack wraps the cause when the runner rolled a flight back by itself.
 	ErrRolledBack = errors.New("flight: rolled back automatically")
+	// ErrRollbackRequested means an operator's rollback request is recorded on
+	// the flight (PreemptBy): no forward move is made until a run carries it
+	// out, which the next run that holds the flight does.
+	ErrRollbackRequested = errors.New("flight: a rollback was requested")
 	// ErrLeased means another run currently drives the flight.
 	ErrLeased = errors.New("flight: another run holds the flight's lease")
 	// ErrLeaseLost means this run's lease expired or was taken over.

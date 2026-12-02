@@ -123,6 +123,9 @@ func checkGeneralRules(f *Flight, to Stage) error {
 	if f.Held && !isSafetyMove(to) {
 		return refuse(f, to, ErrHeld, "held by "+f.HeldBy)
 	}
+	if f.PreemptBy != "" && !isSafetyMove(to) {
+		return refuse(f, to, ErrRollbackRequested, "rollback requested by "+f.PreemptBy)
+	}
 	return nil
 }
 
@@ -400,9 +403,14 @@ func (e *Engine) commit(ctx context.Context, f *Flight, to Stage, actor, reason 
 	switch to {
 	case StageObserve:
 		n.WatchStart = now
-	case StagePromoted, StageRolledBack:
+	case StagePromoted:
 		n.Promoting = false
-	case StageDraft, StageCanary, StageFailed:
+	case StageRolledBack, StageFailed:
+		// An ended flight has nothing left to roll back: a rollback request
+		// is served (or moot) once the flight is rolled back or failed.
+		n.Promoting = false
+		n.PreemptBy, n.PreemptReason = "", ""
+	case StageDraft, StageCanary:
 		// No stage-specific bookkeeping.
 	}
 	rec := Transition{Event: EventTransition, From: f.Stage, To: to, At: now, Actor: actor, Reason: reason, AttemptID: AttemptID(f, f.Stage, to)}

@@ -62,8 +62,9 @@ const (
 	// undo, read-back or save failed. The flight is not rolled back; the error
 	// says why, and Resume or Rollback retries.
 	OutcomeRollbackPending Outcome = "rollback_pending"
-	// OutcomePreempted means an operator asked the run to stop (a rollback is
-	// waiting for the lease).
+	// OutcomePreempted is no longer returned: a run that finds a rollback
+	// request carries it out itself and reports OutcomeRolledBack (or
+	// OutcomeRollbackPending). It is kept so that existing callers compile.
 	OutcomePreempted Outcome = "preempted"
 	// OutcomePromoted means the flight was promoted.
 	OutcomePromoted Outcome = "promoted"
@@ -248,7 +249,8 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 		epoch = f.LeaseEpoch
 		f.LeaseToken, f.LeaseExpires = tok, now.Add(r.cfg.LeaseTTL)
 		expires = f.LeaseExpires
-		f.PreemptBy, f.PreemptReason = "", ""
+		// A recorded rollback request survives the claim: the new holder
+		// carries it out (see honorRequest).
 		return nil
 	}, nil)
 	if err != nil {
@@ -259,6 +261,7 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 	b := &leaseBudget{clock: r.cfg.Engine.clock, margin: r.cfg.Interval}
 	b.set(expires)
 	lctx := context.WithValue(context.WithValue(ctx, claimKey{}, mine), budgetKey{}, b)
+	lctx = context.WithValue(lctx, replayKey{}, r.newReplay())
 	return lctx, release, nil
 }
 
@@ -292,17 +295,20 @@ type writeAs struct {
 }
 
 // withLease runs fn under a lease, releasing it afterwards.
-// Before fn runs, any completion event an earlier run could not deliver is
-// delivered (best effort: a failure is reported with fn's result and does not
-// stop fn).
+// After fn, the events earlier runs left owed to the audit trail are
+// replayed within what is left of the operation's replay budget (see
+// replay). The replay never comes before fn: an operation's own safety work
+// (its first gate evaluation, a pending or requested rollback) is never
+// delayed by old audit events. A replay failure is reported with fn's result.
 func (r *Runner) withLease(ctx context.Context, id string, fn func(context.Context) error) (err error) {
 	lctx, release, err := r.claim(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	ferr := r.flushPending(lctx, id, true)
-	return errors.Join(fn(lctx), ferr)
+	ferr := fn(lctx)
+	_, rerr := r.replay(lctx, id, true)
+	return errors.Join(ferr, rerr)
 }
 
 // NewRunner validates the configuration.
@@ -730,34 +736,73 @@ func owes(f *Flight, p PendingEvent) bool {
 	return slices.ContainsFunc(f.PendingEvents, func(q PendingEvent) bool { return q.AttemptID == p.AttemptID && q.Type == p.Type })
 }
 
-// flushPending delivers the events the stored flight still owes the trail:
-// the completion of each committed record, and each abort written there by
+// The replay of owed audit events.
+//
+// What the record owes the trail (PendingEvents) is replayed after an
+// operation's safety work, never before it, and within one total budget per
+// operation: replayBudget, one AuditTimeout of waiting on the sink however
+// long the queue is, shared by every replay the operation makes (after its
+// first gate evaluation, after a claiming write, at its end). Each delivery
+// waits at most half an interval, and also no longer than the run's lease
+// allows; before each one the holder renews its lease if the wait would not
+// fit, checks the caller's cancellation and reloads the flight to see whether
+// a rollback has been requested. A request or a cancellation stops the
+// replay at once, so a holder notices a request within half an interval
+// while replaying. What is not delivered stays pending, and the next
+// operation delivers more of it: the queue drains across operations.
+
+// replayBudget is what is left of an operation's replay budget.
+type replayBudget struct{ left atomic.Int64 } // nanoseconds
+
+type replayKey struct{}
+
+func (r *Runner) newReplay() *replayBudget {
+	b := &replayBudget{}
+	b.left.Store(int64(r.cfg.AuditTimeout))
+	return b
+}
+
+// replayOf returns the operation's replay budget, or a fresh one for a call
+// that is not part of an operation (an operator action).
+func (r *Runner) replayOf(ctx context.Context) (context.Context, *replayBudget) {
+	if b, ok := ctx.Value(replayKey{}).(*replayBudget); ok && b != nil {
+		return ctx, b
+	}
+	b := r.newReplay()
+	return context.WithValue(ctx, replayKey{}, b), b
+}
+
+// flushPending is replay for a caller that does not need to know whether a
+// rollback request stopped it.
+func (r *Runner) flushPending(ctx context.Context, id string, owned bool) error {
+	_, err := r.replay(ctx, id, owned)
+	return err
+}
+
+// replay delivers the events the stored flight still owes the trail: the
+// completion of each committed record, and each abort written there by
 // recordQueued (dropped without delivery if its record was committed since).
 // It reads committed state only, so whatever run calls it reports only what
 // happened. The delivered events are then cleared, through the fenced path
 // when owned (the caller holds the claim) and through the operator path
-// otherwise. An event whose delivery fails stays pending for the next
-// operation, and one that could not be cleared is delivered again later:
-// events are identified by their attempt ID, so a duplicate is harmless.
-func (r *Runner) flushPending(ctx context.Context, id string, owned bool) error {
+// otherwise. An event whose delivery fails stays pending, and one that could
+// not be cleared is delivered again later: events are identified by their
+// attempt ID, so a duplicate is harmless. preempted reports that the replay
+// stopped because a rollback was requested.
+func (r *Runner) replay(ctx context.Context, id string, owned bool) (preempted bool, err error) {
 	// A flight that cannot be read now keeps its events for the next run; a
 	// store error here is not an audit failure of this operation.
-	if f, err := r.load(ctx, id); err == nil && len(f.PendingEvents) > 0 {
+	if f, lerr := r.load(ctx, id); lerr == nil && len(f.PendingEvents) > 0 {
 		return r.deliverPending(ctx, id, f, owned)
 	}
-	return nil
+	return false, nil
 }
 
-// deliverPending is flushPending for the stored flight f. A run that holds
-// the claim (owned) delivers like any other wait of the run: it renews the
-// lease first if the wait would not fit, and each delivery is capped by the
-// lease budget, so however much the record owes, delivering it never uses up
-// the lease that the operation's own safety writes need. What does not fit
-// stays pending. An operator call holds no lease and delivers without one.
-func (r *Runner) deliverPending(ctx context.Context, id string, f *Flight, owned bool) error {
-	dctx := context.WithoutCancel(ctx)
+// deliverPending is replay for the stored flight f.
+func (r *Runner) deliverPending(ctx context.Context, id string, f *Flight, owned bool) (preempted bool, err error) {
+	ctx, rb := r.replayOf(ctx)
 	if !owned {
-		dctx = context.WithValue(dctx, budgetKey{}, (*leaseBudget)(nil))
+		ctx = context.WithValue(ctx, budgetKey{}, (*leaseBudget)(nil))
 	}
 	var settled []PendingEvent
 	var errs []error
@@ -766,13 +811,18 @@ func (r *Runner) deliverPending(ctx context.Context, id string, f *Flight, owned
 			settled = append(settled, p) // committed since: its completion speaks for it
 			continue
 		}
-		if owned {
-			if r.ensureBudget(dctx, id, r.cfg.AuditTimeout) != nil {
-				break // no lease for another wait: the rest stays pending for the next operation
-			}
+		d, stop := r.replayWait(ctx, id, rb, owned)
+		if stop != replayGo {
+			preempted = stop == replayPreempted
+			break
 		}
-		if err := r.cfg.Engine.emit(dctx, pendingToEvent(f, p, r.cfg.Engine.clock.Now())); err != nil {
-			errs = append(errs, err)
+		start := r.cfg.Engine.clock.Now()
+		dctx, cancel := context.WithTimeout(ctx, d)
+		derr := r.cfg.Engine.emit(dctx, pendingToEvent(f, p, r.cfg.Engine.clock.Now()))
+		cancel()
+		rb.left.Add(-int64(max(0, r.cfg.Engine.clock.Now().Sub(start))))
+		if derr != nil {
+			errs = append(errs, derr)
 			continue
 		}
 		settled = append(settled, p)
@@ -796,7 +846,86 @@ func (r *Runner) deliverPending(ctx context.Context, id string, f *Flight, owned
 			_, _ = r.mutateOperator(ctx, id, drop)
 		}
 	}
-	return errors.Join(errs...)
+	return preempted, errors.Join(errs...)
+}
+
+type replayStop int
+
+const (
+	replayGo replayStop = iota
+	replayDone
+	replayPreempted
+)
+
+// replayWait decides whether the replay may make one more delivery, and for
+// how long it may wait on it.
+func (r *Runner) replayWait(ctx context.Context, id string, rb *replayBudget, owned bool) (time.Duration, replayStop) {
+	if ctx.Err() != nil {
+		return 0, replayDone
+	}
+	d := min(time.Duration(rb.left.Load()), r.cfg.Interval/2)
+	if d <= 0 {
+		return 0, replayDone
+	}
+	if !owned {
+		return d, replayGo
+	}
+	if g, err := r.load(ctx, id); err != nil || g.PreemptBy != "" && !g.Stage.Terminal() {
+		if err != nil {
+			return 0, replayDone
+		}
+		return 0, replayPreempted
+	}
+	if r.ensureBudget(ctx, id, d) != nil {
+		return 0, replayDone // no lease for another wait: the rest stays pending
+	}
+	return d, replayGo
+}
+
+// honorRequest carries out a recorded rollback request (PreemptBy) on f, if
+// there is one: it begins the rollback in the requester's name (or finishes
+// the one already under way, which serves it), or, for a draft that has
+// changed nothing, stops the flight as Failed. Every run that holds a flight
+// calls it before anything else it does with it, at each watch tick and at
+// each step boundary, so a request is carried out within one tick or step.
+// handled reports that the operation must end with out and err, which are
+// those of settle (an audit failure, or the rollback's own failure).
+func (r *Runner) honorRequest(ctx context.Context, f *Flight) (out Outcome, handled bool, err error) {
+	if f.PreemptBy == "" || f.Stage.Terminal() {
+		return "", false, nil
+	}
+	actor, reason := f.PreemptBy, f.PreemptReason
+	// A request written by other means than Rollback may lack what a
+	// rollback record needs; it is carried out all the same, never left to
+	// block the flight.
+	if !ValidActor(actor) || IsReservedActor(actor) {
+		actor, reason = RunnerActor, "rollback requested by an unrecognized actor: "+reason
+	}
+	if strings.TrimSpace(reason) == "" || checkText("reason", reason, maxText, true) != nil {
+		reason = "rollback requested (no usable reason recorded)"
+	}
+	if f.Rollback == nil && f.Stage == StageDraft && len(f.Applied) == 0 {
+		_, err := r.mutateOwned(ctx, f.ID, func(f *Flight) error {
+			return r.cfg.Engine.transitionPreauthorized(ctx, f, StageFailed, actor, "rollback requested before any change: "+reason)
+		})
+		return "", true, err
+	}
+	var rbErr error
+	if f.Rollback != nil {
+		rbErr = r.finishRollback(ctx, f.ID)
+	} else {
+		rbErr = r.beginRollback(ctx, f.ID, actor, reason)
+	}
+	out, err = r.settle(ctx, f.ID, rbErr)
+	return out, true, err
+}
+
+// requestResult is the error of an operation that returns no Outcome (Start,
+// Promote, and the steps inside Resume) when it carried out a rollback
+// request recorded on f.
+func requestResult(f *Flight, out Outcome, err error) error {
+	cause := fmt.Errorf("%w by %s: %s", ErrRollbackRequested, f.PreemptBy, f.PreemptReason)
+	return rolledBackError(out, cause, err)
 }
 
 func (r *Runner) load(ctx context.Context, id string) (*Flight, error) {
@@ -898,6 +1027,9 @@ func (r *Runner) start(ctx context.Context, id, actor, reason string) error {
 	}
 	if f.Stage != StageDraft {
 		return refuse(f, StageCanary, ErrWrongStage, "start applies to drafts")
+	}
+	if out, handled, err := r.honorRequest(ctx, f); handled {
+		return requestResult(f, out, err)
 	}
 	if verr := f.Validate(); verr != nil {
 		_, ferr := r.mutateOwned(ctx, id, func(f *Flight) error {
@@ -1023,21 +1155,9 @@ func (r *Runner) failStep(ctx context.Context, id string, err error) error {
 
 func (r *Runner) runCanary(ctx context.Context, id string) error {
 	for {
-		f, err := r.load(ctx, id)
-		if err != nil {
+		f, stop, err := r.canaryBoundary(ctx, id)
+		if stop {
 			return err
-		}
-		if rollbackPending(f) {
-			return r.finishRollback(ctx, id)
-		}
-		if f.Stage != StageCanary {
-			return refuse(f, StageObserve, ErrWrongStage, "not in canary")
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if f.Held {
-			return refuse(f, StageObserve, ErrHeld, "held by "+f.HeldBy)
 		}
 		next, found := Step{}, false
 		for _, s := range f.CanaryPlan() {
@@ -1058,10 +1178,39 @@ func (r *Runner) runCanary(ctx context.Context, id string) error {
 	}
 }
 
+// canaryBoundary is the check at each step boundary of the canary: a pending
+// rollback is finished and a recorded request carried out before anything
+// else; a flight that left the canary, a canceled run and a hold stop it.
+// stop reports that the canary must end with err.
+func (r *Runner) canaryBoundary(ctx context.Context, id string) (f *Flight, stop bool, err error) {
+	if f, err = r.load(ctx, id); err != nil {
+		return nil, true, err
+	}
+	if rollbackPending(f) {
+		return f, true, r.finishRollback(ctx, id)
+	}
+	if out, handled, herr := r.honorRequest(ctx, f); handled {
+		return f, true, requestResult(f, out, herr)
+	}
+	switch {
+	case f.Stage != StageCanary:
+		return f, true, refuse(f, StageObserve, ErrWrongStage, "not in canary")
+	case ctx.Err() != nil:
+		return f, true, ctx.Err()
+	case f.Held:
+		return f, true, refuse(f, StageObserve, ErrHeld, "held by "+f.HeldBy)
+	default:
+		return f, false, nil
+	}
+}
+
 func (r *Runner) runOneStep(ctx context.Context, id, actor, reason string) error {
 	f, err := r.load(ctx, id)
 	if err != nil {
 		return err
+	}
+	if out, handled, err := r.honorRequest(ctx, f); handled {
+		return requestResult(f, out, err)
 	}
 	// Dry-run the final transition's rules before any side effect.
 	probe := f.Clone()
@@ -1076,6 +1225,12 @@ func (r *Runner) runOneStep(ctx context.Context, id, actor, reason string) error
 	if !contains(f.Verified, f.Plan[0].ID) {
 		if err := r.runStep(ctx, id, f.Plan[0], false); err != nil {
 			return r.failStep(ctx, id, err)
+		}
+		if f, err = r.load(ctx, id); err != nil {
+			return err
+		}
+		if out, handled, err := r.honorRequest(ctx, f); handled {
+			return requestResult(f, out, err)
 		}
 	}
 	_, err = r.mutateOwned(ctx, id, func(f *Flight) error {
@@ -1131,6 +1286,8 @@ func (r *Runner) beginRollback(ctx context.Context, id, actor, reason string) er
 		if f.Rollback == nil {
 			f.Rollback = &RollbackState{Actor: actor, Reason: reason, Started: r.cfg.Engine.clock.Now()}
 		}
+		// A rollback in progress serves any recorded request.
+		f.PreemptBy, f.PreemptReason = "", ""
 		return nil
 	})
 	if err != nil {
@@ -1263,25 +1420,34 @@ func (r *Runner) verifyRollback(ctx context.Context, id string) (sinkErr, err er
 }
 
 // Rollback rolls a Canary or Observe flight back on an operator's request. It
-// is allowed while the flight is held.
+// is allowed while the flight is held. Undo begins before anything else the
+// call does; the audit replay comes after it.
 //
-// If another run holds the lease (typically a Watch), the operator's request
-// is authorized, recorded on the flight through a revision-checked write
-// (PreemptBy), and the call waits up to two intervals for the run to notice
-// at its next tick, stop and release the lease. A held flight stops its
-// watcher the same way. If the lease is still busy after the wait, the call
-// returns ErrLeased.
+// If another run holds the lease, the operator's request is authorized and
+// recorded on the flight through a revision-checked write (PreemptBy), and
+// the call waits up to two intervals for the lease. The holder carries the
+// request out itself at its next check (each watch tick, each step boundary,
+// between replayed audit events), so the rollback begins within about one
+// interval whether or not this call is still waiting. The request is never
+// dropped: if the wait ends first, the call returns ErrLeased (the request
+// stays recorded for the holder) or ErrRollbackPending (the holder has begun
+// it); see "Rollback requests" in the package documentation. A repeated call
+// for a request that was carried out returns nil.
 func (r *Runner) Rollback(ctx context.Context, id, actor, reason string) error {
 	lctx, release, err := r.claim(ctx, id)
 	if errors.Is(err, ErrLeased) {
 		lctx, release, err = r.preempt(ctx, id, actor, reason)
 	}
+	if errors.Is(err, errRequestDone) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	ferr := r.flushPending(lctx, id, true)
-	return errors.Join(r.rollback(lctx, id, actor, reason), ferr)
+	rerr := r.rollback(lctx, id, actor, reason) // undo first, the audit replay after
+	_, perr := r.replay(lctx, id, true)
+	return errors.Join(rerr, perr)
 }
 
 // preemptSpinLimit bounds the wait for runs on a clock that does not advance
@@ -1310,16 +1476,39 @@ func (r *Runner) preempt(ctx context.Context, id, actor, reason string) (context
 	}
 	lctx, release, err := r.waitForLease(ctx, id)
 	if err != nil {
-		// A request that timed out must not linger and stop a later watch.
-		_, cerr := r.mutateOperator(context.WithoutCancel(ctx), id, func(f *Flight) error {
-			if f.PreemptBy == actor {
-				f.PreemptBy, f.PreemptReason = "", ""
-			}
-			return nil
-		})
-		return ctx, nil, errors.Join(err, cerr)
+		// The request stays recorded whatever happened to the wait: the
+		// holder, or the next run, carries it out (rolling back is always
+		// safe). Say where it stands.
+		return ctx, nil, r.requestStanding(ctx, id, actor, reason, err)
 	}
 	return lctx, release, nil
+}
+
+// requestStanding reports a rollback request whose caller could not get the
+// lease in time. It is never withdrawn.
+func (r *Runner) requestStanding(ctx context.Context, id, actor, reason string, waitErr error) error {
+	f, err := r.load(ctx, id)
+	switch {
+	case err != nil:
+		return errors.Join(waitErr, err)
+	case requestCarriedOut(f, actor, reason):
+		return errRequestDone
+	case f.Rollback != nil && !f.Stage.Terminal():
+		return fmt.Errorf("%w: the lease holder is rolling the flight back (requested by %s)", ErrRollbackPending, f.Rollback.Actor)
+	case f.PreemptBy != "":
+		return fmt.Errorf("%w: rollback request by %s recorded; the lease holder carries it out at its next check", waitErr, f.PreemptBy)
+	default:
+		return waitErr
+	}
+}
+
+// errRequestDone ends a Rollback call whose request a holder carried out
+// while it waited: Rollback returns nil for it.
+var errRequestDone = errors.New("flight: rollback request carried out")
+
+// requestCarriedOut reports whether f was rolled back on this very request.
+func requestCarriedOut(f *Flight, actor, reason string) bool {
+	return f.Stage == StageRolledBack && f.RollbackVerified && f.Rollback != nil && f.Rollback.Actor == actor && f.Rollback.Reason == reason
 }
 
 func (r *Runner) waitForLease(ctx context.Context, id string) (context.Context, func() error, error) {
@@ -1349,6 +1538,9 @@ func (r *Runner) rollback(ctx context.Context, id, actor, reason string) error {
 	f, err := r.load(ctx, id)
 	if err != nil {
 		return err
+	}
+	if requestCarriedOut(f, actor, reason) {
+		return nil // the holder carried this request out while the caller waited
 	}
 	if f.Stage.Terminal() {
 		return refuse(f, StageRolledBack, ErrTerminal, "flight already ended")
@@ -1395,6 +1587,7 @@ func (r *Runner) watch(ctx context.Context, id string) (out Outcome, err error) 
 	defer func() { err = errors.Join(err, al.err()) }()
 	tk := r.cfg.Engine.clock.NewTicker(r.cfg.Interval)
 	defer tk.Stop()
+	replayed := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -1402,6 +1595,17 @@ func (r *Runner) watch(ctx context.Context, id string) (out Outcome, err error) 
 		out, done, err := r.watchOnce(ctx, id, al)
 		if done || err != nil {
 			return out, err
+		}
+		// The first evaluation is done: now, and only now, the audit events
+		// earlier runs left owed are replayed (bounded; see replay). A
+		// rollback request that stops the replay is carried out at once.
+		if !replayed {
+			replayed = true
+			preempted, rerr := r.replay(ctx, id, true)
+			al.note(rerr)
+			if preempted {
+				continue
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -1420,14 +1624,14 @@ func (r *Runner) watchOnce(ctx context.Context, id string, al *auditLog) (Outcom
 		out, err := r.settle(ctx, id, r.finishRollback(ctx, id))
 		return out, true, err
 	}
-	if out, final, err := watchStage(f); final {
+	// An operator's rollback request is carried out at once, by this run. A
+	// hold does not stop the watch: a held flight keeps being evaluated, so
+	// a breach still rolls it back automatically; it just never advances.
+	if out, handled, err := r.honorRequest(ctx, f); handled {
 		return out, true, err
 	}
-	// An operator's rollback request ends the watch at once so the lease is
-	// released. A hold does not: a held flight keeps being evaluated, so a
-	// breach still rolls it back automatically; it just never advances.
-	if f.PreemptBy != "" {
-		return OutcomePreempted, true, nil
+	if out, final, err := watchStage(f); final {
+		return out, true, err
 	}
 	ev, err := r.evaluateGates(ctx, id, f, al)
 	if err != nil {
@@ -1654,6 +1858,9 @@ func (r *Runner) promote(ctx context.Context, id, actor, reason string) error {
 	if err != nil {
 		return err
 	}
+	if out, handled, err := r.honorRequest(ctx, f); handled {
+		return requestResult(f, out, err)
+	}
 	if f.Stage != StageObserve {
 		return refuse(f, StagePromoted, ErrWrongStage, "promote applies to flights in observe")
 	}
@@ -1726,6 +1933,9 @@ func (r *Runner) promotionTick(ctx context.Context, id, actor, reason string) (d
 	}
 	if rollbackPending(f) {
 		return true, r.finishRollback(ctx, id)
+	}
+	if out, handled, err := r.honorRequest(ctx, f); handled {
+		return true, requestResult(f, out, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return true, err
@@ -1919,6 +2129,9 @@ func (r *Runner) resume(ctx context.Context, id, actor, reason string) (Outcome,
 	// that do not need a human decision.
 	if err := checkActorReason(f, f.Stage, actor, reason, false); err != nil {
 		return "", err
+	}
+	if out, handled, err := r.honorRequest(ctx, f); handled {
+		return out, err
 	}
 	resumed := func(e *Event) { e.Actor, e.Reason = actor, reason }
 	if out, handled, err := r.resumeSafety(ctx, f, resumed); handled {

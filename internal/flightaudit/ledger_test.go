@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -26,21 +27,37 @@ import (
 	"github.com/faithful-oversight/faithful-directory/internal/flight"
 )
 
+// waitLimit bounds every wait of these tests on the ledger or on a goroutine
+// it started. It only guards against a hang; nothing depends on it in time.
+const waitLimit = 30 * time.Second
+
+// errAnswerLost is what the fixture answers for the event it holds: the
+// ledger sealed it, and the answer never came back to the caller in time.
+var errAnswerLost = errors.New("ledger sealed the event, then its answer was lost (simulated)")
+
 // realLedger is an audit.Ledger whose checkpoint callback can be made to
 // block after a chosen event was sealed.
+//
+// The lost answer is produced by the fixture itself, not by the runner's
+// audit timeout: Append runs the held event's append in the background, waits
+// for proof that the ledger sealed it (its checkpoint callback, which runs
+// only after the seal, has been entered for that very event), and then
+// answers errAnswerLost. So the deliberately delayed response never depends
+// on scheduling, and every other append keeps the runner's ordinary, generous
+// timeout.
 type realLedger struct {
 	t     *testing.T
 	store *audit.MemoryStore
 	l     *audit.Ledger
 
-	last     atomic.Pointer[audit.Event] // the event being appended
-	mu       sync.Mutex
-	hold     func(audit.Event) bool // block the callback once after a matching seal
-	held     chan struct{}          // closed when the callback blocks
-	release  chan struct{}
-	late     sync.WaitGroup
-	fail     func(audit.Event) bool // refuse before the ledger: nothing sealed
-	failLeft int                    // how many more matching events to refuse
+	last    atomic.Pointer[audit.Event] // the event being appended
+	mu      sync.Mutex
+	hold    func(audit.Event) bool // hold the answer of the next matching event once
+	armed   string                 // event ID of the held event, until its callback starts
+	held    chan struct{}          // closed when the held event's callback starts (proof of seal)
+	release chan struct{}
+	late    sync.WaitGroup
+	fail    func(audit.Event) bool // refuse before the ledger: nothing sealed
 }
 
 func newRealLedger(t *testing.T) *realLedger {
@@ -68,7 +85,7 @@ func newRealLedger(t *testing.T) *realLedger {
 	}
 	t.Cleanup(func() {
 		rl.unblock()
-		rl.late.Wait()
+		rl.waitLate()
 	})
 	return rl
 }
@@ -76,16 +93,14 @@ func newRealLedger(t *testing.T) *realLedger {
 func (rl *realLedger) onCheckpoint(audit.Checkpoint) {
 	e := rl.last.Load()
 	rl.mu.Lock()
-	hit := e != nil && rl.hold != nil && rl.hold(*e)
+	hit := e != nil && rl.armed != "" && e.EventID == rl.armed
 	if hit {
-		rl.hold = nil
-		rl.late.Add(1)
+		rl.armed = ""
 	}
 	rl.mu.Unlock()
 	if !hit {
 		return
 	}
-	defer rl.late.Done()
 	close(rl.held)
 	<-rl.release
 }
@@ -100,22 +115,59 @@ func (rl *realLedger) unblock() {
 	}
 }
 
+// waitLate waits, bounded, for the held append to finish once released.
+func (rl *realLedger) waitLate() {
+	done := make(chan struct{})
+	go func() { rl.late.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(waitLimit):
+		rl.t.Errorf("the held append did not finish within %s after its release; trail %v", waitLimit, rl.summary(context.Background()))
+	}
+}
+
+// waitHeld waits, bounded, for the proof that the held event was sealed.
+func (rl *realLedger) waitHeld(t *testing.T) {
+	t.Helper()
+	select {
+	case <-rl.held:
+	case <-time.After(waitLimit):
+		t.Fatalf("no held event was sealed within %s; trail %v", waitLimit, rl.summary(context.Background()))
+	}
+}
+
 // Append implements Appender: it goes through FromLedger, as production does.
 func (rl *realLedger) Append(ctx context.Context, e audit.Event) error {
 	rl.mu.Lock()
-	fail := rl.fail != nil && rl.fail(e)
-	if fail {
-		rl.failLeft--
-		if rl.failLeft <= 0 {
-			rl.fail = nil
-		}
+	hold := rl.hold != nil && rl.hold(e)
+	fail := !hold && rl.fail != nil && rl.fail(e)
+	if hold {
+		rl.hold, rl.armed = nil, e.EventID
 	}
 	rl.mu.Unlock()
 	if fail {
 		return errors.New("ledger unavailable")
 	}
 	rl.last.Store(&e)
-	return FromLedger(rl.l).Append(ctx, e)
+	if !hold {
+		return FromLedger(rl.l).Append(ctx, e)
+	}
+	res := make(chan error, 1)
+	rl.late.Add(1)
+	go func() {
+		defer rl.late.Done()
+		res <- FromLedger(rl.l).Append(context.WithoutCancel(ctx), e)
+	}()
+	select {
+	case <-rl.held:
+		return errAnswerLost
+	case err := <-res:
+		rl.t.Errorf("the event to hold (%s %s) was answered before its seal could be held: %v", e.Action, e.Status, err)
+		return fmt.Errorf("fixture: event not held: %w", err)
+	case <-time.After(waitLimit):
+		rl.t.Errorf("the event to hold (%s %s) was not sealed within %s; trail %v", e.Action, e.Status, waitLimit, rl.summary(ctx))
+		return errors.New("fixture: seal not observed")
+	}
 }
 
 func (rl *realLedger) holdAfterSeal(f func(audit.Event) bool) {
@@ -124,12 +176,23 @@ func (rl *realLedger) holdAfterSeal(f func(audit.Event) bool) {
 	rl.mu.Unlock()
 }
 
-func (rl *realLedger) failNext(f func(audit.Event) bool) { rl.failTimes(f, 1) }
-
-func (rl *realLedger) failTimes(f func(audit.Event) bool, n int) {
+// failWhile refuses matching events, before the ledger, until stopFailing.
+func (rl *realLedger) failWhile(f func(audit.Event) bool) {
 	rl.mu.Lock()
-	rl.fail, rl.failLeft = f, n
+	rl.fail = f
 	rl.mu.Unlock()
+}
+
+func (rl *realLedger) stopFailing() { rl.failWhile(nil) }
+
+// summary lists what the ledger has sealed, for diagnostics.
+func (rl *realLedger) summary(ctx context.Context) []string {
+	var out []string
+	_ = rl.store.ReadEvents(ctx, func(e audit.Event) error {
+		out = append(out, fmt.Sprintf("%s/%s/%.8s", e.Action, e.Status, e.Correlation.RequestID))
+		return nil
+	})
+	return out
 }
 
 // trail returns the statuses the ledger sealed for action, per request ID,
@@ -269,7 +332,7 @@ func (w *world) runner() *flight.Runner {
 		w.t.Fatal(err)
 	}
 	run, err := flight.NewRunner(flight.RunnerConfig{Engine: eng, Store: w.store, Executor: w.exec, Metrics: healthyMetrics{w.clk},
-		Interval: time.Second, LeaseTTL: time.Minute, AuditTimeout: 100 * time.Millisecond})
+		Interval: 10 * time.Second, LeaseTTL: 5 * time.Minute, AuditTimeout: 30 * time.Second})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -334,7 +397,7 @@ func TestRealLedgerTimeoutAfterSealIsRetractedThenCompleted(t *testing.T) {
 	if !errors.Is(err, flight.ErrSink) {
 		t.Fatalf("start: %v", err)
 	}
-	<-w.led.held
+	w.led.waitHeld(t)
 	if got := w.stage(f.ID); got.Stage != flight.StageDraft {
 		t.Fatalf("stage %s", got.Stage)
 	}
@@ -343,7 +406,7 @@ func TestRealLedgerTimeoutAfterSealIsRetractedThenCompleted(t *testing.T) {
 		t.Fatalf("sealed trail: %v", st)
 	}
 	w.led.unblock()
-	w.led.late.Wait()
+	w.led.waitLate()
 	if out, err := run.Resume(context.Background(), f.ID, "mchen", "again"); err != nil || out != flight.OutcomePromoted {
 		t.Fatalf("resume: %v %v", out, err)
 	}
@@ -383,7 +446,7 @@ func TestRealLedgerSealedRollbackThenStoreRefuses(t *testing.T) {
 		t.Fatalf("sealed trail: %v", st)
 	}
 	w.led.unblock()
-	w.led.late.Wait()
+	w.led.waitLate()
 	if out, err := w.runner().Resume(context.Background(), f.ID, "mchen", "recover"); err != nil || out != flight.OutcomeRolledBack {
 		t.Fatalf("resume: %v %v", out, err)
 	}
@@ -433,11 +496,12 @@ func TestRealLedgerPendingCompletionDeliveredByAnotherRunner(t *testing.T) {
 			completion := func(e audit.Event) bool {
 				return e.Action == audit.ActionFlightPromote && e.Status == audit.StatusSuccess
 			}
+			// The completion is lost (sealed with its answer lost, or
+			// refused), and so is every retry within this operation.
 			if sealed {
 				w.led.holdAfterSeal(completion)
-			} else {
-				w.led.failNext(completion)
 			}
+			w.led.failWhile(completion)
 			if err := run.Start(context.Background(), f.ID, "mchen", "go"); !errors.Is(err, flight.ErrSink) {
 				t.Fatalf("start: %v", err)
 			}
@@ -446,10 +510,11 @@ func TestRealLedgerPendingCompletionDeliveredByAnotherRunner(t *testing.T) {
 				t.Fatalf("after commit: %s %v", got.Stage, got.PendingEvents)
 			}
 			if sealed {
-				<-w.led.held
+				w.led.waitHeld(t)
 				w.led.unblock()
-				w.led.late.Wait()
+				w.led.waitLate()
 			}
+			w.led.stopFailing()
 			if out, err := w.runner().Watch(context.Background(), f.ID); err != nil || out != flight.OutcomePromoted {
 				t.Fatalf("watch by another runner: %v %v", out, err)
 			}
@@ -483,7 +548,7 @@ func TestRealLedgerOperatorRecords(t *testing.T) {
 	if err := run.Approve(ctx, f.ID, "sam", "reviewed"); !errors.Is(err, flight.ErrSink) {
 		t.Fatalf("approve: %v", err)
 	}
-	<-w.led.held
+	w.led.waitHeld(t)
 	if got := w.stage(f.ID); got.ApprovedBy != "" {
 		t.Fatal("approved without an acknowledged attempt")
 	}
@@ -492,7 +557,7 @@ func TestRealLedgerOperatorRecords(t *testing.T) {
 		t.Fatalf("approval trail: %v", st)
 	}
 	w.led.unblock()
-	w.led.late.Wait()
+	w.led.waitLate()
 	if err := run.Approve(ctx, f.ID, "sam", "reviewed"); err != nil {
 		t.Fatal(err)
 	}
@@ -517,9 +582,10 @@ func TestRealLedgerOperatorRecords(t *testing.T) {
 	}
 }
 
-// The store refuses the promotion and the ledger refuses the abort too, both
-// when it is first sent and when the run, having written it into the flight
-// record, tries again at once. The record keeps the abort, so the trail shows
+// The store refuses the promotion and the ledger refuses the abort too, for as
+// long as this operation lasts (when it is first sent, when the run tries
+// again right after writing it into the flight record, and in the replay at
+// the end of the operation). The record keeps the abort, so the trail shows
 // the attempt unresolved (Pending, never Success) until another runner's next
 // operation delivers it.
 func TestRealLedgerUndeliveredAbortIsDeliveredLater(t *testing.T) {
@@ -528,12 +594,13 @@ func TestRealLedgerUndeliveredAbortIsDeliveredLater(t *testing.T) {
 	run := w.runner()
 	f := w.oneStep(run)
 	w.store.refuseNext(func(g *flight.Flight) bool { return g.Stage == flight.StagePromoted }, errors.New("disk full"))
-	w.led.failTimes(func(e audit.Event) bool {
+	w.led.failWhile(func(e audit.Event) bool {
 		return e.Action == audit.ActionFlightPromote && e.Status == audit.StatusFailure
-	}, 2)
+	})
 	if err := run.Start(context.Background(), f.ID, "mchen", "go"); err == nil {
 		t.Fatal("start on a refusing store")
 	}
+	w.led.stopFailing()
 	got := w.stage(f.ID)
 	if got.Stage != flight.StageDraft || len(got.PendingEvents) != 1 || got.PendingEvents[0].Type != flight.EventFlightTransitionAborted {
 		t.Fatalf("after the refusal: %s %+v", got.Stage, got.PendingEvents)

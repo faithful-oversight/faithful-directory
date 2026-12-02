@@ -117,18 +117,30 @@ func TestConcurrentPromoteAppliesEachStepOnce(t *testing.T) {
 	if _, err := r.runner.Watch(bg, f.ID); !errors.Is(err, ErrLeased) {
 		t.Fatalf("Watch: %v", err)
 	}
-	if err := r.runner.Rollback(bg, f.ID, "sam", "x"); !errors.Is(err, ErrLeased) {
+	// FD-PR1-G2-01: an operator's rollback while the promotion holds the
+	// lease is not dropped when its wait ends. It stays recorded, and the
+	// promotion carries it out at its next step boundary instead of
+	// promoting.
+	if err := r.runner.Rollback(bg, f.ID, "sam", "x"); !errors.Is(err, ErrLeased) || !strings.Contains(err.Error(), "recorded") {
 		t.Fatalf("Rollback: %v", err)
 	}
+	eq(t, r.load(f.ID).PreemptBy, "sam")
 	close(proceed)
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	if err := <-done; !errors.Is(err, ErrRolledBack) || !errors.Is(err, ErrRollbackRequested) {
+		t.Fatalf("promote carried out the request: %v", err)
 	}
 	eq(t, len(r.exec.only("apply:p1")), 1)
-	eq(t, len(r.exec.only("apply:p2")), 1)
-	eq(t, r.stage(f.ID), StagePromoted)
-	if r.load(f.ID).LeaseToken != "" {
+	eq(t, len(r.exec.only("apply:p2")), 0)
+	got := r.load(f.ID)
+	eq(t, got.Stage, StageRolledBack)
+	eq(t, got.Rollback.Actor, "sam")
+	eq(t, got.PreemptBy, "")
+	if got.LeaseToken != "" {
 		t.Fatal("lease not released")
+	}
+	// The operator's repeated call finds its request carried out.
+	if err := r.runner.Rollback(bg, f.ID, "sam", "x"); err != nil {
+		t.Fatalf("repeated request: %v", err)
 	}
 }
 
@@ -468,7 +480,7 @@ func TestHungMetricsSourceDoesNotBlockOperatorRollback(t *testing.T) {
 		t.Fatal("operator rollback blocked behind a hung metrics source")
 	}
 	eq(t, r.stage(f.ID), StageRolledBack)
-	if o := <-out; o != OutcomePreempted {
+	if o := <-out; o != OutcomeRolledBack && o != OutcomeEligible {
 		t.Fatalf("watch outcome %s", o)
 	}
 	close(h.release)
@@ -545,8 +557,8 @@ func TestHoldThenRollbackSucceedsWhileWatching(t *testing.T) {
 	if err := <-rb; err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
-	if o := <-out; o != OutcomeHeld && o != OutcomePreempted {
-		t.Fatalf("watch outcome %s", o)
+	if o := <-out; o != OutcomeRolledBack {
+		t.Fatalf("watch outcome %s: the watcher carries the request out", o)
 	}
 	got := r.load(f.ID)
 	eq(t, got.Stage, StageRolledBack)
@@ -568,10 +580,13 @@ func TestRollbackPreemptsWatchWithoutHold(t *testing.T) {
 	if err := <-rb; err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
-	if o := <-out; o != OutcomePreempted {
-		t.Fatalf("watch outcome %s", o)
+	if o := <-out; o != OutcomeRolledBack {
+		t.Fatalf("watch outcome %s: the watcher carries the request out", o)
 	}
-	eq(t, r.stage(f.ID), StageRolledBack)
+	got := r.load(f.ID)
+	eq(t, got.Stage, StageRolledBack)
+	eq(t, got.Rollback.Actor, "sam")
+	eq(t, got.PreemptBy, "")
 }
 
 func TestPreemptRequiresAuthorization(t *testing.T) {
@@ -597,8 +612,11 @@ func TestPreemptRequiresAuthorization(t *testing.T) {
 	}
 }
 
-// R3-11: a preempt request that times out is cleared.
-func TestTimedOutPreemptRequestIsCleared(t *testing.T) {
+// R3-11, revised for FD-PR1-G2-01: a rollback request whose wait times out
+// is not cleared (that dropped the operator's request). It stays recorded
+// and the holder carries it out at its next step boundary; rolling back is
+// always safe, so a request outliving its caller does no harm.
+func TestTimedOutRollbackRequestIsCarriedOut(t *testing.T) {
 	t.Parallel()
 	r, f := observeReady(t, nil)
 	entered, proceed := make(chan struct{}), make(chan struct{})
@@ -615,12 +633,15 @@ func TestTimedOutPreemptRequestIsCleared(t *testing.T) {
 	if err := r.runner.Rollback(bg, f.ID, "sam", "emergency"); !errors.Is(err, ErrLeased) {
 		t.Fatalf("got %v", err)
 	}
-	if got := r.load(f.ID).PreemptBy; got != "" {
-		t.Fatalf("a stale request survived the timeout: %q", got)
+	if got := r.load(f.ID).PreemptBy; got != "sam" {
+		t.Fatalf("the request was dropped when its wait timed out: %q", got)
 	}
 	close(proceed)
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	if err := <-done; !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("the holder did not carry the request out: %v", err)
+	}
+	if got := r.load(f.ID); got.Stage != StageRolledBack || got.Rollback.Actor != "sam" || got.PreemptBy != "" {
+		t.Fatalf("after the holder: %s %+v %q", got.Stage, got.Rollback, got.PreemptBy)
 	}
 	// Preempting a missing or finished flight is refused.
 	if err := r.runner.Rollback(bg, "FLT-404", "sam", "x"); !errors.Is(err, ErrNotFound) {
@@ -632,7 +653,8 @@ func TestTimedOutPreemptRequestIsCleared(t *testing.T) {
 	if _, _, err := r.runner.preempt(bg, f.ID, "sam", "x"); !errors.Is(err, ErrTerminal) {
 		t.Fatalf("preempt of an ended flight: %v", err)
 	}
-	// A canceled wait clears its request too.
+	// A canceled wait keeps its request too: it is the wait that ended,
+	// not the request.
 	g := r.create(func() Spec { s := testSpec(); s.ID = "FLT-9"; return s }())
 	_, release, err := r.runner.claim(bg, g.ID)
 	if err != nil {
@@ -644,24 +666,31 @@ func TestTimedOutPreemptRequestIsCleared(t *testing.T) {
 	if _, _, err := r.runner.preempt(ctx, g.ID, "sam", "x"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled preempt: %v", err)
 	}
-	if r.load(g.ID).PreemptBy != "" {
-		t.Fatal("canceled request left behind")
+	if r.load(g.ID).PreemptBy != "sam" {
+		t.Fatal("canceled wait dropped the request")
 	}
 }
 
-// A request left in the store by other means is cleared by the next claim.
-func TestNextClaimClearsStalePreemptRequest(t *testing.T) {
+// A request left in the store (here by other means, with no reason, and one
+// with an unusable actor) is carried out by the next run: a claim never
+// clears it, and nothing about it can block the flight.
+func TestLeftoverRequestIsCarriedOutByTheNextRun(t *testing.T) {
 	t.Parallel()
-	r, f := startedRig(t, nil)
-	stored := r.load(f.ID)
-	stored.PreemptBy = "sam"
-	if err := r.store.Save(bg, stored, Precondition{}); err != nil {
-		t.Fatal(err)
+	for _, by := range []string{"sam", "not an actor"} {
+		r, f := startedRig(t, nil)
+		stored := r.load(f.ID)
+		stored.PreemptBy = by
+		if err := r.store.Save(bg, stored, Precondition{}); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := r.runner.Watch(bg, f.ID); err != nil || out != OutcomeRolledBack {
+			t.Fatalf("%q: %v %v", by, out, err)
+		}
+		got := r.load(f.ID)
+		if got.PreemptBy != "" || got.Rollback == nil || got.Rollback.Reason == "" {
+			t.Fatalf("%q: %+v", by, got.Rollback)
+		}
 	}
-	if out, err := r.runner.Watch(bg, f.ID); err != nil || out != OutcomeEligible {
-		t.Fatalf("%v %v", out, err)
-	}
-	eq(t, r.load(f.ID).PreemptBy, "")
 }
 
 // N10: the tick must fit inside the lease, and every tick renews it.
