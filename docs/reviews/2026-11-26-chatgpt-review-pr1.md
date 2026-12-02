@@ -185,7 +185,31 @@ ChatGPT held PR #1 on one High finding, and Grok's second review held it on anot
 
 | Finding | Severity | Assessment | Disposition | Fix commit | Proving test |
 |---|---|---|---|---|---|
-| FD-PR1-R6-01: audit replay can hide a gate breach and delay rollback | High | **Agree.** `withLease` and `Rollback` call `flushPending` first. `deliverPending` continues past each sink error and renews the lease, with no total bound. | Fix in progress | | |
-| FD-PR1-G2-01 (Grok): an operator rollback requested during a replay is erased | High | **Agree.** `PreemptBy` is read only in `watchOnce`. The preempt wait times out during the replay, and `preempt` clears the request. | Fix in progress | | |
-| FD-PR1-R6-02: signed-ledger tests are sensitive to scheduling load | Medium | **Agree.** One 100 ms deadline covers both setup and the deliberately delayed case. Channel receives after an operation error have no bound. | Fix in progress | | |
-| FD-PR1-R6-03: the development audit warning is filtered at error log level | Low | **Agree.** The warning goes through the configured logger. | Fix in progress | | |
+| FD-PR1-R6-01: audit replay can hide a gate breach and delay rollback | High | **Agree.** `withLease` and `Rollback` call `flushPending` first. `deliverPending` continues past each sink error and renews the lease, with no total bound. | Fixed (safety work first; one `AuditTimeout` replay budget per operation; the replay can be interrupted; a backlog drains across operations) | 62f7e41 | `TestWatchSamplesBeforeReplayingTheBacklog`, `TestResumeUndoesBeforeReplayingTheBacklog`, `TestManualRollbackUndoesBeforeReplayingTheBacklog`, `TestReplayHasOneBudgetPerOperation`, invariants (m)–(o) |
+| FD-PR1-G2-01 (Grok): an operator rollback requested during a replay is erased | High | **Agree.** `PreemptBy` is read only in `watchOnce`. The preempt wait times out during the replay, and `preempt` clears the request. | Fixed (a request is cleared only by the write that carries it out or by a newer request; every holder carries out a standing request; forward moves are refused while one is recorded; cancellation stops the replay) | 62f7e41 | `TestRollbackDuringReplayIsHonored`, `TestCancellationStopsTheReplay`, `TestRollbackRequestBlocksForwardMoves`, invariants (p)–(r) |
+| FD-PR1-R6-02: signed-ledger tests are sensitive to scheduling load | Medium | **Agree.** One 100 ms deadline covers both setup and the deliberately delayed case. Channel receives after an operation error have no bound. | Fixed (the lost answer is simulated after proof of seal; normal setup uses a 30 s timeout; every wait is bounded and names the trail. Also fixed: the `internal/audit` `TestR3_8AppendWorksOnACopy` race seen under load) | 62f7e41, 73b0724 | Real-ledger tests at `-count=20 -race` in two parallel processes; full `go test -race -shuffle=on ./...` passed five times under extra load |
+| FD-PR1-R6-03: the development audit warning is filtered at error log level | Low | **Agree.** The warning goes through the configured logger. | Fixed: `run` writes the notice straight to stderr before the server starts. The slog warning and the readiness marker remain. | 27965e2 | `TestNonDurableNoticeSurvivesErrorLogLevel` |
+
+### Evidence for the sixth-round fixes
+
+The invariant model adds six invariants:
+
+- (m) No audit wait happens before the first evaluation. A Resume may wait at most one `AuditTimeout`, for its own event.
+- (n) The same bound applies before a rollback starts.
+- (o) An operation spends at most one `AuditTimeout` waiting on replay.
+- (p) A request is cleared only by the write that carries it out.
+- (q) A holder carries out a standing request.
+- (r) No forward move commits while a request is recorded.
+
+A new `churn` fault builds an audit backlog.
+
+The flight engineer ran 5,000 seeds and 1,000 more under `-race`, with 0 violations. Claude ran 2,000 more seeds, starting at 21000000, with 0 violations, and then the full `go test -race -shuffle=on ./...` five times in a row under extra CPU load, all passing.
+
+Every reintroduced bug (replay first, no budget, a timed-out request cleared, a claim clearing a request, a watcher that yields instead of acting, and the others) is caught by the model, a deterministic test, or both.
+
+**Caller-visible changes:**
+
+- Watch reports `OutcomeRolledBack` where it used to report `OutcomePreempted`.
+- When another run holds the flight, `Rollback` returns nil, `ErrRollbackPending`, or `ErrLeased` ("recorded"). The request is never withdrawn.
+- Forward transitions refuse with `ErrRollbackRequested`.
+- Owed audit events are delivered after an operation's safety work, and may take several operations to drain.
