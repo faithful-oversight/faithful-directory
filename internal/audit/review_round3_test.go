@@ -396,6 +396,8 @@ func TestR3_8AppendWorksOnACopy(t *testing.T) {
 		}
 	}()
 	<-store.entered // the first append holds the lock
+	copied := make(chan struct{})
+	l.afterCopy = func() { close(copied) } // set after the first append passed this point
 	shared := map[string]any{"k": "v"}
 	e := buildSample(t, testDefaults(), clock, ActionUserCreate)
 	e.Changes = []Change{{Attribute: "blob", Operation: OpAdd, After: shared}}
@@ -406,7 +408,7 @@ func TestR3_8AppendWorksOnACopy(t *testing.T) {
 		defer second.Done()
 		_, appendErr = l.Append(t.Context(), e)
 	}()
-	time.Sleep(150 * time.Millisecond) // the second append is validated and waiting for the lock
+	<-copied // the second append holds its own copy and is waiting for the lock
 	shared["k"] = "-----BEGIN " + "PRIVATE KEY----- " + strings.Repeat("A", 40)
 	shared["password"] = "hunter2hunter2"
 	close(store.release)

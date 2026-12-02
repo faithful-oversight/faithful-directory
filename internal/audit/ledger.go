@@ -89,9 +89,12 @@ type Head struct {
 // ErrLedgerFailed until the ledger is reopened, because the store may hold a
 // partial record.
 type Ledger struct {
-	mu  sync.Mutex
-	cfg Config
-	gen *UUIDv7Generator
+	// afterCopy, when set (tests only), runs once Append holds its private
+	// copy of the caller's event, so a test can change the original with no race.
+	afterCopy func()
+	mu        sync.Mutex
+	cfg       Config
+	gen       *UUIDv7Generator
 
 	seq      uint64
 	hash     string
@@ -275,6 +278,9 @@ func (l *Ledger) Append(ctx context.Context, e Event) (Event, error) {
 	e, err := normalizeEvent(e)
 	if err != nil {
 		return Event{}, err
+	}
+	if l.afterCopy != nil {
+		l.afterCopy()
 	}
 	if err := l.cfg.Catalog.Validate(e); err != nil {
 		return Event{}, err
