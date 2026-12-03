@@ -157,7 +157,7 @@ func TestConfigErrorsMapToExitCodes(t *testing.T) {
 
 func TestCheckConfigDevMode(t *testing.T) {
 	t.Parallel()
-	path := writeConfig(t, `{"server":{"dev_mode":true},"node_id":"n1"}`)
+	path := writeConfig(t, `{"server":{"dev_mode":true},"node_id":"n1","audit":{"allow_non_durable":true}}`)
 	code, out, stderr := runArgs(t, nil, "--config", path, "--check-config")
 	if code != exitOK {
 		t.Fatalf("code %d stderr %q", code, stderr)
@@ -184,7 +184,7 @@ func TestCheckConfigWithTLSIsRedacted(t *testing.T) {
 		t.Errorf("redaction wrong: %s", out)
 	}
 	// Via FD_CONFIG and env overrides only.
-	code, _, _ = runArgs(t, []string{"FD_CONFIG=" + writeConfig(t, "{}"), "FD_TLS_CERT_FILE=" + cert, "FD_TLS_KEY_FILE=" + key}, "--check-config")
+	code, _, _ = runArgs(t, []string{"FD_CONFIG=" + writeConfig(t, "{}"), "FD_TLS_CERT_FILE=" + cert, "FD_TLS_KEY_FILE=" + key, "FD_AUDIT_ALLOW_NON_DURABLE=true"}, "--check-config")
 	if code != exitOK {
 		t.Errorf("FD_CONFIG + env: %d", code)
 	}
@@ -313,8 +313,13 @@ func TestExampleConfigsValidate(t *testing.T) {
 	cert, key := writeCert(t, dir, 0o600)
 	// The production example validates once its TLS files exist.
 	env := []string{"FD_TLS_CERT_FILE=" + cert, "FD_TLS_KEY_FILE=" + key}
-	if code, _, stderr := runArgs(t, env, "--config", "../../configs/example.json", "--check-config"); code != exitOK {
+	// Until the ledger is wired in (Phase 1) the production example is refused
+	// for its non-durable audit sink, exactly as start-up refuses it.
+	if code, _, stderr := runArgs(t, env, "--config", "../../configs/example.json", "--check-config"); code != exitConfigInvalid || !strings.Contains(stderr, "audit sink is not durable") {
 		t.Errorf("example.json: %d %s", code, stderr)
+	}
+	if code, _, stderr := runArgs(t, append(env, "FD_AUDIT_ALLOW_NON_DURABLE=true"), "--config", "../../configs/example.json", "--check-config"); code != exitOK {
+		t.Errorf("example.json with the audit override: %d %s", code, stderr)
 	}
 	if code, _, stderr := runArgs(t, nil, "--config", "../../configs/dev.json", "--check-config"); code != exitOK || !strings.Contains(stderr, "INSECURE") {
 		t.Errorf("dev.json: %d %s", code, stderr)
@@ -327,7 +332,7 @@ func (failWriter) Write([]byte) (int, error) { return 0, os.ErrClosed }
 
 func TestCheckConfigStdoutFailure(t *testing.T) {
 	t.Parallel()
-	path := writeConfig(t, `{"server":{"dev_mode":true}}`)
+	path := writeConfig(t, `{"server":{"dev_mode":true},"audit":{"allow_non_durable":true}}`)
 	var errb bytes.Buffer
 	code := run(t.Context(), []string{"--config", path, "--check-config"}, nil, failWriter{}, &errb)
 	if code != exitRuntime || !strings.Contains(errb.String(), "cannot print configuration") {
@@ -407,9 +412,15 @@ func TestRunStartsWithDevFlagAndWarns(t *testing.T) {
 func TestCheckConfigReportsAuditDurability(t *testing.T) {
 	t.Parallel()
 	path := writeConfig(t, `{"server":{"dev_mode":true}}`)
-	_, out, stderr := runArgs(t, nil, "--config", path, "--check-config")
-	if !strings.Contains(stderr, "non-durable log audit sink") || !strings.Contains(out, `"allow_non_durable": false`) {
-		t.Errorf("default: out %q stderr %q", out, stderr)
+	// Without the override --check-config exits 3, exactly when start-up
+	// refuses to run, and prints no configuration.
+	code, out, stderr := runArgs(t, nil, "--config", path, "--check-config")
+	if code != exitConfigInvalid || out != "" || !strings.Contains(stderr, "audit sink is not durable") {
+		t.Errorf("default: code %d out %q stderr %q", code, out, stderr)
+	}
+	// ...and the start-up path agrees.
+	if code, _, stderr := runArgs(t, nil, "--config", path); code != exitRuntime || !strings.Contains(stderr, "audit sink is not durable") {
+		t.Errorf("start-up: code %d stderr %q", code, stderr)
 	}
 	for name, args := range map[string][]string{
 		"flag":   {"--config", path, "--check-config", "--dev-allow-log-audit"},
@@ -421,8 +432,8 @@ func TestCheckConfigReportsAuditDurability(t *testing.T) {
 		}
 	}
 	env := []string{"FD_AUDIT_ALLOW_NON_DURABLE=true"}
-	if _, out, _ := runArgs(t, env, "--config", path, "--check-config"); !strings.Contains(out, `"allow_non_durable": true`) {
-		t.Errorf("env: %q", out)
+	if code, out, _ := runArgs(t, env, "--config", path, "--check-config"); code != exitOK || !strings.Contains(out, `"allow_non_durable": true`) {
+		t.Errorf("env: code %d %q", code, out)
 	}
 }
 
@@ -468,5 +479,22 @@ func TestNonDurableNoticeSurvivesErrorLogLevel(t *testing.T) {
 	}
 	if strings.Contains(got, `"level":"WARN"`) {
 		t.Errorf("logger warning leaked past the error threshold: %s", got)
+	}
+}
+
+// The exit codes are the portfolio table (knowledge/14-open-source-standard.md):
+// 0 ok, 1 findings, 2 usage, 3 input error, 4 internal error. A server has no
+// findings, so it never exits 1.
+func TestExitCodesFollowThePortfolioTable(t *testing.T) {
+	t.Parallel()
+	if exitOK != 0 || exitUsage != 2 || exitConfigUnreadable != 3 || exitConfigInvalid != 3 || exitRuntime != 4 {
+		t.Errorf("exit codes: ok=%d usage=%d unreadable=%d invalid=%d runtime=%d",
+			exitOK, exitUsage, exitConfigUnreadable, exitConfigInvalid, exitRuntime)
+	}
+	_, _, stderr := runArgs(t, nil, "-h")
+	for _, want := range []string{"0 ok", "2 usage", "3 configuration", "4 internal"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("usage text lacks %q: %s", want, stderr)
+		}
 	}
 }

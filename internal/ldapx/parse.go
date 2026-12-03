@@ -157,6 +157,9 @@ func (p *parser) itemBody(attr, rest string) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
+	if v == "" {
+		return nil, p.errf("%s", errEmptyAssertion)
+	}
 	return &node{kind: k, attr: attr, value: v, raw: allHex}, nil
 }
 

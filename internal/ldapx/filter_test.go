@@ -17,7 +17,6 @@ func TestRFC4515Examples(t *testing.T) {
 		{`(!(cn=Tim Howes))`, `(!(cn=Tim Howes))`},
 		{`(&(objectClass=Person)(|(sn=Jensen)(cn=Babs J*)))`, `(&(objectClass=Person)(|(sn=Jensen)(cn=Babs J*)))`},
 		{`(o=univ*of*mich*)`, `(o=univ*of*mich*)`},
-		{`(seeAlso=)`, `(seeAlso=)`},
 		{`(cn:caseExactMatch:=Fred Flintstone)`, `(cn:caseExactMatch:=Fred Flintstone)`},
 		{`(cn:=Betty Rubble)`, `(cn:=Betty Rubble)`},
 		{`(sn:dn:2.4.6.8.10:=Barney Rubble)`, `(sn:dn:2.4.6.8.10:=Barney Rubble)`},
@@ -349,5 +348,39 @@ func TestParseWideFilter(t *testing.T) {
 	f, err := Parse(sb.String())
 	if err != nil || f.String() != sb.String() {
 		t.Fatalf("wide filter: %v", err)
+	}
+}
+
+func TestEmptyAssertionValuesRefused(t *testing.T) {
+	t.Parallel()
+	empties := map[string]Filter{
+		"Eq": Eq("member", ""), "GE": GE("member", ""), "LE": LE("member", ""), "Approx": Approx("member", ""),
+		"EqBytes": EqBytes("member", nil), "EqBytes empty": EqBytes("member", []byte{}),
+		"EqDN root": EqDN("member", DN{}),
+		"nested":    And(Eq("objectClass", "user"), Not(Eq("member", ""))),
+	}
+	for name, f := range empties {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, err := f.Build()
+			if !errors.Is(err, ErrInvalidFilter) || s != "" || !strings.Contains(err.Error(), "Present") {
+				t.Fatalf("Build = %q, %v; want ErrInvalidFilter", s, err)
+			}
+			if f.String() != "" {
+				t.Fatalf("String = %q, want empty for an invalid filter", f.String())
+			}
+		})
+	}
+	// Parse refuses the same forms, so parsed text cannot bypass the rule.
+	for _, in := range []string{"(member=)", "(member>=)", "(member<=)", "(member~=)", "(&(a=b)(!(member=)))"} {
+		if _, err := Parse(in); !errors.Is(err, ErrInvalidFilter) {
+			t.Errorf("Parse(%q) = %v, want ErrInvalidFilter", in, err)
+		}
+	}
+	// Non-empty values and Present are unaffected.
+	for _, f := range []Filter{Eq("member", "x"), Present("member"), Eq("member", " "), Eq("member", "\x00")} {
+		if _, err := f.Build(); err != nil {
+			t.Errorf("%v: %v", f, err)
+		}
 	}
 }

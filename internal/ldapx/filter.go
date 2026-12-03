@@ -68,6 +68,10 @@ type Filter struct{ n *node }
 
 func fail(err error) Filter { return Filter{&node{kind: kErr, err: err}} }
 
+// errEmptyAssertion is the reason given when an equality, ordering or
+// approximate match carries no value. See the package comment.
+const errEmptyAssertion = "empty assertion value; use Present to test whether an attribute exists"
+
 func invalid(msg string) Filter {
 	return fail(fmt.Errorf("%w: %s", ErrInvalidFilter, msg))
 }
@@ -113,22 +117,27 @@ func item(k kind, attr, value string, raw bool) Filter {
 	if err := ValidateAttribute(attr); err != nil {
 		return fail(err)
 	}
+	if value == "" {
+		return invalid(errEmptyAssertion)
+	}
 	return Filter{&node{kind: k, attr: attr, value: value, raw: raw}}
 }
 
-// Eq matches attr=value. The value may contain any bytes; it is escaped.
+// Eq matches attr=value. The value may contain any bytes; it is escaped. An
+// empty value is refused with ErrInvalidFilter: see the package comment.
 func Eq(attr, value string) Filter { return item(kEq, attr, value, false) }
 
 // EqBytes matches attr against binary data; every byte is rendered as \XX.
+// Empty data is refused with ErrInvalidFilter.
 func EqBytes(attr string, value []byte) Filter { return item(kEq, attr, string(value), true) }
 
-// GE matches attr>=value.
+// GE matches attr>=value. An empty value is refused with ErrInvalidFilter.
 func GE(attr, value string) Filter { return item(kGE, attr, value, false) }
 
-// LE matches attr<=value.
+// LE matches attr<=value. An empty value is refused with ErrInvalidFilter.
 func LE(attr, value string) Filter { return item(kLE, attr, value, false) }
 
-// Approx matches attr~=value.
+// Approx matches attr~=value. An empty value is refused with ErrInvalidFilter.
 func Approx(attr, value string) Filter { return item(kApprox, attr, value, false) }
 
 // Present matches entries that have attr.

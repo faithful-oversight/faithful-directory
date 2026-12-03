@@ -9,8 +9,9 @@ import (
 	"time"
 )
 
-// Audit action names emitted by the server. They are provisional until the
-// integration step adds them to the audit event catalog.
+// Audit action names emitted by the server. Each is an entry in the
+// internal/audit catalog under the same name; audit_catalog_test.go fails if
+// one is added here without a catalog entry.
 const (
 	ActionConfigLoad      = "server.config.load"
 	ActionStart           = "server.start"

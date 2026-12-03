@@ -699,3 +699,34 @@ func TestAllowedHostsConfig(t *testing.T) {
 		t.Errorf("env list = %q", got)
 	}
 }
+
+func TestAuditRecordTimeout(t *testing.T) {
+	t.Parallel()
+	if got := Defaults().Audit.RecordTimeout.D(); got != 5*time.Second {
+		t.Errorf("default = %v, want 5s", got)
+	}
+	// A file that does not mention it keeps the default.
+	cfg, err := decode(t, `{"server":{"dev_mode":true},"audit":{"allow_non_durable":true}}`)
+	if err != nil || cfg.Audit.RecordTimeout.D() != 5*time.Second {
+		t.Fatalf("file without the field: %v, %v", cfg, err)
+	}
+	cfg, err = decode(t, `{"server":{"dev_mode":true},"audit":{"record_timeout":"2s"}}`)
+	if err != nil || cfg.Audit.RecordTimeout.D() != 2*time.Second {
+		t.Fatalf("file value: %v, %v", cfg, err)
+	}
+	cfg, err = decode(t, `{"server":{"dev_mode":true},"audit":{"record_timeout":"2s"}}`, "FD_AUDIT_RECORD_TIMEOUT=750ms")
+	if err != nil || cfg.Audit.RecordTimeout.D() != 750*time.Millisecond {
+		t.Fatalf("env override: %v, %v", cfg, err)
+	}
+	for _, bad := range []string{"0s", "99ms", "61s", "-1s"} {
+		_, err := decode(t, `{"server":{"dev_mode":true},"audit":{"record_timeout":"`+bad+`"}}`)
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "audit.record_timeout") {
+			t.Errorf("%s: err = %v, want ErrInvalid naming audit.record_timeout", bad, err)
+		}
+	}
+	for _, ok := range []string{"100ms", "1m"} {
+		if _, err := decode(t, `{"server":{"dev_mode":true},"audit":{"record_timeout":"`+ok+`"}}`); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+}

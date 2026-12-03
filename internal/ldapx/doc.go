@@ -19,6 +19,14 @@
 //     error in a tree is reported by Build. String returns "" for an invalid
 //     filter, which is not a valid LDAP filter, so a caller that ignores the
 //     error fails closed. Production code should call Build.
+//   - An empty assertion value is rejected. Eq, EqBytes, GE, LE and Approx
+//     (and Parse, for the text forms) return ErrInvalidFilter for "", so
+//     "(member=)" is never rendered. Active Directory matches nothing for an
+//     empty value, which makes a deny check built from a blank input silently
+//     answer "no", and Not of it match every entry. There is no opt-in: Faithful
+//     Directory has no use for the RFC 4515 empty-value match. To test whether
+//     an attribute is set use Present, and have the caller refuse blank input
+//     before building a filter.
 //   - An empty And or Or is rejected. The RFC 4526 absolute true "(&)" and
 //     absolute false "(|)" exist only as AllTrue and AllFalse.
 //   - Filters are limited to MaxFilterLength bytes and MaxFilterDepth levels

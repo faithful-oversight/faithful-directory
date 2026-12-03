@@ -31,6 +31,7 @@ func newReloader(t *testing.T, dir string, clk *fakeClock, sink AuditSink) (*Cer
 func serialOf(t *testing.T, rl *CertReloader) string {
 	t.Helper()
 	c, err := rl.GetCertificate(nil)
+	rl.flushAudit() // reload events are delivered in the background
 	if err != nil || c == nil || c.Leaf == nil {
 		t.Fatalf("GetCertificate: %v %v", c, err)
 	}

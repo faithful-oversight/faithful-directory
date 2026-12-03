@@ -41,4 +41,32 @@
 //     /64). Forwarded-for headers are ignored until a trusted-proxy setting
 //     exists, because trusting them lets clients spoof their identity.
 //   - /readyz and /healthz reveal only an overall status.
+//   - Readiness checks are contained. Each registered check has at most one
+//     execution outstanding and at most maxConcurrentChecks run at once. A
+//     check still running at the readiness timeout is reported not ready, and
+//     while it is stuck every call reports it not ready at once instead of
+//     starting another; it recovers when it returns. Shutdown cancels the
+//     context of running checks.
+//   - Every audit delivery is bounded by audit.record_timeout (default 5s,
+//     range 100ms to 1m): startup, shutdown, TLS reload and request
+//     rejections. A sink sees one call at a time. If it ignores cancellation
+//     its call is abandoned, at most one per sink, and every later delivery
+//     fails fast with ErrAuditStalled and is counted (Server.AuditStats)
+//     until that call returns. Startup records its events within one record
+//     timeout and refuses to run if it cannot. Shutdown, including the stop
+//     event, ends within server.shutdown_timeout: the stop event may use up to
+//     audit.record_timeout of it (never more than half), and a stop event that
+//     is not recorded makes Serve return an error wrapping ErrStopNotRecorded
+//     instead of a clean stop. A TLS handshake never waits for the sink:
+//     reload events are queued (at most 8, extras are dropped and counted)
+//     and delivered by one background goroutine. A request rejection that
+//     must audit can wait for the sink up to the record timeout, and fails
+//     fast while the sink is stalled.
+//   - A request that exceeds server.request_timeout on /api/v1 gets 503 with
+//     the same JSON error body as every other error, including request_id
+//     and correlation_id.
+//   - Every Action* constant is an action in the internal/audit catalog under
+//     the same name; a test enforces it.
+//   - The command exit codes follow the portfolio table (0 ok, 1 findings,
+//     2 usage, 3 input error, 4 internal error); see cmd/faithful-directory.
 package server

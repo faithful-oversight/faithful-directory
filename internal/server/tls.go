@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/faithful-oversight/faithful-directory/internal/config"
@@ -54,6 +55,9 @@ type ReloaderOptions struct {
 	Clock  func() time.Time
 	Logger *slog.Logger
 	Audit  AuditSink
+	// AuditTimeout bounds each delivery of a reload event to Audit (default
+	// 5s). It has no effect when Audit is already a server-bounded sink.
+	AuditTimeout time.Duration
 	// TrustedDirs (config secrets.trusted_dirs) are the directories a
 	// symlinked key may resolve into; empty refuses a symlinked key.
 	TrustedDirs []string
@@ -72,7 +76,9 @@ func (s fileStamp) same(cur os.FileInfo) bool {
 // most once per interval, at handshake time. A failed reload (for example a
 // half-written file or a key that does not match) keeps the previous
 // certificate serving and is retried at the next check; it is logged and
-// audited.
+// audited. Auditing never runs on the handshake path: events are queued and a
+// background goroutine delivers them through a bounded, contained sink (see
+// guardedSink), so a stuck sink cannot delay or stall a handshake.
 type CertReloader struct {
 	certFile, keyFile string
 	interval          time.Duration
@@ -80,6 +86,12 @@ type CertReloader struct {
 	log               *slog.Logger
 	audit             AuditSink
 	trustedDirs       []string
+
+	auditMu      sync.Mutex
+	auditQ       []AuditEvent
+	auditActive  bool
+	auditWG      sync.WaitGroup
+	auditDropped atomic.Uint64
 
 	mu        sync.Mutex
 	cert      *tls.Certificate
@@ -100,9 +112,12 @@ func NewCertReloader(certFile, keyFile string, interval time.Duration, o Reloade
 	if o.Audit == nil {
 		o.Audit = NopAuditSink{}
 	}
+	if o.AuditTimeout <= 0 {
+		o.AuditTimeout = defaultAuditTimeout
+	}
 	r := &CertReloader{
 		certFile: certFile, keyFile: keyFile, interval: interval,
-		clock: o.Clock, log: o.Logger, audit: o.Audit, trustedDirs: o.TrustedDirs,
+		clock: o.Clock, log: o.Logger, audit: newGuardedSink(o.Audit, o.AuditTimeout), trustedDirs: o.TrustedDirs,
 	}
 	if _, err := r.load(); err != nil {
 		return nil, err
@@ -117,6 +132,9 @@ func NewCertReloader(certFile, keyFile string, interval time.Duration, o Reloade
 // directories always come from cfg; any value in o.TrustedDirs is replaced.
 func NewConfigCertReloader(cfg *config.Config, o ReloaderOptions) (*CertReloader, error) {
 	o.TrustedDirs = cfg.Secrets.TrustedDirs
+	if o.AuditTimeout <= 0 {
+		o.AuditTimeout = cfg.Audit.RecordTimeout.D()
+	}
 	return NewCertReloader(cfg.TLS.CertFile, cfg.TLS.KeyFile, cfg.TLS.ReloadInterval.D(), o)
 }
 
@@ -175,17 +193,65 @@ func readCertFile(path string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxCertBytes))
 }
 
-// GetCertificate implements tls.Config.GetCertificate.
+// maxPendingReloadAudits bounds the reload events waiting for delivery. Reloads
+// happen at most once per interval, so a full queue means the sink has been
+// stuck for a long time; further events are dropped, logged and counted.
+const maxPendingReloadAudits = 8
+
+// GetCertificate implements tls.Config.GetCertificate. It never waits for the
+// audit sink: a reload event is queued for background delivery.
 func (r *CertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	cert, ev := r.refresh()
 	if ev != nil {
 		ev.Time = r.clock()
-		if err := r.audit.Record(context.Background(), *ev); err != nil {
-			r.log.Error("audit sink failed", slog.String("action", ev.Action), slog.String("error", err.Error()))
-		}
+		r.enqueueAudit(*ev)
 	}
 	return cert, nil
 }
+
+// enqueueAudit queues ev and makes sure one delivery goroutine is running. At
+// most one such goroutine exists at a time, and it exits when the queue is
+// empty.
+func (r *CertReloader) enqueueAudit(ev AuditEvent) {
+	r.auditMu.Lock()
+	defer r.auditMu.Unlock()
+	if len(r.auditQ) >= maxPendingReloadAudits {
+		r.auditDropped.Add(1)
+		r.log.Error("tls reload audit event dropped: the audit queue is full",
+			slog.String("action", ev.Action), slog.String("status", ev.Status))
+		return
+	}
+	r.auditQ = append(r.auditQ, ev)
+	if r.auditActive {
+		return
+	}
+	r.auditActive = true
+	r.auditWG.Add(1)
+	go r.drainAudit()
+}
+
+func (r *CertReloader) drainAudit() {
+	defer r.auditWG.Done()
+	for {
+		r.auditMu.Lock()
+		if len(r.auditQ) == 0 {
+			r.auditActive = false
+			r.auditMu.Unlock()
+			return
+		}
+		ev := r.auditQ[0]
+		r.auditQ = r.auditQ[1:]
+		r.auditMu.Unlock()
+		// The sink is bounded by its own deadline (see newGuardedSink).
+		if err := r.audit.Record(context.Background(), ev); err != nil {
+			r.log.Error("audit sink failed", slog.String("action", ev.Action), slog.String("error", err.Error()))
+		}
+	}
+}
+
+// flushAudit waits until the queued reload events have been delivered or
+// dropped. For tests; delivery is bounded, so it always returns.
+func (r *CertReloader) flushAudit() { r.auditWG.Wait() }
 
 // refresh checks the files when the interval has elapsed. Auditing happens
 // in the caller, outside the lock, so a slow sink cannot stall handshakes.

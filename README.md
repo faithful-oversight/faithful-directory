@@ -32,7 +32,9 @@ Requires Go 1.24 or newer.
 go build ./...
 ```
 
-Run every check with `make check` or `scripts/check.sh all`. Run one stage with `scripts/check.sh <stage>`. Continuous integration is committed but gated: its jobs run only when the repository variable `FD_CI_ENABLED` is `true` (see the [Phase 0 plan](docs/engineering/phase-0-plan.md)).
+Run every check with `make all` or `scripts/check.sh all`. Run one stage with `scripts/check.sh <stage>`. Continuous integration is committed but gated: its jobs run only when the repository variable `FD_CI_ENABLED` is `true` (see the [Phase 0 plan](docs/engineering/phase-0-plan.md)).
+
+`faithful-directory --check-config` exits 3 exactly when running the server would refuse to start. Until the audit ledger is wired in (Phase 1) the binary has only a non-durable log sink, so `configs/example.json` (`audit.allow_non_durable` false) fails `--check-config` and start-up with "audit sink is not durable." For development, set `audit.allow_non_durable`, `FD_AUDIT_ALLOW_NON_DURABLE=true` or `--dev-allow-log-audit` (see `configs/dev.json`). The configuration file rejects unknown keys, so the example cannot carry a comment about this.
 
 The project uses only the Go standard library until an architecture decision record adds a dependency.
 

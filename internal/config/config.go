@@ -145,6 +145,12 @@ type AuditConfig struct {
 	// the server refuses to start. It exists for developer workstations until
 	// the audit ledger is wired into the binary. Never enable it in production.
 	AllowNonDurable bool `json:"allow_non_durable"`
+	// RecordTimeout bounds every delivery of a server audit event to the
+	// sink (startup, shutdown, TLS reload and request rejections). A sink
+	// that has not returned by then is treated as failed: startup refuses to
+	// run, and later deliveries fail fast while one abandoned call is still
+	// outstanding. Default 5s; allowed range 100ms to 1m.
+	RecordTimeout Duration `json:"record_timeout"`
 }
 
 // SecretsConfig lists secret file paths. Each file must be mode 0600 or
@@ -191,6 +197,7 @@ func Defaults() Config {
 			IdleTTL:           Duration(10 * time.Minute),
 		},
 		Logging: LoggingConfig{Level: "info"},
+		Audit:   AuditConfig{RecordTimeout: Duration(5 * time.Second)},
 	}
 }
 

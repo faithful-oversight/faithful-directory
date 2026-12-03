@@ -120,6 +120,7 @@ var envVars = []envVar{
 	durVar("FD_RATE_LIMIT_IDLE_TTL", func(c *Config) *Duration { return &c.RateLimit.IdleTTL }),
 	strVar("FD_LOGGING_LEVEL", func(c *Config) *string { return &c.Logging.Level }),
 	boolVar("FD_AUDIT_ALLOW_NON_DURABLE", func(c *Config) *bool { return &c.Audit.AllowNonDurable }),
+	durVar("FD_AUDIT_RECORD_TIMEOUT", func(c *Config) *Duration { return &c.Audit.RecordTimeout }),
 	strVar("FD_SECRETS_SESSION_KEY_FILE", func(c *Config) *string { return &c.Secrets.SessionKeyFile }),
 	strVar("FD_SECRETS_DATABASE_PASSWORD_FILE", func(c *Config) *string { return &c.Secrets.DatabasePasswordFile }),
 }

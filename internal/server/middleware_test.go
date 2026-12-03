@@ -5,6 +5,7 @@ package server
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -670,5 +671,44 @@ func TestTraceparentForwardedInCanonicalFormOnly(t *testing.T) {
 	serve(h, "GET", "/", map[string]string{HeaderTraceparent: base + "-vendor-extension"}, nil)
 	if got != base {
 		t.Errorf("stored %q, want canonical %q", got, base)
+	}
+}
+
+// G-FE-44: a timed-out request gets the same error shape as every other
+// error, with both IDs, so a client always has an ID to quote. The chain is the
+// one buildHandler uses for /api/v1: requestContext outermost, then the
+// timeout around a handler that outlives it.
+func TestAPITimeoutCarriesRequestAndCorrelationIDs(t *testing.T) {
+	t.Parallel()
+	slow := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	ids := newIDSource(strings.NewReader(strings.Repeat("0123456789abcdef", 64)))
+	h := chain(slow, requestContext(ids), withTimeout(30*time.Millisecond))
+	w := serve(h, "GET", "/api/v1/users", map[string]string{"X-Correlation-ID": "FD-4242"}, nil)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d, want 503", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("content type %q", ct)
+	}
+	var got errorBody
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("body %q: %v", w.Body.String(), err)
+	}
+	if got.Error != "timeout" || got.Message != "request timed out" {
+		t.Errorf("body = %+v", got)
+	}
+	if got.RequestID == "" || got.RequestID != w.Header().Get(HeaderRequestID) {
+		t.Errorf("request_id %q, header %q", got.RequestID, w.Header().Get(HeaderRequestID))
+	}
+	if got.CorrelationID != "FD-4242" || got.CorrelationID != w.Header().Get(HeaderCorrelationID) {
+		t.Errorf("correlation_id %q, header %q", got.CorrelationID, w.Header().Get(HeaderCorrelationID))
+	}
+	// It is the shape writeError produces for every other error.
+	ref := serve(chain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, r, http.StatusServiceUnavailable, "timeout", "request timed out")
+	}), requestContext(newIDSource(strings.NewReader(strings.Repeat("0123456789abcdef", 64))))),
+		"GET", "/api/v1/users", map[string]string{"X-Correlation-ID": "FD-4242"}, nil)
+	if ref.Body.String() != w.Body.String() {
+		t.Errorf("timeout body %q differs from writeError body %q", w.Body.String(), ref.Body.String())
 	}
 }

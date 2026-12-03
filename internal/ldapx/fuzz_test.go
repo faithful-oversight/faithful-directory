@@ -40,6 +40,12 @@ func FuzzEscapeValue(f *testing.F) {
 		}
 		// Whatever the value, it must stay a single leaf when embedded.
 		fl, err := Eq("cn", in).Build()
+		if in == "" {
+			if !errors.Is(err, ErrInvalidFilter) {
+				t.Fatalf("empty value: err = %v, want ErrInvalidFilter", err)
+			}
+			return
+		}
 		if err != nil {
 			if len(in) > MaxFilterLength/3 {
 				return

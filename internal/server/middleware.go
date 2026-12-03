@@ -468,10 +468,6 @@ func rateLimit(lim *Limiter, rej *rejector) middleware {
 	}
 }
 
-// timeoutBody is the body http.TimeoutHandler sends when a handler runs too
-// long.
-const timeoutBody = `{"error":"timeout","message":"request timed out"}` + "\n"
-
 // requestHost extracts the lower-cased host from a Host header value: the
 // port, IPv6 brackets and a trailing dot are removed.
 func requestHost(hostport string) string {
@@ -508,16 +504,33 @@ func hostAllowList(allowed []string, rej *rejector) middleware {
 	}
 }
 
-// withTimeout bounds handler execution. The JSON content type is set up
-// front because http.TimeoutHandler does not set one on its 503.
+// withTimeout bounds handler execution. A request that runs too long gets
+// 503 with the same JSON error body as every other error, including its
+// request_id and correlation_id. http.TimeoutHandler writes a fixed body
+// chosen when it is built, so one is built per request, with that request's
+// IDs in the body. The JSON content type is set up front because
+// http.TimeoutHandler does not set one on its 503; a handler that finishes
+// in time overrides it.
 func withTimeout(d time.Duration) middleware {
 	return func(next http.Handler) http.Handler {
-		th := http.TimeoutHandler(next, d, timeoutBody)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			th.ServeHTTP(w, r)
+			http.TimeoutHandler(next, d, timeoutBody(r)).ServeHTTP(w, r)
 		})
 	}
+}
+
+// timeoutBody renders the 503 body for a timed-out request. It is built from
+// errorBody so it cannot drift from writeError.
+func timeoutBody(r *http.Request) string {
+	b, err := json.Marshal(errorBody{
+		Error: "timeout", Message: "request timed out",
+		RequestID: RequestIDFrom(r.Context()), CorrelationID: CorrelationIDFrom(r.Context()),
+	})
+	if err != nil { // cannot happen: errorBody holds only strings
+		return `{"error":"timeout","message":"request timed out"}` + "\n"
+	}
+	return string(b) + "\n"
 }
 
 // chain applies middleware so the first listed is outermost.

@@ -33,6 +33,10 @@
 //     The audit ledger is not yet wired into the binary (Phase 1), so until
 //     then every real run needs this setting, and it produces a loud warning
 //     and shows in --check-config output. Never set it in production.
+//   - Every delivery of a server audit event is bounded by audit.record_timeout
+//     (FD_AUDIT_RECORD_TIMEOUT, default 5s, range 100ms to 1m). A sink that does
+//     not answer in time fails the delivery: startup refuses to run, shutdown
+//     reports the failure, and a TLS handshake is never held up by it.
 //   - Redacted returns a copy that is safe to print.
 //
 // Errors wrap ErrMalformed (unreadable or unparsable input) or ErrInvalid

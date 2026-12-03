@@ -30,7 +30,18 @@ import (
 // trigger the registered checks (which may hit databases or directories).
 const readinessCacheTTL = time.Second
 
+// maxConcurrentChecks bounds how many readiness checks run at the same time.
+// Each registered check also has at most one execution outstanding, so the
+// goroutines readiness can hold is bounded by the number of registered checks
+// no matter how often /readyz is called.
+const maxConcurrentChecks = 8
+
+// defaultAuditTimeout is used when the configuration carries no
+// audit.record_timeout (a Config built by hand rather than loaded).
+const defaultAuditTimeout = 5 * time.Second
+
 // ReadinessCheck reports whether a dependency is usable. It must honor ctx.
+// A check that does not is still contained: see Server.AddReadinessCheck.
 type ReadinessCheck func(ctx context.Context) error
 
 // Options are the dependencies of New. Only Config is required.
@@ -49,6 +60,7 @@ type Server struct {
 	log      *slog.Logger
 	audit    AuditSink
 	clock    func() time.Time
+	guard    *guardedSink // audit is the same sink, bounded; kept for its counters
 	rej      *rejector
 	limiter  *Limiter
 	reloader *CertReloader
@@ -57,16 +69,33 @@ type Server struct {
 	draining atomic.Bool
 
 	checksMu sync.RWMutex
-	checks   []namedCheck
+	checks   []*registeredCheck
+	// checkBase is the parent of every check execution; Serve cancels it when
+	// shutdown begins so cooperative checks stop.
+	checkBase    context.Context
+	cancelChecks context.CancelFunc
+	checkSem     chan struct{}
 
 	readyMu     sync.Mutex
 	readyAt     time.Time
 	readyResult bool
 }
 
-type namedCheck struct {
+// registeredCheck is a readiness check and its single outstanding execution.
+type registeredCheck struct {
 	name string
 	fn   ReadinessCheck
+
+	mu  sync.Mutex
+	run *checkRun // nil when no execution is outstanding
+}
+
+// checkRun is one execution of a check. ctx ends at the readiness timeout or
+// when the server shuts down. err is valid once done is closed.
+type checkRun struct {
+	ctx  context.Context
+	done chan struct{}
+	err  error
 }
 
 // New builds a Server. It loads the TLS certificate when TLS is configured,
@@ -89,6 +118,15 @@ func New(o Options) (*Server, error) {
 	if err := s.checkAuditDurability(); err != nil {
 		return nil, err
 	}
+	// Every server audit delivery goes through one bounded, contained sink.
+	timeout := cfg.Audit.RecordTimeout.D()
+	if timeout <= 0 {
+		timeout = defaultAuditTimeout
+	}
+	s.guard = newGuardedSink(s.audit, timeout)
+	s.audit = s.guard
+	s.checkBase, s.cancelChecks = context.WithCancel(context.Background())
+	s.checkSem = make(chan struct{}, maxConcurrentChecks)
 	entropy := o.Rand
 	if entropy == nil {
 		entropy = rand.Reader
@@ -123,10 +161,18 @@ var ErrNonDurableAudit = errors.New("server: audit sink is not durable")
 // checkAuditDurability refuses a sink that cannot satisfy the AuditSink
 // durability contract unless the operator explicitly allowed it.
 func (s *Server) checkAuditDurability() error {
-	if IsDurable(s.audit) {
+	return CheckAuditDurability(s.audit, s.cfg)
+}
+
+// CheckAuditDurability is the single decision start-up uses to accept or
+// refuse an audit sink: nil if sink is durable or the configuration allows a
+// non-durable one, otherwise an error wrapping ErrNonDurableAudit. New and
+// the --check-config command both call it so they cannot disagree.
+func CheckAuditDurability(sink AuditSink, cfg *config.Config) error {
+	if IsDurable(sink) {
 		return nil
 	}
-	if !s.cfg.Audit.AllowNonDurable {
+	if !cfg.Audit.AllowNonDurable {
 		return fmt.Errorf("%w; connect the audit ledger, or for development only set audit.allow_non_durable=true (--dev-allow-log-audit)", ErrNonDurableAudit)
 	}
 	return nil
@@ -137,10 +183,29 @@ func (s *Server) Handler() http.Handler { return s.handler }
 
 // AddReadinessCheck registers a named dependency check for /readyz. Names
 // appear only in logs, never in responses.
+//
+// A check runs at most once at a time. If it has not returned by the
+// readiness timeout it is reported as not ready, and while it is still
+// running every later /readyz call reports it as not ready at once without
+// starting another execution. It becomes ready again the next time it is
+// run after it returns. A check that ignores its context therefore costs one
+// goroutine, not one per probe.
 func (s *Server) AddReadinessCheck(name string, fn ReadinessCheck) {
 	s.checksMu.Lock()
 	defer s.checksMu.Unlock()
-	s.checks = append(s.checks, namedCheck{name, fn})
+	s.checks = append(s.checks, &registeredCheck{name: name, fn: fn})
+}
+
+// AuditStats returns the delivery counters of the server's audit sink,
+// including deliveries that timed out, calls abandoned inside a sink that
+// ignored cancellation, deliveries refused while one was abandoned, and TLS
+// reload events dropped because the reload audit queue was full.
+func (s *Server) AuditStats() AuditStats {
+	st := s.guard.Stats()
+	if s.reloader != nil {
+		st.TLSReloadDropped = s.reloader.auditDropped.Load()
+	}
+	return st
 }
 
 func (s *Server) buildHandler(ids *idSource) http.Handler {
@@ -224,53 +289,97 @@ func (s *Server) ready(ctx context.Context) bool {
 	if now := s.clock(); !s.readyAt.IsZero() && now.Sub(s.readyAt) < readinessCacheTTL {
 		return s.readyResult
 	}
-	ok := s.runChecks(ctx)
+	ok, complete := s.runChecks(ctx)
+	if !complete {
+		return false // the caller went away; do not cache a result nobody waited for
+	}
 	s.readyAt, s.readyResult = s.clock(), ok
 	return ok
 }
 
-// runChecks runs every check concurrently, each bounded by the readiness
-// timeout. A check that ignores its context is abandoned at the deadline
-// (its goroutine finishes on its own); one that panics counts as failed.
-func (s *Server) runChecks(ctx context.Context) bool {
+// startCheck returns the outstanding execution of c, starting one only if
+// there is none. started reports whether this call started it.
+func (s *Server) startCheck(c *registeredCheck) (run *checkRun, started bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.run != nil {
+		return c.run, false
+	}
+	ctx, cancel := context.WithTimeout(s.checkBase, s.cfg.Server.ReadinessTimeout.D())
+	run = &checkRun{ctx: ctx, done: make(chan struct{})}
+	c.run = run
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				run.err = fmt.Errorf("check panicked: %v", p)
+			}
+			c.mu.Lock()
+			c.run = nil
+			c.mu.Unlock()
+			// done closes before the context is canceled, so a waiter that
+			// sees the context end can tell a finished check from a stuck one.
+			close(run.done)
+			cancel()
+		}()
+		select {
+		case s.checkSem <- struct{}{}:
+			defer func() { <-s.checkSem }()
+		case <-ctx.Done():
+			run.err = errors.New("check not started: too many checks running")
+			return
+		}
+		run.err = c.fn(ctx)
+	}()
+	return run, true
+}
+
+// runChecks runs every registered check, each with at most one execution
+// outstanding and at most maxConcurrentChecks running at once, and reports
+// whether all are ready. complete is false when ctx ended before the answer
+// was known.
+//
+// A check still running past the readiness timeout counts as not ready; its
+// goroutine is left to finish and is reused, not duplicated, by later calls.
+// One that panics counts as failed.
+func (s *Server) runChecks(ctx context.Context) (ok, complete bool) {
 	s.checksMu.RLock()
-	checks := append([]namedCheck(nil), s.checks...)
+	checks := append([]*registeredCheck(nil), s.checks...)
 	s.checksMu.RUnlock()
 
-	type result struct {
-		name string
-		err  error
+	runs := make([]*checkRun, len(checks))
+	started := make([]bool, len(checks))
+	for i, c := range checks {
+		// An execution outlives the request that started it, so it is parented
+		// on checkBase, not on ctx.
+		runs[i], started[i] = s.startCheck(c) //nolint:contextcheck // see above
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.Server.ReadinessTimeout.D())
-	defer cancel()
-	results := make(chan result, len(checks))
-	for _, c := range checks {
-		go func() {
-			defer func() {
-				if p := recover(); p != nil {
-					results <- result{c.name, fmt.Errorf("check panicked: %v", p)}
-				}
-			}()
-			results <- result{c.name, c.fn(cctx)}
-		}()
-	}
-	ok := true
-	for range checks {
+	ok = true
+	for i, run := range runs {
 		select {
-		case res := <-results:
-			if res.err != nil {
+		case <-run.done:
+		case <-run.ctx.Done():
+			select {
+			case <-run.done:
+			default:
 				ok = false
-				s.log.LogAttrs(ctx, slog.LevelWarn, "readiness check failed",
-					slog.String("check", res.name), slog.String("error", res.err.Error()))
+				msg := "readiness check timed out"
+				if !started[i] {
+					msg = "readiness check still running from an earlier request"
+				}
+				s.log.LogAttrs(ctx, slog.LevelWarn, msg,
+					slog.String("check", checks[i].name), slog.Duration("timeout", s.cfg.Server.ReadinessTimeout.D()))
+				continue
 			}
-		case <-cctx.Done():
+		case <-ctx.Done():
+			return false, false
+		}
+		if run.err != nil {
 			ok = false
-			s.log.LogAttrs(ctx, slog.LevelWarn, "readiness checks timed out",
-				slog.Duration("timeout", s.cfg.Server.ReadinessTimeout.D()))
-			return ok
+			s.log.LogAttrs(ctx, slog.LevelWarn, "readiness check failed",
+				slog.String("check", checks[i].name), slog.String("error", run.err.Error()))
 		}
 	}
-	return ok
+	return ok, true
 }
 
 // httpServer builds the net/http server with the configured limits.
@@ -312,12 +421,23 @@ func (s *Server) Run(ctx context.Context) error {
 	return s.Serve(ctx, ln)
 }
 
-// Serve serves on ln until ctx is canceled or the listener fails. Startup
-// fails closed: if the audit sink rejects the startup events the listener is
-// closed and nothing is served. On cancellation the server stops accepting
-// connections and waits up to the configured shutdown timeout for in-flight
-// requests, then closes them and returns ErrShutdownTimeout.
+// Serve serves on ln until ctx is canceled or the listener fails.
+//
+// Startup fails closed. The startup events must be recorded within
+// audit.record_timeout in total; if the sink rejects them, does not answer in
+// time, or ctx is canceled first, the listener is closed, nothing is served,
+// and the error wraps the cause (ErrAuditTimeout for a missed deadline).
+//
+// On cancellation the server stops accepting connections and waits for
+// in-flight requests, then closes them and returns ErrShutdownTimeout if
+// they did not finish. The whole shutdown, including the stop event, is
+// bounded by server.shutdown_timeout: the stop event is reserved up to
+// audit.record_timeout (never more than half of the shutdown timeout) of
+// that time, and draining gets the rest. If the stop event is not recorded
+// the returned error wraps ErrStopNotRecorded, so a failed audit is never
+// reported as a clean stop.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	defer s.cancelChecks()
 	bg := context.WithoutCancel(ctx)
 
 	if !IsDurable(s.audit) {
@@ -326,21 +446,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	for _, w := range s.cfg.Meta.Warnings {
 		s.log.Warn("configuration warning", slog.String("warning", w))
 	}
-	start := []AuditEvent{
-		{Action: ActionConfigLoad, Status: StatusSuccess, Detail: "configuration loaded", Attrs: map[string]string{
-			"source": s.cfg.Meta.Source, "config_sha256": s.cfg.Meta.Digest,
-			"warnings": strconv.Itoa(len(s.cfg.Meta.Warnings)),
-		}},
-		{Action: ActionStart, Status: StatusSuccess, Detail: "server starting", Attrs: s.startAttrs(ln)},
-	}
-	for i := range start {
-		start[i].Time = s.clock()
-		if err := s.audit.Record(bg, start[i]); err != nil {
-			if cerr := ln.Close(); cerr != nil {
-				s.log.Warn("closing listener failed", slog.String("error", cerr.Error()))
-			}
-			return fmt.Errorf("server: audit sink rejected %s; refusing to start: %w", start[i].Action, err)
+	if err := s.recordStartup(ctx, ln); err != nil {
+		if cerr := ln.Close(); cerr != nil {
+			s.log.Warn("closing listener failed", slog.String("error", cerr.Error()))
 		}
+		return err
 	}
 
 	srv := s.httpServer()
@@ -360,24 +470,64 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		if err == nil || errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
-		s.recordStop(bg, StatusFailure, "serve_failed", "server stopped on error")
-		return fmt.Errorf("server: serve: %w", err)
+		serr := s.recordStop(bg, wallNow().Add(s.stopReserve()), StatusFailure, "serve_failed", "server stopped on error")
+		return errors.Join(fmt.Errorf("server: serve: %w", err), serr)
 	case <-ctx.Done():
 	}
 
 	s.draining.Store(true)
-	s.log.Info("shutdown initiated", slog.Duration("timeout", s.cfg.Server.ShutdownTimeout.D()))
-	sctx, cancel := context.WithTimeout(bg, s.cfg.Server.ShutdownTimeout.D())
+	s.cancelChecks()
+	shutdownTimeout := s.cfg.Server.ShutdownTimeout.D()
+	exitBy := wallNow().Add(shutdownTimeout)
+	// The stop event gives up one grace period early, so the delivery's own
+	// grace and scheduling jitter still end before exitBy.
+	stopBy := exitBy.Add(-2 * auditGrace)
+	s.log.Info("shutdown initiated", slog.Duration("timeout", shutdownTimeout))
+	sctx, cancel := context.WithDeadline(bg, exitBy.Add(-s.stopReserve()))
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
 		_ = srv.Close()
 		s.awaitServe(errCh)
-		s.recordStop(bg, StatusFailure, "shutdown_timeout", "graceful shutdown timed out; connections closed")
-		return fmt.Errorf("%w: %w", ErrShutdownTimeout, err)
+		serr := s.recordStop(bg, stopBy, StatusFailure, "shutdown_timeout", "graceful shutdown timed out; connections closed")
+		return errors.Join(fmt.Errorf("%w: %w", ErrShutdownTimeout, err), serr)
 	}
 	s.awaitServe(errCh)
-	s.recordStop(bg, StatusSuccess, "", "server stopped")
+	serr := s.recordStop(bg, stopBy, StatusSuccess, "", "server stopped")
+	if serr != nil {
+		return serr
+	}
 	s.log.Info("shutdown complete")
+	return nil
+}
+
+// stopReserve is the part of the shutdown timeout set aside for recording the
+// stop event: the record timeout plus its grace, but at most half.
+func (s *Server) stopReserve() time.Duration {
+	return min(s.guard.timeout+auditGrace, s.cfg.Server.ShutdownTimeout.D()/2)
+}
+
+// recordStartup records the configuration-load and start events, all within
+// one record timeout. Any failure, including cancellation, is returned as a
+// refusal to start.
+func (s *Server) recordStartup(ctx context.Context, ln net.Listener) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("server: canceled before the startup events were recorded; refusing to start: %w", err)
+	}
+	start := []AuditEvent{
+		{Action: ActionConfigLoad, Status: StatusSuccess, Detail: "configuration loaded", Attrs: map[string]string{
+			"source": s.cfg.Meta.Source, "config_sha256": s.cfg.Meta.Digest,
+			"warnings": strconv.Itoa(len(s.cfg.Meta.Warnings)),
+		}},
+		{Action: ActionStart, Status: StatusSuccess, Detail: "server starting", Attrs: s.startAttrs(ln)},
+	}
+	sctx, cancel := context.WithTimeout(ctx, s.guard.timeout)
+	defer cancel()
+	for i := range start {
+		start[i].Time = s.clock()
+		if err := s.audit.Record(sctx, start[i]); err != nil {
+			return fmt.Errorf("server: audit sink rejected %s; refusing to start: %w", start[i].Action, err)
+		}
+	}
 	return nil
 }
 
@@ -389,9 +539,21 @@ func (s *Server) awaitServe(errCh <-chan error) {
 	}
 }
 
-func (s *Server) recordStop(ctx context.Context, status, code, detail string) {
-	s.rej.emit(ctx, AuditEvent{Action: ActionStop, Status: status, StatusCode: code, Detail: detail,
-		Attrs: map[string]string{"node": s.cfg.NodeID}}, false)
+// recordStop records the stop event, giving up at deadline (and sooner if the
+// sink is slower than audit.record_timeout). It returns nil only if the sink
+// accepted the event; otherwise the error wraps ErrStopNotRecorded and is
+// also logged. It never blocks past the deadline plus the delivery grace.
+func (s *Server) recordStop(ctx context.Context, deadline time.Time, status, code, detail string) error {
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	ev := AuditEvent{Time: s.clock(), Action: ActionStop, Status: status, StatusCode: code, Detail: detail,
+		Attrs: map[string]string{"node": s.cfg.NodeID}}
+	if err := s.audit.Record(ctx, ev); err != nil {
+		s.log.LogAttrs(ctx, slog.LevelError, "audit sink did not record the stop event",
+			slog.String("error", err.Error()))
+		return fmt.Errorf("%w: %w", ErrStopNotRecorded, err)
+	}
+	return nil
 }
 
 // SignalContext returns a context canceled by SIGINT or SIGTERM. Call stop

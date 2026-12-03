@@ -49,7 +49,7 @@ func TestCheckConfigAcceptsTrustedSymlinkedKey(t *testing.T) {
 	cert, key, archive := mountedKey(t, 0o600)
 	path := writeConfig(t, tlsConfigJSON(cert, key, archive))
 
-	code, _, stderr := runArgs(t, nil, "--config", path, "--check-config")
+	code, _, stderr := runArgs(t, nil, "--config", path, "--check-config", "--dev-allow-log-audit")
 	if code != exitOK {
 		t.Fatalf("--check-config refused a trusted symlinked key: code %d stderr %q", code, stderr)
 	}

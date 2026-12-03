@@ -95,6 +95,7 @@ func (c *Config) validateLimits(p *problems) {
 	p.durRange("server.request_timeout", s.RequestTimeout, time.Second, 10*time.Minute)
 	p.durRange("server.readiness_timeout", s.ReadinessTimeout, 100*time.Millisecond, time.Minute)
 	p.durRange("server.shutdown_timeout", s.ShutdownTimeout, time.Second, 10*time.Minute)
+	p.durRange("audit.record_timeout", c.Audit.RecordTimeout, 100*time.Millisecond, time.Minute)
 	if s.ReadHeaderTimeout > s.ReadTimeout {
 		p.addf("server.read_header_timeout must not exceed server.read_timeout")
 	}

@@ -32,6 +32,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Readiness checks run at most once at a time each, at most eight together, and a check stuck past `readiness_timeout` reports not ready at once instead of starting another run (review finding R7-02).
+- Every server audit delivery is bounded by the new `audit.record_timeout` (`FD_AUDIT_RECORD_TIMEOUT`, default 5s). A sink that ignores cancellation is abandoned after a short grace and later deliveries fail fast until it returns. Start-up refuses to start when its events cannot be recorded in time, shutdown stays within `server.shutdown_timeout`, and an unrecorded stop event makes `Serve` return `ErrStopNotRecorded`. TLS reload events no longer delay the handshake (review finding R7-03).
+- A request timeout now returns the same JSON error body as other errors, with its `request_id` and `correlation_id` (review finding G-FE-44).
+- LDAP filters refuse an empty assertion value (`(a=)`, `>=`, `<=`, `~=`), built or parsed; use `Present` for "has a value" (review finding G3s-05).
+- `--check-config` exits 3 whenever start-up would refuse the configuration, including a non-durable audit sink without the override (Filip, 2026-12-03). `configs/example.json` fails it until Phase 1 wires the ledger.
 - A manual CI run with `deep` ticked now fails unless the deep jobs pass. Before, the aggregate treated skipped deep jobs as optional on every manual run (review finding R7-01).
 - Coverage thresholds of 95% now also apply to `internal/config`, `internal/flight`, `internal/flightaudit` and `internal/intent` (review finding G3d-01).
 - Replaying owed audit events can no longer delay monitoring or undo, or erase an operator's rollback request (review findings FD-PR1-R6-01 and FD-PR1-G2-01). Before, every leased operation replayed the whole list of events the flight record owed the trail before its first gate evaluation or undo. The replay had no total time limit, so a backlog of slow failures could hide a short breach and delay rollback by minutes. A rollback requested during the replay was cleared when its two-interval wait ran out, and so was any request at the next claim. Now:
@@ -61,6 +66,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Exit codes follow the portfolio table: 0 ok, 1 findings, 2 usage, 3 input or configuration error, 4 internal or runtime failure. `faithful-directory` used 64, 2, 3 and 1; `fdirctl` used 64 for usage and 3 for internal errors (review finding G3a-03).
 - ADRs 0002 (Go), 0009 (OCSF events) and 0012 (Go engineering baseline) are accepted (Filip, 2026-12-03).
 - `AGENTS.md` names the assistant roles: Claude builds and fixes, and ChatGPT and Grok are independent reviewers. Finding IDs carry a reviewer prefix (`R` for ChatGPT, `G` for Grok).
 - Cleanup from the first full pipeline run: Windows-portable server tests (signal test moved to a Unix-only file), lint findings fixed across the core packages, REUSE annotations for `go.mod` and the Cedar golden files, Markdown code-fence languages, Vale wording and vocabulary fixes, and CI now also runs on pushes to `integration/**`.

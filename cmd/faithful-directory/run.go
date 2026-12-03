@@ -20,13 +20,15 @@ import (
 	"github.com/faithful-oversight/faithful-directory/internal/version"
 )
 
-// Process exit codes. Documented in main.go.
+// Process exit codes, the portfolio table. Documented in main.go. A
+// configuration that cannot be read and one that is invalid are both input
+// errors (3); stderr tells them apart.
 const (
 	exitOK               = 0
-	exitRuntime          = 1
-	exitConfigUnreadable = 2
+	exitUsage            = 2
+	exitConfigUnreadable = 3
 	exitConfigInvalid    = 3
-	exitUsage            = 64
+	exitRuntime          = 4
 	service              = "faithful-directory"
 	configEnvVar         = "FD_CONFIG"
 )
@@ -60,7 +62,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		devAudit   = fs.Bool("dev-allow-log-audit", false, "DEVELOPMENT ONLY: allow the non-durable log-only audit sink (same as audit.allow_non_durable)")
 	)
 	fs.Usage = func() {
-		say(stderr, "Usage: %s --config FILE [--check-config] [--dev-allow-log-audit]\n       %s --version\n\nExit codes: 0 ok, 1 runtime failure, 2 config unreadable or malformed, 3 config invalid, 64 usage error.\n\n", service, service)
+		say(stderr, "Usage: %s --config FILE [--check-config] [--dev-allow-log-audit]\n       %s --version\n\nExit codes: 0 ok, 2 usage error, 3 configuration unreadable, malformed or invalid, 4 internal or runtime failure.\n\n", service, service)
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -101,6 +103,11 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	return serve(ctx, cfg, stderr)
 }
 
+// binarySink is the audit sink this binary wires in: the interim log sink
+// until the ledger is connected (Phase 1). --check-config asks the same
+// durability question about it that start-up does.
+func binarySink(logger *slog.Logger) server.AuditSink { return server.LogAuditSink{Logger: logger} }
+
 func configExitCode(err error) int {
 	if errors.Is(err, config.ErrInvalid) {
 		return exitConfigInvalid
@@ -117,11 +124,14 @@ func checkConfig(cfg *config.Config, stdout, stderr io.Writer) int {
 			return exitConfigInvalid
 		}
 	}
+	// The same decision server.New makes at start-up, so --check-config exits
+	// 3 exactly when running would refuse to start.
+	if err := server.CheckAuditDurability(binarySink(nil), cfg); err != nil {
+		say(stderr, "configuration error: %v\n", err)
+		return exitConfigInvalid
+	}
 	for _, w := range cfg.Meta.Warnings {
 		say(stderr, "WARNING: %s\n", w)
-	}
-	if !cfg.Audit.AllowNonDurable {
-		say(stderr, "WARNING: this binary only has the non-durable log audit sink until the ledger is wired in (Phase 1); `run` will refuse to start without audit.allow_non_durable or --dev-allow-log-audit\n")
 	}
 	red := cfg.Redacted()
 	enc := json.NewEncoder(stdout)
@@ -154,7 +164,7 @@ func serve(ctx context.Context, cfg *config.Config, stderr io.Writer) int {
 	// Interim sink: audit events are written to the log until the ledger is
 	// connected (Phase 1). LogAuditSink is not durable, so server.New refuses
 	// it unless audit.allow_non_durable or --dev-allow-log-audit is set.
-	srv, err := server.New(server.Options{Config: cfg, Logger: logger, Audit: server.LogAuditSink{Logger: logger}})
+	srv, err := server.New(server.Options{Config: cfg, Logger: logger, Audit: binarySink(logger)})
 	if err != nil {
 		logger.Error("cannot create server", slog.String("error", err.Error()))
 		return exitRuntime
