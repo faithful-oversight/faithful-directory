@@ -154,7 +154,7 @@
 
   - A gate name chosen by the flight's creator has the same effect on every `gates.evaluated` record.
   - SIEM rules keyed on `OU=Tier0` in `targets[].dn` miss these events.
-  - False positives on legitimate content: `Password max age changed to 42.00:00:00` and `Password expiry set to 2026-12-31T23:59:59Z` have the value redacted, and a group named `ASIAPACIFICFINANCE01` is redacted as an AWS key ID.
+  - False positives on legitimate content: `Password max age changed to 42.00:00:00` and `Password expiry set to 2026-12-31T23:59:59Z` have the value redacted, and a group whose name is `ASIA` followed by 16 capitals and digits (the case in `review_round3_test.go`) is redacted as an AWS key ID.
 - **Fix:**
   - In identity fields (DN, name, UPN, UID), apply only patterns whose matches are self-delimiting: JWT, AKIA-style IDs, GitHub and Slack tokens, PEM *with* a footer.
   - In DNs, end bare values at `,` `+` `;`, and in DN and name fields never let a match run past the RDN that contains it.
