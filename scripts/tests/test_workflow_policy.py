@@ -174,6 +174,84 @@ class WorkflowPolicy(unittest.TestCase):
         self.assertTrue(policy.check_aggregate("ci.yml", scalar, expected))
 
 
+SCHEDULE_OK = (
+    "jobs:\n  a:\n    if: >-\n      vars.FD_CI_ENABLED == 'true'\n"
+    "      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')\n"
+)
+DEEP_OK = """\
+on:
+  workflow_call:
+    inputs:
+      deep:
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      deep:
+        type: boolean
+        default: false
+jobs:
+  z:
+    name: All checks passed
+    steps:
+      - run: x
+        env:
+          DEEP: ${{ inputs.deep }}
+          NIGHTLY_ENABLED: ${{ vars.FD_CI_NIGHTLY_ENABLED }}
+"""
+
+
+class NightlyGate(unittest.TestCase):
+    """FD_CI_NIGHTLY_ENABLED keeps the scheduled run from starting while it is off."""
+
+    def test_a_job_with_the_schedule_clause_passes(self) -> None:
+        self.assertEqual(policy.check_schedule_gate("ci.yml", SCHEDULE_OK), [])
+
+    def test_a_job_without_the_clause_is_refused(self) -> None:
+        bad = "jobs:\n  a:\n    if: vars.FD_CI_ENABLED == 'true'\n"
+        self.assertTrue(any("must contain" in p for p in policy.check_schedule_gate("ci.yml", bad)))
+
+    def test_a_clause_that_can_be_bypassed_is_refused(self) -> None:
+        for condition in (
+            "vars.FD_CI_ENABLED == 'true' && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true') || github.event_name == 'push'",
+            "(vars.FD_CI_ENABLED == 'true' && github.event_name != 'schedule') || vars.FD_CI_NIGHTLY_ENABLED == 'true' || github.event_name == 'schedule'",
+            "vars.FD_CI_ENABLED == 'true' && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true' || github.event_name == 'schedule')",
+        ):
+            found = policy.check_schedule_gate("ci.yml", f"jobs:\n  a:\n    if: {condition}\n")
+            self.assertTrue(found, condition)
+
+    def test_the_aggregate_condition_is_covered_too(self) -> None:
+        good = (
+            "jobs:\n  z:\n    if: >-\n      always()\n      && (vars.FD_CI_ENABLED == 'true' || vars.FD_CI_REQUIRED_CHECK == 'true')\n"
+            "      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')\n"
+        )
+        self.assertEqual(policy.check_schedule_gate("ci.yml", good), [])
+        self.assertTrue(policy.check_schedule_gate("ci.yml", good.replace("      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')\n", "")))
+
+    def test_the_deep_wiring_passes_and_each_part_is_required(self) -> None:
+        self.assertEqual(policy.check_deep_wiring("ci.yml", DEEP_OK), [])
+        no_call = DEEP_OK.replace("  workflow_call:\n    inputs:\n      deep:\n        type: boolean\n        default: false\n", "  workflow_call:\n")
+        self.assertTrue(any("workflow_call" in p for p in policy.check_deep_wiring("ci.yml", no_call)))
+        wrong_default = DEEP_OK.replace("default: false", "default: true", 1)
+        self.assertTrue(policy.check_deep_wiring("ci.yml", wrong_default))
+        no_deep_env = DEEP_OK.replace("          DEEP: ${{ inputs.deep }}\n", "")
+        self.assertTrue(any("DEEP" in p for p in policy.check_deep_wiring("ci.yml", no_deep_env)))
+        no_nightly_env = DEEP_OK.replace("          NIGHTLY_ENABLED: ${{ vars.FD_CI_NIGHTLY_ENABLED }}\n", "")
+        self.assertTrue(any("NIGHTLY_ENABLED" in p for p in policy.check_deep_wiring("ci.yml", no_nightly_env)))
+
+    def test_the_real_deep_jobs_are_wired_to_the_flag(self) -> None:
+        import yaml  # noqa: PLC0415
+
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+        for name in ("nightly-deep", "nightly-fuzz", "nightly-mutation"):
+            condition = " ".join(doc["jobs"][name]["if"].split())
+            self.assertIn("github.event_name == 'workflow_dispatch' && inputs.deep", condition, name)
+            self.assertIn("vars.FD_CI_NIGHTLY_ENABLED == 'true'", condition, name)
+        # A manual deep run does not need the nightly switch; a scheduled run does.
+        deep = " ".join(doc["jobs"]["nightly-deep"]["if"].split())
+        self.assertIn("(github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')", deep)
+
+
 class RepositoryWorkflows(unittest.TestCase):
     """The rules above, applied to the real files."""
 

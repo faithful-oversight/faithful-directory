@@ -73,14 +73,63 @@ class CheckNeeds(unittest.TestCase):
         for event in ("push", "schedule", "workflow_dispatch", "", "unknown"):
             self.assertEqual(check_needs.failures(skipped, event, "true"), ["test-windows (skipped)"])
 
-    def test_nightly_jobs_are_required_only_on_the_schedule(self) -> None:
-        for job in sorted(check_needs.NIGHTLY):
+    def test_deep_jobs_are_skippable_only_on_events_that_do_not_ask_for_them(self) -> None:
+        for job in sorted(check_needs.DEEP_JOBS):
             skipped = needs(**{job: "skipped"})
-            for event in ("pull_request", "push", "merge_group", "workflow_dispatch"):
+            for event in ("pull_request", "push", "merge_group"):
                 self.assertEqual(check_needs.failures(skipped, event, "true"), [], f"{job} on {event}")
-            self.assertEqual(check_needs.failures(skipped, "schedule", "true"), [f"{job} (skipped)"])
-            self.assertEqual(check_needs.failures(skipped, "", "true"), [f"{job} (skipped)"])
+                self.assertEqual(check_needs.failures(skipped, event, "true", "true"), [], f"{job} on {event}")
+            # unknown or empty events never excuse a skip
+            for event in ("", "unknown"):
+                self.assertEqual(check_needs.failures(skipped, event, "true"), [f"{job} (skipped)"])
             self.assertEqual(check_needs.failures(needs(**{job: "failure"}), "push", "true"), [f"{job} (failure)"])
+
+    def test_scheduled_run_requires_the_deep_jobs(self) -> None:
+        for job in sorted(check_needs.DEEP_JOBS):
+            skipped = needs(**{job: "skipped"})
+            for deep in ("", "false", "true"):
+                self.assertEqual(check_needs.failures(skipped, "schedule", "true", deep), [f"{job} (skipped)"], deep)
+            self.assertEqual(check_needs.failures(needs(**{job: "failure"}), "schedule", "true"), [f"{job} (failure)"])
+            self.assertEqual(check_needs.failures(needs(**{job: "cancelled"}), "schedule", "true"), [f"{job} (cancelled)"])
+        self.assertEqual(check_needs.failures(needs(), "schedule", "true"), [])
+
+    def test_manual_deep_true_requires_the_deep_jobs(self) -> None:
+        # FD-PR1-R7-01: a requested deep run must not pass with its deep jobs skipped.
+        for job in sorted(check_needs.DEEP_JOBS):
+            self.assertEqual(
+                check_needs.failures(needs(**{job: "skipped"}), "workflow_dispatch", "true", "true"), [f"{job} (skipped)"]
+            )
+            self.assertEqual(
+                check_needs.failures(needs(**{job: "failure"}), "workflow_dispatch", "true", "true"), [f"{job} (failure)"]
+            )
+        both = needs(nightly_deep="skipped", nightly_fuzz="skipped")
+        self.assertEqual(
+            check_needs.failures(both, "workflow_dispatch", "true", "true"),
+            ["nightly-deep (skipped)", "nightly-fuzz (skipped)"],
+        )
+        self.assertEqual(check_needs.failures(needs(), "workflow_dispatch", "true", "true"), [])
+
+    def test_manual_deep_false_and_the_release_invocation_may_skip_the_deep_jobs(self) -> None:
+        # The release workflow calls ci.yml as a reusable workflow. The event is its caller's
+        # (workflow_dispatch) and ci.yml's workflow_call input `deep` defaults to false.
+        both = needs(nightly_deep="skipped", nightly_fuzz="skipped")
+        self.assertEqual(check_needs.failures(both, "workflow_dispatch", "true", "false"), [])
+        # Mutation stays advisory either way.
+        self.assertEqual(check_needs.failures(needs(nightly_mutation="skipped"), "workflow_dispatch", "true", "true"), [])
+        # Core jobs are still mandatory in that run.
+        self.assertEqual(
+            check_needs.failures(needs(nightly_deep="skipped", test="skipped"), "workflow_dispatch", "true", "false"),
+            ["test (skipped)"],
+        )
+
+    def test_a_missing_or_garbled_deep_flag_fails_closed_on_a_manual_run(self) -> None:
+        both = needs(nightly_deep="skipped", nightly_fuzz="skipped")
+        for deep in ("", "False", "FALSE", "0", "no", "null", "unknown"):
+            self.assertEqual(
+                check_needs.failures(both, "workflow_dispatch", "true", deep),
+                ["nightly-deep (skipped)", "nightly-fuzz (skipped)"],
+                repr(deep),
+            )
 
     def test_advisory_jobs_never_block_but_are_reported(self) -> None:
         for result in ("failure", "cancelled", "skipped", "success"):
@@ -95,13 +144,13 @@ class CheckNeeds(unittest.TestCase):
             check_needs.PULL_REQUEST_ONLY,
             check_needs.PUBLIC_PULL_REQUEST_ONLY,
             check_needs.MAIN_AND_NIGHTLY,
-            check_needs.NIGHTLY,
+            check_needs.DEEP_JOBS,
             check_needs.ADVISORY,
         ]
         self.assertEqual(sum(len(g) for g in groups), len(check_needs.EXPECTED))
 
     def run_main(self, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        base = {k: v for k, v in os.environ.items() if k not in {"NEEDS", "EVENT", "REPO_PRIVATE"}}
+        base = {k: v for k, v in os.environ.items() if k not in {"NEEDS", "EVENT", "REPO_PRIVATE", "DEEP", "NIGHTLY_ENABLED", "CI_ENABLED"}}
         return subprocess.run(  # noqa: S603 - fixed script path
             [sys.executable, "-I", str(SCRIPTS / "check_needs.py")],
             env=base | env,
@@ -117,7 +166,7 @@ class CheckNeeds(unittest.TestCase):
         self.assertEqual(bad.returncode, 1)
         self.assertIn("lint (failure)", bad.stdout)
         warned = self.run_main({"NEEDS": json.dumps(needs(nightly_mutation="failure")), "EVENT": "schedule"})
-        self.assertEqual(warned.returncode, 0)
+        self.assertEqual(warned.returncode, 0, warned.stdout)
         self.assertIn("::warning::advisory job did not succeed: nightly-mutation (failure)", warned.stdout)
 
     def test_a_disabled_ci_never_passes(self) -> None:
@@ -142,6 +191,43 @@ class CheckNeeds(unittest.TestCase):
     def test_an_enabled_ci_still_works(self) -> None:
         result = self.run_main({"NEEDS": json.dumps(needs()), "EVENT": "push", "CI_ENABLED": "true"})
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_main_applies_the_deep_flag(self) -> None:
+        both = json.dumps(needs(nightly_deep="skipped", nightly_fuzz="skipped"))
+        cases = (
+            # event, deep, expected return code
+            ("workflow_dispatch", "true", 1),
+            ("workflow_dispatch", "false", 0),
+            ("workflow_dispatch", "", 1),
+            ("schedule", "", 1),
+            ("push", "", 0),
+            ("pull_request", "", 0),
+        )
+        for event, deep, code in cases:
+            result = self.run_main(
+                {"NEEDS": both, "EVENT": event, "DEEP": deep, "CI_ENABLED": "true", "NIGHTLY_ENABLED": "true"}
+            )
+            self.assertEqual(result.returncode, code, f"{event} deep={deep!r}: {result.stdout}")
+        blocked = self.run_main({"NEEDS": both, "EVENT": "workflow_dispatch", "DEEP": "true"})
+        self.assertIn("nightly-deep (skipped)", blocked.stdout)
+        self.assertIn("nightly-fuzz (skipped)", blocked.stdout)
+
+    def test_a_scheduled_run_fails_when_nightly_is_not_enabled(self) -> None:
+        for value in ("", "false", "TRUE", "1"):
+            result = self.run_main(
+                {"NEEDS": json.dumps(needs()), "EVENT": "schedule", "CI_ENABLED": "true", "NIGHTLY_ENABLED": value}
+            )
+            self.assertEqual(result.returncode, 1, value)
+            self.assertIn("nightly disabled", result.stdout)
+        ok = self.run_main(
+            {"NEEDS": json.dumps(needs()), "EVENT": "schedule", "CI_ENABLED": "true", "NIGHTLY_ENABLED": "true"}
+        )
+        self.assertEqual(ok.returncode, 0, ok.stdout)
+        # The nightly switch matters only to a scheduled run.
+        other = self.run_main(
+            {"NEEDS": json.dumps(needs()), "EVENT": "push", "CI_ENABLED": "true", "NIGHTLY_ENABLED": ""}
+        )
+        self.assertEqual(other.returncode, 0, other.stdout)
 
     def test_main_rejects_bad_input(self) -> None:
         self.assertEqual(self.run_main({}).returncode, 1)

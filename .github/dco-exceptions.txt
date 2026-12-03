@@ -1,0 +1,18 @@
+# DCO exceptions: commits that may lack a Signed-off-by trailer.
+#
+# scripts/check_dco.sh reads this file. Each entry is one exact, full 40-character
+# lowercase commit SHA, then " # ", then the reason. Nothing else counts: no short
+# SHAs, no patterns, no authors, no ranges. A malformed line fails the DCO check.
+#
+# Every change to this file is reviewed like code. To add an entry, state the
+# approval in the reason and record it in docs/reviews/.
+#
+# Approval: Filip, 2026-11-26. Five historical commits on claude/phase-0-foundation
+# (PR #1) lack a sign-off. History is not rewritten; PR #1 is squash-merged into
+# integration/v1, so the squash commit carries the sign-off. Recorded in
+# docs/reviews/2026-11-26-chatgpt-review-pr1.md.
+0fe8572fed5855b7b17e238f9798389c821b9adc # fix(ldapx): scope strict DN checks to compared components (R3-6); approved Filip 2026-11-26, PR #1
+307022dd4a987e2ff743899e7b5b3ace8c63a9fa # fix(flight): keep auto-rollback armed while held (R3-2, R3-11..13); approved Filip 2026-11-26, PR #1
+82254b23bc4058c996c32bbc010bef1a418885a7 # fix(logging,config): redact before decoding; trusted secret dirs (R3-1); approved Filip 2026-11-26, PR #1
+39824dea0d71577aba5e8814c2b9b3bf4d20fc0e # ci: clean PATH for tools check, stricter symlinks, gitleaks ignore (R3-14); approved Filip 2026-11-26, PR #1
+b9109d980ece3034641a0daee5ff8af2f7a19b8d # fix(audit): escape instead of refuse; checked privacy claims (R3-3..R3-17); approved Filip 2026-11-26, PR #1

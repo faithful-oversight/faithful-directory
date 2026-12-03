@@ -10,7 +10,8 @@ them on, how to run them on your own machine, and how to add one.
 
 The pipeline is committed and **switched off**. Private-repository Actions minutes are used up, and
 the repository is not public yet, so every job in every workflow is gated by a repository variable
-(`FD_CI_ENABLED`). Nothing runs, and nothing bills, until the owner sets it.
+(`FD_CI_ENABLED`). Nothing runs, and nothing bills, until the owner sets it. The scheduled nightly
+run has its own switch (`FD_CI_NIGHTLY_ENABLED`, off by default) because it is the expensive part.
 
 ## Principles
 
@@ -46,6 +47,7 @@ the repository is not public yet, so every job in every workflow is gated by a r
    package (build, reproducible, SBOM)                                     nightly-mutation (advisory)
    pr-checks (title, DCO, changelog, size)
    dependency-review (public repositories)
+   (nightly column: only if FD_CI_NIGHTLY_ENABLED=true)
                      |
                      v
               "All checks passed"   <- the one required status check
@@ -68,29 +70,106 @@ the repository is not public yet, so every job in every workflow is gated by a r
 
 ## Turning it on
 
-1. In the repository, open Settings, Secrets and variables, Actions, Variables, and create the
-   repository variable `FD_CI_ENABLED` with the value `true`.
-2. Open a pull request. Every job in `ci.yml` runs.
-3. Once "All checks passed" has run successfully, add it as a required status check in the branch
-   protection rule (or ruleset) for `main`.
+The target branch of PR #1 is `integration/v1`, and the first release line goes to `main`, so
+**both branches need the required check**. The steps below are in the order that is safe at every
+point. Replace `OWNER/REPO` with the repository (`faithful-oversight/faithful-directory`).
 
-Do these in that order. To turn everything off again, delete the variable or set it to anything
-other than `true`. Skipped jobs cost no minutes.
+1. **Make the check fail closed first.** Create the repository variable `FD_CI_REQUIRED_CHECK`
+   with the value `true`, and keep it set for as long as "All checks passed" is a required check.
+   It is not only a bootstrap switch. Without it, setting `FD_CI_ENABLED` to anything else later
+   would skip every job, and a skipped required check counts as passing, so pull requests would
+   merge unchecked. With it, the aggregate job still starts and fails with `CI disabled`.
 
-### Why the order matters, and the safety net
+   ```text
+   gh variable set FD_CI_REQUIRED_CHECK --body true --repo OWNER/REPO
+   ```
+
+2. **Turn CI on.** Create `FD_CI_ENABLED` with the value `true` (exactly, lowercase). Leave
+   `FD_CI_NIGHTLY_ENABLED` unset: the scheduled run stays off (see "What it costs").
+
+   ```text
+   gh variable set FD_CI_ENABLED --body true --repo OWNER/REPO
+   ```
+
+3. **Run it on the pull request.** A workflow run starts on the next push. To start one without a
+   new commit, close and reopen the pull request (`reopened` is a trigger).
+
+   ```text
+   gh pr close 1 --repo OWNER/REPO && gh pr reopen 1 --repo OWNER/REPO
+   ```
+
+4. **Confirm the first non-skipped green run.** A green check is not enough: a skipped job also
+   shows green. Look at the jobs.
+
+   ```text
+   gh run list --repo OWNER/REPO --workflow ci.yml --branch claude/phase-0-foundation --limit 3
+   gh run view RUN_ID --repo OWNER/REPO --json conclusion,jobs \
+     --jq '{conclusion, jobs: [.jobs[] | {name, conclusion}]}'
+   ```
+
+   Expect every job `success`, except `Test (Windows)` and the three nightly jobs, which are
+   `skipped` on a pull request, and `Dependency review`, which is `skipped` while the repository is
+   private. "All checks passed" must be `success`, and its log must print `event: pull_request`
+   and `deep jobs required: False`. If it says `CI disabled`, the variable has the wrong value.
+
+5. **Require the check on both branches.** Add "All checks passed" as a required status check in a
+   ruleset (or branch protection rule) that covers `integration/v1` and `main`. The ruleset
+   command is in the box below. Branch rules on a private repository need a GitHub plan that
+   supports them; if yours does not, they start working when the repository is public.
+
+6. **Verify the rules that GitHub actually applies.** Do not trust the settings page.
+
+   ```text
+   gh api repos/OWNER/REPO/rules/branches/integration/v1 --jq '.[] | select(.type=="required_status_checks")'
+   gh api repos/OWNER/REPO/rules/branches/main --jq '.[] | select(.type=="required_status_checks")'
+   ```
+
+   Each command must print a rule whose `required_status_checks` list holds the context
+   `All checks passed`. An empty answer means that branch has no required check.
+
+7. **Optional rehearsal of the fail-closed path.** On a throwaway pull request, set
+   `FD_CI_ENABLED` to `false`, push, and confirm "All checks passed" fails with `CI disabled`
+   (not skipped). Set it back to `true`. It costs one short job.
+
+To turn everything off again, set `FD_CI_ENABLED` to anything other than `true` while
+`FD_CI_REQUIRED_CHECK` stays `true`. Pull requests then fail instead of merging unchecked. Deleting
+`FD_CI_REQUIRED_CHECK` while the check is required re-opens the hole described below.
+
+The required check lives in the existing ruleset `protect-main-and-integration`, which already
+covers `main` and `integration/v1`, so the rule is added to it rather than to a second ruleset.
+`strict_required_status_checks_policy` is `true`: a branch must be up to date with its base before
+it merges. The `integration_id` is the GitHub Actions app, so only a check from Actions satisfies
+the rule. The commands need `jq`:
+
+```text
+gh api repos/OWNER/REPO/rulesets --jq '.[] | [.id, .name] | @tsv'   # find RULESET_ID
+gh api repos/OWNER/REPO/rulesets/RULESET_ID > rs.json
+jq '{name,target,enforcement,conditions,bypass_actors,
+ rules: ([.rules[]|select(.type!="required_status_checks")] + [{type:"required_status_checks",
+ parameters:{strict_required_status_checks_policy:true,do_not_enforce_on_create:false,
+ required_status_checks:[{context:"All checks passed",integration_id:15368}]}}])}' rs.json > rs-new.json
+gh api -X PUT repos/OWNER/REPO/rulesets/RULESET_ID --input rs-new.json --jq '.rules[].type'
+```
+
+Status on 2026-12-03: Filip set `FD_CI_REQUIRED_CHECK` and `FD_CI_ENABLED` to `true`, left
+`FD_CI_NIGHTLY_ENABLED` unset, and added the required check to `protect-main-and-integration`
+(steps 1, 2 and 5). The first run starts with the next push to PR #1.
+
+### Why `FD_CI_REQUIRED_CHECK` matters, and the safety net
 
 GitHub treats a job that is skipped (because its `if` is false) as a pass for a required status
-check. If branch protection required "All checks passed" while `FD_CI_ENABLED` was off, every
-pull request would show a green, skipped check and merge unchecked. A job cannot report a failure
-if it never starts, so the safest workable design has two layers:
+check. If branch protection requires "All checks passed" while `FD_CI_ENABLED` is off, every
+pull request shows a green, skipped check, and merges unchecked. A job cannot report a failure
+if it never starts, so the safe design has two layers:
 
-1. **Do not require the check until CI is enabled.** This is the default, and the rule above.
-2. **Opt in to a failing check.** If the check is required before CI is on (for example, because
-   the branch protection rule is set up first), also create the repository variable
-   `FD_CI_REQUIRED_CHECK` with the value `true`. The aggregate job then starts even when
-   `FD_CI_ENABLED` is off, runs for a few seconds, and fails with the message
-   `CI disabled`. Nothing can merge through a pipeline that is off. It costs one short job per pull
-   request, and only when you set this variable. With both variables unset, nothing runs at all.
+1. **Fail closed whenever the check is required.** Set `FD_CI_REQUIRED_CHECK` to `true` and leave it.
+   The aggregate job then starts even when `FD_CI_ENABLED` is off, runs for a few seconds, and fails
+   with the message `CI disabled`. Nothing can merge through a pipeline that is off. It costs one
+   short job per pull request, and only while CI is off. This applies the moment the check is
+   required, whether CI is on or not, and it protects against a later switch-off as much as against
+   a start-up gap.
+2. **Do not require the check at all while the variable is unset.** If you do not need the check
+   as a gate yet (no branch rules), leave both variables unset and nothing runs and nothing bills.
 
 Only the aggregate job may start while CI is off. `workflow-policy` evaluates every job's `if`
 expression with `FD_CI_ENABLED` false and fails if any other job could still start (for example
@@ -103,26 +182,40 @@ Other switches (repository variables):
 | Variable | Effect |
 | --- | --- |
 | `FD_CI_ENABLED` | Exactly `true` (lowercase, nothing else) enables every workflow. Any other value, including `TRUE`, `True`, `1` and `yes`, disables all of them, and the aggregate job (when it runs, see below) says which value it found. |
-| `FD_CI_REQUIRED_CHECK` | `true` makes "All checks passed" start while CI is off, and fail with `CI disabled`. Set it only when branch protection requires the check before CI is on. |
+| `FD_CI_REQUIRED_CHECK` | `true` makes "All checks passed" start while CI is off, and fail with `CI disabled`. Set it whenever the aggregate is a required check, and leave it set. |
+| `FD_CI_NIGHTLY_ENABLED` | Exactly `true` lets the scheduled (03:37 UTC) run start: the standard jobs plus the deep jobs. Default off. It has no effect on pull requests, pushes, or a manual run. A scheduled run that reaches the aggregate with it off fails with `nightly disabled`. |
 | `FD_CODEQL_PRIVATE` | `true` runs CodeQL on a private repository (needs GitHub Code Security). |
 
 ### What it costs
 
 Estimates for a private repository, in billed minutes. Windows minutes cost 2x and macOS minutes
 cost 10x on private repositories, which is why Windows runs only on `main` and on the schedule, and
-macOS runs only in a release.
+macOS runs only in a release. **Public repositories get free standard GitHub-hosted runners**, so
+none of these numbers is a cost once the repository is public.
 
 | Run | Jobs | Rough Linux-equivalent minutes |
 | --- | --- | --- |
 | Pull request | 12 jobs in parallel, each about 2 to 10 minutes | 60 to 90 |
 | Push to `main` or `integration/**` | the pull request jobs plus Windows | 90 to 130 |
-| Nightly | the `main` jobs plus about 2 hours of fuzzing, flake detection, and mutation | 300 to 500 |
+| Nightly (`FD_CI_NIGHTLY_ENABLED=true` only) | the `main` jobs plus the deep jobs below | 90 to 130, plus the deep jobs |
+| Manual run with `deep` | the `main` jobs plus the deep jobs below | 90 to 130, plus the deep jobs |
 | Release | the full suite once, plus one macOS test, and the build | 200 to 250 |
 
-The nightly schedule is the expensive part. If minutes are tight when you switch on, remove the
-`schedule:` trigger from `ci.yml` first, or run the deep jobs by hand with "Run workflow" and the
-`deep` input. Dependabot version updates also run as Actions workflows on private repositories and
-use minutes. That is another reason to keep `FD_CI_ENABLED` off until minutes are available.
+The deep jobs have timeouts of 100 (`nightly-deep`), 350 (`nightly-fuzz`) and 120
+(`nightly-mutation`) minutes: **a ceiling of about 570 runner-minutes per run, not an estimate of
+what a run uses**. They run only on the schedule (when `FD_CI_NIGHTLY_ENABLED` is `true`) and on a
+manual run with `deep` set, so they do not consume private minutes until the owner asks for them.
+Dependabot version updates also run as Actions workflows on private repositories and use minutes.
+
+Dependabot aside, the cost you control is this:
+
+- Leave `FD_CI_NIGHTLY_ENABLED` unset while the repository is private and minutes are tight.
+- Run the deep jobs by hand when you want them (Actions, CI, Run workflow, tick `deep`). A manual
+  deep run does not need `FD_CI_NIGHTLY_ENABLED`, and its deep jobs must all pass (see below).
+- Turn the nightly on, with `gh variable set FD_CI_NIGHTLY_ENABLED --body true`, when the
+  repository is public or minutes are available.
+
+A merge into `integration/v1` or `main` is a push, so it starts the push run in the table once.
 
 ## Stages
 
@@ -169,14 +262,14 @@ queue, **Main** is pushes to `main`, **Nightly** is the schedule, **Release** is
 | package | `binsize` | `shell` | Binary stays under the size budget | yes | yes | yes | yes | yes |
 | package | `sums` | `sha256sum` | `SHA256SUMS` written and re-verified | yes | yes | yes | yes | yes |
 | `pr` | `pr-title` | `shell` | Conventional Commits title | yes | no | no | no | yes |
-| `pr` | `dco` | `shell` | Every commit has a `Signed-off-by` | yes | no | no | no | yes |
+| `pr` | `dco` | `shell` | Every commit has a `Signed-off-by`, except exact SHAs on the reviewed exception list | yes | no | no | no | yes |
 | `pr` | `changelog` | `shell` | `CHANGELOG.md` changed (label `no-changelog` or Dependabot exempts) | yes | no | no | no | yes |
 | `pr` | `pr-size` | `shell` | Warns when a pull request is very large | yes | no | no | no | warning |
 | `pr` | dependency review | actions/dependency-review-action | New dependencies: vulnerabilities and licenses | public only | no | no | no | yes |
-| nightly | `flake` | `go test` | Three shuffled runs with the race detector | no | no | yes | no | yes |
-| nightly | `test` on Go 1.24 | `go test` | Still works with the oldest supported Go | no | no | yes | no | yes |
-| nightly | long `fuzz` | `go test -fuzz` | 10 minutes per target, corpus cached between runs | no | no | yes | no | yes |
-| nightly | `mutation` | `gremlins` | Do the tests notice code changes? | no | no | yes | no | advisory |
+| nightly | `flake` | `go test` | Three shuffled runs with the race detector | no | no | yes (needs `FD_CI_NIGHTLY_ENABLED`) | no | yes, when requested |
+| nightly | `test` on Go 1.24 | `go test` | Still works with the oldest supported Go | no | no | yes (needs `FD_CI_NIGHTLY_ENABLED`) | no | yes, when requested |
+| nightly | long `fuzz` | `go test -fuzz` | 10 minutes per target, corpus cached between runs | no | no | yes (needs `FD_CI_NIGHTLY_ENABLED`) | no | yes, when requested |
+| nightly | `mutation` | `gremlins` | Do the tests notice code changes? | no | no | yes (needs `FD_CI_NIGHTLY_ENABLED`) | no | advisory |
 | separate | CodeQL | codeql-action | Semantic security analysis | public or `FD_CODEQL_PRIVATE` | | weekly | | n/a |
 | separate | Scorecard | scorecard | OpenSSF supply chain posture | public only | | weekly | | n/a |
 | aggregate | "All checks passed" | check_needs.py (custom) | One required check for every job in this table | yes | yes | yes | yes | yes |
@@ -186,12 +279,25 @@ Notes on the table:
 - **The aggregate job is exact.** It fails if any expected job is missing from the workflow (so
   deleting a job cannot hide a failure) and if any job was skipped for a reason that is not legitimate
   for the event. See `scripts/check_needs.py` and its tests.
+- **A requested deep run must pass its deep jobs.** `nightly-deep` (flake detection, oldest Go, all
+  links) and `nightly-fuzz` (the long fuzz) are mandatory on a scheduled run and on a manual run with
+  `deep` ticked. The aggregate receives the effective flag as `DEEP` (`inputs.deep`, which both the
+  manual trigger and the reusable-workflow trigger declare, so a release that calls `ci.yml` always
+  passes `false`). On a manual run only the exact value `false` excuses skipped deep jobs; an empty or
+  unknown value counts as a request, so a lost input fails closed. Pull request, push, and merge
+  queue runs never ask for them. A scheduled run that reaches the aggregate while
+  `FD_CI_NIGHTLY_ENABLED` is not `true` fails with `nightly disabled`. `scripts/check_needs.py`
+  tests cover `deep=true`, `deep=false`, the scheduled run and the release invocation, and
+  `workflow-policy` checks that the input and the `DEEP` and `NIGHTLY_ENABLED` variables are wired.
 - **Mutation testing is advisory.** It reports, and warns in the summary, but does not block. Once the
   baseline is known, set `FD_MUTATION_MIN_EFFICACY` (a percentage, default 0) in the job, and move
   `nightly-mutation` from `ADVISORY` to `CORE` in `check_needs.py` to make it blocking.
-- **Coverage gate.** `tools/coverage-thresholds.txt` sets a minimum per package (95 percent for the
-  security-critical packages, 90 for everything else). A package with no tests shows as 0 percent and
-  fails.
+- **Coverage gate.** `tools/coverage-thresholds.txt` sets a minimum per package: 95 percent for
+  `internal/audit`, `internal/config`, `internal/correlation`, `internal/flight`,
+  `internal/flightaudit`, `internal/intent`, `internal/ldapx`, `internal/logging` and
+  `internal/server`, and 90 percent (`default`) for everything else. A prefix covers the packages
+  beneath it. A package with no tests shows as 0 percent and fails. Change the file and this
+  list together.
 - **Reproducibility.** Builds use `-trimpath`, `CGO_ENABLED=0`, `-buildvcs=false`, a fixed build ID,
   version fields injected with `-X` (see below) and `SOURCE_DATE_EPOCH` taken from the commit. The
   `repro` stage builds a second time and compares SHA-256 digests.
@@ -341,19 +447,52 @@ reaches an audit record.
 `scripts/check_workflow_policy.py` enforces what `actionlint` and `zizmor` do not: only GitHub-owned
 actions, every `uses:` pinned to a 40-character SHA with a version comment, `permissions: {}` at the
 top of each workflow, every job gated by `vars.FD_CI_ENABLED`, and no checkout that persists
-credentials.
+credentials. For `ci.yml` it also requires that no job can start on a scheduled run unless
+`vars.FD_CI_NIGHTLY_ENABLED` is `true`, and that the `deep` input reaches the aggregate.
 
 ### The aggregate job
 
 `scripts/check_needs.py` decides the result of the aggregate check. It is stricter than "no job failed": it also
 fails when a job that should have run is missing or was skipped for an illegitimate reason, and it
 always fails with `CI disabled` when `FD_CI_ENABLED` is not `true` (see the Turning it on section).
+It requires the deep jobs on a scheduled run and on a manual or reusable run whose `DEEP` is not
+exactly `false`.
 
 ### The release CI check
 
 `scripts/check_ci_runs.py` is described in the Releases section. Its tests use recorded run fixtures for
 every case: an older success hiding a newer failure, re-run attempts, runs from pull requests and
 other branches, cancelled and timed-out runs, a skipped aggregate job, and waiting.
+
+### The DCO exception list
+
+`scripts/check_dco.sh` requires a `Signed-off-by` that matches the author on every commit in the
+pull request. PR #1 holds five historical commits without one (`0fe8572`, `307022d`, `82254b2`,
+`39824de`, `b9109d9`). On 2026-11-26 Filip approved an exception: no history rewrite, and PR #1 is
+squash-merged, so the squash commit carries the sign-off. The approval is recorded in
+`docs/reviews/2026-11-26-chatgpt-review-pr1.md`.
+
+The exception is a reviewed file, `.github/dco-exceptions.txt`, with one entry per line:
+
+```text
+<40 lowercase hex digits> # <reason, including who approved it and when>
+```
+
+Rules, each covered by a test in `scripts/tests/test_pr_scripts.py`:
+
+- **Exact full SHAs only.** No short SHAs, no patterns, no authors, no ranges. A short SHA does not
+  excuse a commit; it fails the whole check as a malformed line.
+- **Any malformed line fails the DCO check**, even when every commit is signed off: a wrong length,
+  upper case, a missing or blank reason, two SHAs on a line, a duplicate. Blank lines and lines that
+  start with `#` are comments.
+- **A listed commit still prints a notice** in the job log, so an exception is never silent.
+- **A missing file means no exceptions.**
+
+The file is read from the pull request's own tree, so a pull request could add an entry for its own
+unsigned commit. That is why the file is under `.github/` (owned by the maintainer in
+`CODEOWNERS`) and why every change to it is reviewed like code. Add an entry only with the owner's
+recorded approval, and remove entries that no longer matter (an entry for a commit that is not in
+the range is ignored).
 
 ## Deferred until the repository is public
 
@@ -367,7 +506,8 @@ check because they either cost money on private repositories or publish to a pub
 | Dependency review | Needs the dependency graph, free only on public repositories | The repository goes public |
 | cosign keyless signing | Writes the signer's identity to the public Sigstore transparency log | The repository goes public (the `sign` job reads visibility itself) |
 | SLSA build provenance | Same reason as signing; also needs a decision on the generator | **To do.** Open an issue and link it here: planned for the same switch as signing |
-| Required "All checks passed" | A skipped aggregate counts as passing | The owner turns on `FD_CI_ENABLED` first |
+| Required "All checks passed" | A skipped aggregate counts as passing | The owner sets `FD_CI_REQUIRED_CHECK=true` and keeps it set (see "Turning it on") |
+| Scheduled nightly run | The deep jobs have a ceiling of about 570 runner-minutes a run | `FD_CI_NIGHTLY_ENABLED=true`, or the repository goes public |
 
 Code scanning results from CodeQL and Scorecard also need code scanning enabled on the repository.
 

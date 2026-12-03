@@ -23,6 +23,13 @@ the project's own policy, so a new workflow cannot quietly break it:
   pass by being skipped.
 * In ci.yml, the aggregate job is named "All checks passed", always runs, is
   gated, and waits for exactly the jobs that scripts/check_needs.py expects.
+* In ci.yml, no job (the aggregate included) can start on a scheduled run unless
+  ``vars.FD_CI_NIGHTLY_ENABLED`` is ``'true'``, so the schedule costs nothing on a
+  private repository until the owner asks for it.
+* In ci.yml, the ``deep`` input exists on both ``workflow_dispatch`` and
+  ``workflow_call`` (so ``inputs.deep`` is always defined) and reaches the aggregate
+  as ``DEEP``, next to ``NIGHTLY_ENABLED``, so a requested deep run cannot pass with
+  its deep jobs skipped.
 
 Usage: python scripts/check_workflow_policy.py [<repository-root>]
 Needs PyYAML (installed with the pinned Python tools).
@@ -177,11 +184,21 @@ def can_run_while_disabled(condition: str, extra_off: tuple[str, ...] = ()) -> b
     The gate atom (and any ``extra_off`` atoms) are set to false; every other atom is
     tried both ways. None means the expression could not be parsed.
     """
+    return can_run_with(condition, {GATE: False, **dict.fromkeys(extra_off, False)})
+
+
+def can_run_with(condition: str, forced: dict[str, bool]) -> bool | None:
+    """Return True if the 'if' expression can be true with the ``forced`` atoms fixed.
+
+    Every atom not in ``forced`` is tried both ways (including combinations that could
+    not happen together, which only makes the answer more cautious). None means the
+    expression could not be parsed.
+    """
     tokens = _tokens(" ".join(condition.split()))
     if not tokens:
         return None
     atoms = sorted({t for t in tokens if t not in {"&&", "||", "!", "(", ")"}})
-    off = {GATE, *extra_off}
+    off = {a: v for a, v in forced.items() if a in atoms}
     free = [a for a in atoms if a not in off]
     if len(free) > 12:
         return None
@@ -229,7 +246,7 @@ def can_run_while_disabled(condition: str, extra_off: tuple[str, ...] = ()) -> b
         return result if pos == len(tokens) else None
 
     for mask in range(2 ** len(free)):
-        values = {a: False for a in off if a in atoms} | {a: bool(mask >> i & 1) for i, a in enumerate(free)}
+        values = off | {a: bool(mask >> i & 1) for i, a in enumerate(free)}
         result = evaluate(values)
         if result is None:
             return None
@@ -256,6 +273,62 @@ def check_gate(where: str, condition: object, *, aggregate: bool = False) -> lis
     if aggregate and can_run_while_disabled(condition) is not True:
         return [f"{where}: the aggregate must start when {REQUIRED_CHECK_SWITCH}, so it can report 'CI disabled'"]
     return []
+
+
+NOT_SCHEDULE = "github.event_name != 'schedule'"
+NIGHTLY_SWITCH = "vars.FD_CI_NIGHTLY_ENABLED == 'true'"
+"""A job's condition must contain ``(NOT_SCHEDULE || NIGHTLY_SWITCH)`` joined with ``&&``."""
+
+
+def check_schedule_gate(path: str, text: str) -> list[str]:
+    """Every job of ci.yml must be unable to start on a scheduled run while FD_CI_NIGHTLY_ENABLED is off."""
+    doc = yaml.safe_load(text)
+    jobs = doc.get("jobs", {}) if isinstance(doc, dict) else {}
+    problems: list[str] = []
+    for name, job in jobs.items():
+        condition = job.get("if") if isinstance(job, dict) else None
+        where = f"{path}: job '{name}'"
+        if not isinstance(condition, str) or NOT_SCHEDULE not in condition or NIGHTLY_SWITCH not in condition:
+            problems.append(f"{where}: its 'if' must contain ({NOT_SCHEDULE} || {NIGHTLY_SWITCH})")
+            continue
+        # The gate is on and the run is a scheduled one with the nightly switch off.
+        verdict = can_run_with(condition, {GATE: True, NOT_SCHEDULE: False, NIGHTLY_SWITCH: False})
+        if verdict is None:
+            problems.append(f"{where}: cannot parse the 'if' expression")
+        elif verdict:
+            problems.append(
+                f"{where}: its 'if' can be true on a scheduled run while FD_CI_NIGHTLY_ENABLED is not 'true'; "
+                f"combine ({NOT_SCHEDULE} || {NIGHTLY_SWITCH}) with &&"
+            )
+    return problems
+
+
+def check_deep_wiring(path: str, text: str) -> list[str]:
+    """The deep flag must be declared for manual and reusable runs and handed to the aggregate."""
+    doc = yaml.safe_load(text)
+    if not isinstance(doc, dict):
+        return [f"{path}: not a workflow mapping"]
+    triggers = doc.get("on", doc.get(True))
+    problems: list[str] = []
+    for trigger in ("workflow_dispatch", "workflow_call"):
+        body = triggers.get(trigger) if isinstance(triggers, dict) else None
+        deep = ((body or {}).get("inputs") or {}).get("deep") if isinstance(body, dict) else None
+        if not isinstance(deep, dict) or deep.get("type") != "boolean" or deep.get("default") is not False:
+            problems.append(
+                f"{path}: on.{trigger}.inputs.deep must be a boolean input with default false, so that "
+                "inputs.deep is always defined for the aggregate"
+            )
+    jobs = doc.get("jobs", {})
+    aggregate = [j for j in jobs.values() if isinstance(j, dict) and j.get("name") == AGGREGATE_NAME]
+    envs: dict[str, Any] = {}
+    for job in aggregate:
+        for step in _steps(job):
+            envs |= step.get("env") or {}
+    wanted = {"DEEP": "${{ inputs.deep }}", "NIGHTLY_ENABLED": "${{ vars.FD_CI_NIGHTLY_ENABLED }}"}
+    for key, value in wanted.items():
+        if envs.get(key) != value:
+            problems.append(f"{path}: the aggregate step must set {key}: {value}")
+    return problems
 
 
 def check_job(path: str, name: str, job: dict[str, Any]) -> list[str]:
@@ -371,7 +444,10 @@ def main(argv: list[str] | None = None) -> int:
     ci = root / ".github" / "workflows" / "ci.yml"
     if ci.exists():
         expected = load_check_needs(root).EXPECTED
-        problems.extend(check_aggregate(".github/workflows/ci.yml", ci.read_text(encoding="utf-8"), expected))
+        ci_text = ci.read_text(encoding="utf-8")
+        problems.extend(check_aggregate(".github/workflows/ci.yml", ci_text, expected))
+        problems.extend(check_schedule_gate(".github/workflows/ci.yml", ci_text))
+        problems.extend(check_deep_wiring(".github/workflows/ci.yml", ci_text))
     for problem in problems:
         print(f"::error::{problem}")  # noqa: T201
     if problems:

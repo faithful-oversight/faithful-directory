@@ -1,7 +1,8 @@
 name: CI
 
 # Every job below runs only when the repository variable FD_CI_ENABLED is "true",
-# so nothing runs, and nothing bills, until the owner sets it. See
+# so nothing runs, and nothing bills, until the owner sets it. A scheduled run also
+# needs FD_CI_NIGHTLY_ENABLED to be "true". See
 # docs/engineering/pipeline.md. Every job calls scripts/check.sh, so a developer
 # runs the same stage locally with `make <stage>` or `scripts/check.sh <stage>`.
 on:
@@ -14,13 +15,25 @@ on:
     branches: [main, "integration/**"]
   merge_group:
   schedule:
-    # Nightly deep checks: long fuzzing, flake detection, mutation testing, all links.
+    # Nightly run: the standard jobs plus the deep ones (long fuzzing, flake
+    # detection, mutation testing, all links). It starts only when the repository
+    # variable FD_CI_NIGHTLY_ENABLED is "true" (every job below carries that
+    # condition), so it costs nothing on a private repository until the owner
+    # asks for it.
     - cron: "37 3 * * *"
   workflow_call:
-  workflow_dispatch:
+    # The release workflow calls this one. Declaring the input means `inputs.deep`
+    # is always defined in a reusable call (false, as the release does not ask for
+    # the deep jobs), so the aggregate can tell "not requested" from "lost".
     inputs:
       deep:
         description: Also run the nightly deep jobs
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      deep:
+        description: Also run the nightly deep jobs (they must then all pass)
         type: boolean
         default: false
 
@@ -38,7 +51,9 @@ env:
 jobs:
   hygiene:
     name: Hygiene (format, modules, vet, headers, REUSE, fdlint)
-    if: vars.FD_CI_ENABLED == 'true'
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -55,7 +70,9 @@ jobs:
 
   lint:
     name: Lint (golangci-lint)
-    if: vars.FD_CI_ENABLED == 'true'
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -71,7 +88,9 @@ jobs:
 
   test:
     name: Test (Linux, race detector, coverage gate)
-    if: vars.FD_CI_ENABLED == 'true'
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -95,7 +114,9 @@ jobs:
     name: Test (Windows)
     # Windows minutes cost double on private repositories, so this does not run on
     # pull requests or in the merge queue.
-    if: vars.FD_CI_ENABLED == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    if: >-
+      vars.FD_CI_ENABLED == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: windows-2025
     timeout-minutes: 30
     permissions:
@@ -112,7 +133,9 @@ jobs:
 
   audit-catalog:
     name: Audit catalog and compliance mapping
-    if: vars.FD_CI_ENABLED == 'true'
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -126,7 +149,9 @@ jobs:
 
   fuzz:
     name: Fuzz (20 seconds per target)
-    if: vars.FD_CI_ENABLED == 'true'
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -150,7 +175,9 @@ jobs:
 
   security-deps:
     name: Security (vulnerabilities, licenses)
-    if: vars.FD_CI_ENABLED == 'true'
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -174,7 +201,9 @@ jobs:
 
   security-code:
     name: Security (secrets, Semgrep)
-    if: vars.FD_CI_ENABLED == 'true'
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -194,7 +223,9 @@ jobs:
 
   config:
     name: Workflows and configuration
-    if: vars.FD_CI_ENABLED == 'true'
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -217,7 +248,9 @@ jobs:
 
   docs:
     name: Docs (PyMarkdown, codespell, Vale, links)
-    if: vars.FD_CI_ENABLED == 'true'
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -235,7 +268,9 @@ jobs:
 
   package:
     name: Package (cross-compile, reproducibility, SBOM)
-    if: vars.FD_CI_ENABLED == 'true'
+    if: >-
+      vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -260,7 +295,9 @@ jobs:
 
   pr-checks:
     name: Pull request (title, sign-off, changelog, size)
-    if: vars.FD_CI_ENABLED == 'true' && github.event_name == 'pull_request'
+    if: >-
+      vars.FD_CI_ENABLED == 'true' && github.event_name == 'pull_request'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -304,7 +341,9 @@ jobs:
     # Needs GitHub code security features, which are free once the repository is
     # public. The condition reads the repository's real visibility, so a wrong
     # variable cannot switch the review on or off.
-    if: vars.FD_CI_ENABLED == 'true' && github.event_name == 'pull_request' && github.event.repository.private == false
+    if: >-
+      vars.FD_CI_ENABLED == 'true' && github.event_name == 'pull_request' && github.event.repository.private == false
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -324,6 +363,7 @@ jobs:
     name: Nightly (flake detection, minimum Go, all links)
     if: >-
       vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
       && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.deep))
     runs-on: ubuntu-24.04
     timeout-minutes: 100
@@ -357,6 +397,7 @@ jobs:
     name: Nightly (fuzz, 10 minutes per target)
     if: >-
       vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
       && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.deep))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -394,6 +435,7 @@ jobs:
     # warning and does not block.
     if: >-
       vars.FD_CI_ENABLED == 'true'
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
       && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.deep))
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -422,8 +464,12 @@ jobs:
     # a pass for a required status check, so once branch protection requires this check,
     # set FD_CI_REQUIRED_CHECK to "true" too: the job then also starts while CI is
     # disabled, and fails with "CI disabled" instead of letting every pull request
-    # through. With both variables unset nothing runs. See docs/engineering/pipeline.md.
-    if: always() && (vars.FD_CI_ENABLED == 'true' || vars.FD_CI_REQUIRED_CHECK == 'true')
+    # through. With both variables unset nothing runs. A scheduled run needs
+    # FD_CI_NIGHTLY_ENABLED as well. See docs/engineering/pipeline.md.
+    if: >-
+      always()
+      && (vars.FD_CI_ENABLED == 'true' || vars.FD_CI_REQUIRED_CHECK == 'true')
+      && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     needs:
       - hygiene
       - lint
@@ -452,10 +498,15 @@ jobs:
           sparse-checkout: scripts
       - name: Require success from every job; allow only intended skips
         # scripts/check_needs.py lists which jobs run on which events. A missing job
-        # fails the check; a skip passes only where the workflow itself skips it.
+        # fails the check; a skip passes only where the workflow itself skips it. A
+        # scheduled run or a deep=true run requires the deep jobs to succeed.
         env:
           CI_ENABLED: ${{ vars.FD_CI_ENABLED }}
+          NIGHTLY_ENABLED: ${{ vars.FD_CI_NIGHTLY_ENABLED }}
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           REPO_PRIVATE: ${{ github.event.repository.private }}
+          # The effective deep flag: a manual run's input, or the reusable call's
+          # (false from the release). When it is "true" the deep jobs must succeed.
+          DEEP: ${{ inputs.deep }}
         run: python3 -I scripts/check_needs.py

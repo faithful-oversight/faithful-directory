@@ -8,7 +8,11 @@
 default 90
 
 internal/audit 95
+internal/config 95
 internal/correlation 95
+internal/flight 95
+internal/flightaudit 95
+internal/intent 95
 internal/ldapx 95
 internal/logging 95
 internal/server 95

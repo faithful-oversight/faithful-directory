@@ -3,7 +3,7 @@ name: Release
 # Run manually from the Actions tab on main: Actions, Release, Run workflow, and
 # give the version (X.Y.Z). Like every workflow here, it does nothing unless the
 # repository variable FD_CI_ENABLED is "true". See docs/engineering/pipeline.md and
-# docs/engineering/releasing.md.
+# docs/releasing.md.
 #
 # The workflow ends with a DRAFT GitHub release. Reviewing and publishing the draft
 # is a deliberate manual step.

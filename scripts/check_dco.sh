@@ -12,6 +12,12 @@
 # (github.event.pull_request.user.login). Unset, empty, or any other value
 # means there is no exemption at all.
 #
+# A commit that is not signed off passes only if its exact, full 40-hex SHA is
+# listed in .github/dco-exceptions.txt (see that file for the format and the
+# approvals). The list is reviewed like code. There are no patterns and no author
+# rules, a short SHA is refused, and a malformed list fails the check. A missing
+# list means no exceptions.
+#
 # Usage: PR_AUTHOR=<login> scripts/check_dco.sh <base-sha> <head-sha>
 
 set -euo pipefail
@@ -21,6 +27,28 @@ head="${2:?head commit required}"
 pr_author="${PR_AUTHOR:-}"
 dependabot_author="dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>"
 status=0
+excused=0
+
+exceptions_file="$(dirname "${BASH_SOURCE[0]}")/../.github/dco-exceptions.txt"
+declare -A excepted=()
+if [[ -e "$exceptions_file" ]]; then
+  lineno=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    lineno=$((lineno + 1))
+    [[ -z "$line" || "$line" == "#"* ]] && continue
+    # Exactly: 40 lowercase hex digits, " # ", a reason. Anything else is refused.
+    if [[ ! "$line" =~ ^([0-9a-f]{40})\ \#\ [^[:space:]].*$ ]]; then
+      echo "::error::${exceptions_file}:${lineno}: not '<40-hex sha> # <reason>' (short SHAs, patterns and authors are refused)" >&2
+      exit 1
+    fi
+    entry="${BASH_REMATCH[1]}"
+    if [[ -n "${excepted[$entry]:-}" ]]; then
+      echo "::error::${exceptions_file}:${lineno}: duplicate entry ${entry}" >&2
+      exit 1
+    fi
+    excepted[$entry]=1
+  done < "$exceptions_file"
+fi
 
 # List the range first. An error inside a process substitution would not stop
 # the loop below, and an unreadable range would then count as "all signed off".
@@ -43,10 +71,21 @@ while read -r sha; do
     continue
   fi
   if ! git show -s --format='%(trailers:key=Signed-off-by,valueonly)' "$sha" | grep -qxF "$author"; then
+    if [[ -n "${excepted[$sha]:-}" ]]; then
+      echo "::notice::commit ${sha} has no sign-off but is on the reviewed exception list (.github/dco-exceptions.txt)"
+      excused=$((excused + 1))
+      continue
+    fi
     echo "::error::commit ${sha} has no 'Signed-off-by: ${author}' trailer"
     status=1
   fi
 done <<< "$commits"
 
-[[ $status -eq 0 ]] && echo "every commit is signed off"
+if [[ $status -eq 0 ]]; then
+  if [[ $excused -gt 0 ]]; then
+    echo "every commit is signed off, or is one of the ${excused} on the reviewed exception list"
+  else
+    echo "every commit is signed off"
+  fi
+fi
 exit "$status"

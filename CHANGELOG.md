@@ -22,6 +22,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Repository policy and governance files: license, notice, contribution, security, conduct, support, agent rules, issue and pull request templates, and REUSE annotations.
 - `docs/limitations.md` (what Phase 0 does not do, and the Phase 1 gates) and `docs/releasing.md` (release steps, verification, and the 60-day rule for scheduled workflows on public repositories).
 - Threat model section on what the Phase 0 code mitigates and the residual risks.
+- `.github/dco-exceptions.txt`: the five commits Filip approved without a sign-off on 2026-11-26, by full SHA. `check_dco.sh` excuses only exact matches and fails on any malformed line.
+- `FD_CI_NIGHTLY_ENABLED` repository variable: the scheduled run starts only when it is `true`, so a private repository spends no minutes at night. A manual run with `deep` ticked does not need it.
 
 ### Security
 
@@ -30,6 +32,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- A manual CI run with `deep` ticked now fails unless the deep jobs pass. Before, the aggregate treated skipped deep jobs as optional on every manual run (review finding R7-01).
+- Coverage thresholds of 95% now also apply to `internal/config`, `internal/flight`, `internal/flightaudit` and `internal/intent` (review finding G3d-01).
 - Replaying owed audit events can no longer delay monitoring or undo, or erase an operator's rollback request (review findings FD-PR1-R6-01 and FD-PR1-G2-01). Before, every leased operation replayed the whole list of events the flight record owed the trail before its first gate evaluation or undo. The replay had no total time limit, so a backlog of slow failures could hide a short breach and delay rollback by minutes. A rollback requested during the replay was cleared when its two-interval wait ran out, and so was any request at the next claim. Now:
   - The replay runs after the operation's safety work (the first gate evaluation, and a pending or requested rollback).
   - Each operation has one replay budget of one `AuditTimeout` in total, however long the queue, and waits at most half an interval for each event.
