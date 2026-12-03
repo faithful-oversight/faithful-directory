@@ -35,7 +35,7 @@ Neither reviewer found a Critical or High. Claude checked each finding in the co
 | G3s-04 (`runner.go:243`): the `ErrLeased` text shows the lease token | Info | **Agree.** | Fix in progress | | |
 | G3s-05 (`filter.go:120`): empty LDAP assertion values are accepted | Low | **Agree.** | Fix in progress | | |
 | G3s-06 (`ledger.go:57`): `RequireTrustedHead` is off by default and is not a Phase 1 gate | Info | **Agree.** | Recorded as a Phase 1 gate: the production entry point must require an off-host trusted head | | |
-| G3s-07: `Claude-Session` trailers in branch commits | Info | **Partly agree.** The trailers are required attribution and are not credentials. Whether the squash commit and a public history should carry them is Filip's decision. | **[CONFIRM WITH FILIP]** | | |
+| G3s-07: `Claude-Session` trailers in branch commits | Info | **Partly agree.** The trailers are required attribution and are not credentials. Whether the squash commit and a public history should carry them is Filip's decision. | Decided (Filip, 2026-12-03): keep the trailers in branch and squash commits. They are attribution, not credentials, and history is not rewritten. No change. | | |
 
 ## Grok architecture pass (G3a)
 
@@ -44,10 +44,10 @@ Neither reviewer found a Critical or High. Claude checked each finding in the co
 | G3a-01: server audit actions are not tied to the audit catalog | Medium | **Agree.** | Fix in progress: a test checks that every `server.Action*` maps to a catalog action | | |
 | G3a-02: ledger sequence and tip live in memory, but the overview promises N stateless nodes | Medium | **Agree.** | Decision recorded: one ledger has a single writer. Multi-node is a Phase 1 design gate (single writer, per-node chains, or conditional append), to be settled before a PostgreSQL store. | | |
 | G3a-03: exit codes differ from the portfolio contract | Medium | **Agree.** | Fix in progress: align both binaries to the portfolio table | | |
-| G3a-04: ADRs for implemented work are still marked proposed | Medium | **Agree.** | Fix in progress | | |
+| G3a-04: ADRs for implemented work are still marked proposed | Medium | **Agree.** | Fixed: Filip accepted ADRs 0002, 0009 and 0012 on 2026-12-03. The others stay proposed until their phase. | | |
 | G3a-05: `fdirctl` logic sits in `internal/audit/cli` | Low | **Agree.** | Phase 1, when `fdirctl` gains its other subcommands | | |
 | G3a-06: `runner.go` is 82 KB | Low | **Agree.** | After merge: a mechanical split, guarded by the invariant model | | |
-| G3a-07: no `docs/limitations.md` or `docs/releasing.md` | Low | **Agree.** | Fix in progress | | |
+| G3a-07: no `docs/limitations.md` or `docs/releasing.md` | Low | **Agree.** | Fixed: both added, following the portfolio standard. | | |
 | G3a-08: Cedar output is checked only by golden files | Low | **Agree.** | The Phase 0 Cedar spike (open exit criterion) | | |
 
 ## Grok docs and governance pass (G3d)
@@ -55,10 +55,10 @@ Neither reviewer found a Critical or High. Claude checked each finding in the co
 | Finding | Severity | Assessment | Disposition | Fix commit | Proving test |
 |---|---|---|---|---|---|
 | G3d-01: the 95% coverage gate omits flight, intent, flightaudit and config | Medium | **Agree.** | Fix in progress | | |
-| G3d-02: the threat model predates the code | Medium | **Agree.** | Fix in progress: phase 0 section with residual risks | | |
+| G3d-02: the threat model predates the code | Medium | **Agree.** | Fixed: Phase 0 section with what the code mitigates, the residual risks, and the gate that closes each. | | |
 | G3d-03: the README says `make check`, which does not exist | Low | **Agree.** | Fix in progress | | |
-| G3d-04: ADR 0012 is still proposed | Low | **Agree.** | Fix in progress (with G3a-04) | | |
-| G3d-05: no limitations document | Low | **Agree.** | Fix in progress (with G3a-07) | | |
+| G3d-04: ADR 0012 is still proposed | Low | **Agree.** | Fixed with G3a-04. | | |
+| G3d-05: no limitations document | Low | **Agree.** | Fixed with G3a-07. | | |
 
 ## Grok frontend and usability pass
 
@@ -70,5 +70,16 @@ Neither reviewer found a Critical or High. Claude checked each finding in the co
 | G-FE-45: the preview check never tests accessibility | Medium | **Agree.** | Fix in progress | | |
 | G-FE-46: small labels and 34 px icon buttons | Low | **Agree.** | Fix in progress | | |
 | G-FE-47: card titles skip from `h1` to `h3` | Low | **Agree.** | Fix in progress | | |
-| G-FE-48: preview typography and accent differ from the live brand | Info | Brand decision. | **[CONFIRM WITH FILIP]** | | |
+| G-FE-48: preview typography and accent differ from the live brand | Info | Brand decision. | Decided (Filip, 2026-12-03): match the live website's fonts and accent in a follow-up pull request after PR #1 merges. | | |
 | G-FE-49: no skip link | Low | **Agree.** | Fix in progress | | |
+
+## Decisions recorded on 2026-12-03
+
+Filip agreed with Claude's recommendations on the open items:
+
+- G3s-07: keep the `Claude-Session` trailers; no history rewrite.
+- G-FE-48: align the preview with the live brand in a follow-up pull request after the merge.
+- Merge queue: turn it on for `main` and `integration/v1` when the repository becomes public. GitHub offers merge queues only on public organization repositories, or on private ones under Enterprise Cloud. Until then the strict up-to-date rule stays.
+- `--check-config` exits 3 exactly when start-up would refuse the configuration, including a non-durable audit sink without the override.
+- ADRs 0002, 0009 and 0012 are accepted.
+- Turn on the full pipeline for this repository now, and make it public after the first merge.

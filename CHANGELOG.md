@@ -57,6 +57,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- ADRs 0002 (Go), 0009 (OCSF events) and 0012 (Go engineering baseline) are accepted (Filip, 2026-12-03).
 - `AGENTS.md` names the assistant roles: Claude builds and fixes, and ChatGPT and Grok are independent reviewers. Finding IDs carry a reviewer prefix (`R` for ChatGPT, `G` for Grok).
 - Cleanup from the first full pipeline run: Windows-portable server tests (signal test moved to a Unix-only file), lint findings fixed across the core packages, REUSE annotations for `go.mod` and the Cedar golden files, Markdown code-fence languages, Vale wording and vocabulary fixes, and CI now also runs on pushes to `integration/**`.
 - `scripts/check.sh` reports a stage that skipped its tool or network host as `SKIP`, never `PASS`.

@@ -1,6 +1,6 @@
 # 2. Go for the server, agent and CLI
 
-- Status: proposed. Implemented in Phase 0 (pull request #1); acceptance is pending Filip's decision.
+- Status: accepted (Filip, 2026-12-03). Implemented in Phase 0 (pull request #1).
 - Date: 2026-11-21
 
 ## Context
