@@ -26,8 +26,8 @@ func TestRunVersion(t *testing.T) {
 func TestRunUsageError(t *testing.T) {
 	t.Parallel()
 	var out, errb bytes.Buffer
-	if code := run(nil, &out, &errb); code != 64 {
-		t.Fatalf("exit %d, want 64", code)
+	if code := run(nil, &out, &errb); code != 2 {
+		t.Fatalf("exit %d, want 2", code)
 	}
 	if !strings.Contains(errb.String(), "Usage") {
 		t.Errorf("no usage text: %q", errb.String())
@@ -42,8 +42,8 @@ func TestMainExitsWithRunCode(t *testing.T) { //nolint:paralleltest // swaps pac
 	exit = func(code int) { got = code }
 	os.Args = []string{"fdirctl"}
 	main()
-	if got != 64 {
-		t.Fatalf("main exited %d, want 64", got)
+	if got != 2 {
+		t.Fatalf("main exited %d, want 2", got)
 	}
 	os.Args = []string{"fdirctl", "version"}
 	main()

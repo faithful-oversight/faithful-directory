@@ -673,8 +673,8 @@ func TestVerifyStopsAtFirstFailureInLargeFile(t *testing.T) {
 func TestExitCodeValues(t *testing.T) {
 	t.Parallel()
 	// Scripts depend on these numbers; they match cmd/faithful-directory where the meanings overlap.
-	if ExitOK != 0 || ExitVerifyFailed != 1 || ExitInput != 3 || ExitUsage != 64 {
-		t.Errorf("exit codes changed: %d %d %d %d", ExitOK, ExitVerifyFailed, ExitInput, ExitUsage)
+	if ExitOK != 0 || ExitVerifyFailed != 1 || ExitUsage != 2 || ExitInput != 3 || ExitInternal != 4 {
+		t.Errorf("exit codes changed: %d %d %d %d %d", ExitOK, ExitVerifyFailed, ExitUsage, ExitInput, ExitInternal)
 	}
 }
 

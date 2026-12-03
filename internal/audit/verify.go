@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // GenesisPrevHash is the prev_hash of the first event of a ledger: 64 zeros.
@@ -31,6 +32,7 @@ const (
 	FailCheckpointStructure    FailureKind = "checkpoint_bad_structure"
 	FailCheckpointUnknownKey   FailureKind = "checkpoint_unknown_key"
 	FailCheckpointSignature    FailureKind = "checkpoint_bad_signature"
+	FailCheckpointKeyRetired   FailureKind = "checkpoint_key_retired"
 	FailCheckpointOrder        FailureKind = "checkpoint_order"
 	FailCheckpointChain        FailureKind = "checkpoint_chain"
 	FailCheckpointBeyondEnd    FailureKind = "checkpoint_beyond_end"
@@ -99,6 +101,28 @@ type TrustedHead struct {
 	Hash string
 }
 
+// KeyBound limits when a retired key may have signed a checkpoint. A bound
+// with both fields zero limits nothing. When both are set, a checkpoint must
+// satisfy both.
+//
+// LastSeq is the stronger limit: the signed checkpoint chooses its own time,
+// so a thief of a retired key can write any time that does not precede the
+// previous checkpoint, but cannot write a sequence number the ledger has not
+// reached when the key was retired. Set LastSeq to the sequence of the last
+// checkpoint the key signed (the one before the first checkpoint of its
+// successor), and NotAfter to the time of the rotation.
+type KeyBound struct {
+	// LastSeq is the highest checkpoint sequence number the key may sign.
+	// Zero means no limit.
+	LastSeq uint64
+	// NotAfter is the latest checkpoint time the key may sign, inclusive.
+	// The zero time means no limit.
+	NotAfter time.Time
+}
+
+// IsZero reports whether b limits nothing.
+func (b KeyBound) IsZero() bool { return b.LastSeq == 0 && b.NotAfter.IsZero() }
+
 // VerifyOptions configures verification.
 //
 // By default verification is strict about the tail: a chain with events that
@@ -110,6 +134,18 @@ type VerifyOptions struct {
 	// PublicKeys maps key IDs to Ed25519 verification keys. Checkpoints and
 	// events must name a key listed here (or covered by SingleKey).
 	PublicKeys map[string]ed25519.PublicKey
+	// KeyBounds limits when the keys it names may have signed checkpoints, by
+	// key ID. A checkpoint signed by a bounded key beyond its bound fails with
+	// checkpoint_key_retired. A key with no entry is not bounded (unless
+	// CurrentKeyID says it is retired).
+	KeyBounds map[string]KeyBound
+	// CurrentKeyID names the key that signs checkpoints now. When set, a key
+	// that is not this one and has no entry in KeyBounds is retired by
+	// implication: it may not sign a checkpoint that follows the first one the
+	// current key signed. Rotation is one way, so no honest ledger breaks this
+	// rule. Ledger.Open sets it to its signer's key ID; a stand-alone verifier
+	// has no notion of "now" and leaves it empty.
+	CurrentKeyID string
 	// SingleKey is one bare key whose ID the operator did not name. It is
 	// trusted for exactly one key ID: SingleKeyID when set, otherwise the key
 	// ID of the first checkpoint (or, with no checkpoints, of the first
@@ -178,6 +214,8 @@ type Verifier struct {
 	failure  *VerifyFailure
 
 	singleID string // the key ID SingleKey stands for, once known
+
+	currentSigned bool // the current key has signed a checkpoint seen so far
 }
 
 // NewVerifier prepares a verifier. Checkpoints are examined statically here
@@ -249,6 +287,30 @@ func (v *Verifier) checkOneCheckpoint(c Checkpoint, duplicate bool, fail failFun
 	}
 	if err := c.VerifySignature(pub); err != nil {
 		return fail(FailCheckpointSignature, "signature", err.Error())
+	}
+	return v.checkKeyWindow(c, fail)
+}
+
+// checkKeyWindow refuses a checkpoint whose (validly signed) key was retired
+// before it: past its explicit bound, or, with no bound, after the current
+// key's first checkpoint.
+func (v *Verifier) checkKeyWindow(c Checkpoint, fail failFunc) *VerifyFailure {
+	if b, ok := v.opts.KeyBounds[c.KeyID]; ok {
+		if b.LastSeq > 0 && c.Seq > b.LastSeq {
+			return fail(FailCheckpointKeyRetired, "key_id", fmt.Sprintf("this key was retired after checkpoint seq %d and signed one at seq %d", b.LastSeq, c.Seq))
+		}
+		if !b.NotAfter.IsZero() && c.Time.After(b.NotAfter) {
+			return fail(FailCheckpointKeyRetired, "time", fmt.Sprintf("this key was retired at %s and signed a checkpoint dated %s", b.NotAfter.UTC().Format(time.RFC3339), c.Time.UTC().Format(time.RFC3339)))
+		}
+		return nil
+	}
+	cur := v.opts.CurrentKeyID
+	switch {
+	case cur == "":
+	case c.KeyID == cur:
+		v.currentSigned = true
+	case v.currentSigned:
+		return fail(FailCheckpointKeyRetired, "key_id", "a retired key signed a checkpoint after the current key had signed one")
 	}
 	return nil
 }

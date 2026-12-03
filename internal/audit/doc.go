@@ -51,7 +51,9 @@
 //     docs/architecture/audit-ledger.md section 8. After a store write fails the ledger
 //     refuses all further appends until it is reopened (and so re-verified).
 //     Too many events without a checkpoint also stops appends
-//     (Config.MaxUnanchored).
+//     (Config.MaxUnanchored). audit.checkpoint notes count toward it, as they
+//     do when Open verifies the store: a note that would pass the limit is
+//     refused (ErrCheckpointOverdue) rather than signing a checkpoint.
 //   - Append only. Stores never rewrite or truncate. Open refuses a store
 //     whose chain does not verify, including a store with a truncated last
 //     line; recovery is the explicit RepairTruncatedTail operator step.
@@ -113,4 +115,10 @@
 // fits the allowance, are exposed only by a head recorded off the host:
 // VerifyOptions.ExpectHead and Config.TrustedHead. See the threat model in
 // docs/architecture/audit-ledger.md.
+//
+// A retired checkpoint key is bounded: Config.TrustedKeyBounds and
+// VerifyOptions.KeyBounds give each one a last sequence number and, or, a last
+// time, and Open also refuses a retired key that signs after the current key's
+// first checkpoint. A key with no bound given to a stand-alone verifier is
+// trusted at every sequence number.
 package audit

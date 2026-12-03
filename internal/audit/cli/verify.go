@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/faithful-oversight/faithful-directory/internal/audit"
 )
@@ -51,7 +52,8 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		case errors.As(err, &ie):
 			say(stderr, "input error: %v\nThe ledger was NOT verified.\n", err)
 		default:
-			say(stderr, "error: %v\nThe ledger was NOT verified.\n", err)
+			say(stderr, "internal error: %v\nThe ledger was NOT verified.\n", err)
+			return ExitInternal
 		}
 		return ExitInput
 	}
@@ -113,7 +115,7 @@ func verifyFiles(ctx context.Context, a verifyArgs) (audit.VerifyResult, runStat
 
 // keyedOptions reads the public keys and builds the verifier options.
 func keyedOptions(a verifyArgs) (audit.VerifyOptions, error) {
-	keys, single, err := loadPublicKeys(a.pubkey)
+	keys, bounds, single, err := loadPublicKeys(a.pubkey)
 	if err != nil {
 		return audit.VerifyOptions{}, err
 	}
@@ -121,6 +123,7 @@ func keyedOptions(a verifyArgs) (audit.VerifyOptions, error) {
 	if err != nil {
 		return opts, err
 	}
+	opts.KeyBounds = bounds
 	opts.SingleKey = single
 	err = applyKeyID(&opts, a.keyID, single != nil)
 	return opts, err
@@ -184,25 +187,26 @@ func readCheckpoints(path string) ([]audit.Checkpoint, error) {
 }
 
 // loadPublicKeys reads --pubkey. A PEM public key is returned as the single
-// key, trusted for one key id (--key-id, or the first checkpoint's); a key
-// list names each id explicitly.
-func loadPublicKeys(path string) (keys map[string]ed25519.PublicKey, single ed25519.PublicKey, err error) {
+// key, trusted for one key id (--key-id, or the first checkpoint's) and with
+// no bound: it stands for the one key that must sign everything. A key list
+// names each id explicitly and may bound a retired key.
+func loadPublicKeys(path string) (keys map[string]ed25519.PublicKey, bounds map[string]audit.KeyBound, single ed25519.PublicKey, err error) {
 	data, err := os.ReadFile(path) // #nosec G304 -- the operator names the key file
 	if err != nil {
-		return nil, nil, inputErr("public key file", err)
+		return nil, nil, nil, inputErr("public key file", err)
 	}
 	if strings.Contains(string(data), "-----BEGIN") {
 		key, err := parsePEMKey(data)
 		if err != nil {
-			return nil, nil, inputErr("public key file", err)
+			return nil, nil, nil, inputErr("public key file", err)
 		}
-		return nil, key, nil
+		return nil, nil, key, nil
 	}
-	keys, err = parseKeyList(string(data))
+	keys, bounds, err = parseKeyList(string(data))
 	if err != nil {
-		return nil, nil, inputErr("public key file", err)
+		return nil, nil, nil, inputErr("public key file", err)
 	}
-	return keys, nil, nil
+	return keys, bounds, nil, nil
 }
 
 func parsePEMKey(data []byte) (ed25519.PublicKey, error) {
@@ -224,32 +228,70 @@ func parsePEMKey(data []byte) (ed25519.PublicKey, error) {
 	return key, nil
 }
 
-// parseKeyList reads lines of "<key_id> <key>", where key is 32 raw bytes in
-// hex or base64. Blank lines and lines starting with # are ignored.
-func parseKeyList(text string) (map[string]ed25519.PublicKey, error) {
+// parseKeyList reads lines of "<key_id> <key> [last-seq=N] [not-after=TIME]",
+// where key is 32 raw bytes in hex or base64. The optional fields bound a
+// retired key: it may sign no checkpoint with a sequence number above N, and
+// none dated after TIME (RFC 3339). Blank lines and lines starting with # are
+// ignored. A key with neither field is unbounded.
+func parseKeyList(text string) (map[string]ed25519.PublicKey, map[string]audit.KeyBound, error) {
 	keys := map[string]ed25519.PublicKey{}
+	bounds := map[string]audit.KeyBound{}
 	for i, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			return nil, fmt.Errorf("line %d: want '<key_id> <key>'", i+1)
+		if len(fields) < 2 || len(fields) > 4 {
+			return nil, nil, fmt.Errorf("line %d: want '<key_id> <key> [last-seq=N] [not-after=TIME]'", i+1)
 		}
 		raw, err := decodeKeyBytes(fields[1])
 		if err != nil || len(raw) != ed25519.PublicKeySize {
-			return nil, fmt.Errorf("line %d: key must be %d bytes in hex or base64", i+1, ed25519.PublicKeySize)
+			return nil, nil, fmt.Errorf("line %d: key must be %d bytes in hex or base64", i+1, ed25519.PublicKeySize)
 		}
 		if _, dup := keys[fields[0]]; dup {
-			return nil, fmt.Errorf("line %d: key id %q appears twice", i+1, fields[0])
+			return nil, nil, fmt.Errorf("line %d: key id %q appears twice", i+1, fields[0])
+		}
+		b, err := parseKeyBound(fields[2:])
+		if err != nil {
+			return nil, nil, fmt.Errorf("line %d: %w", i+1, err)
 		}
 		keys[fields[0]] = ed25519.PublicKey(raw)
+		if !b.IsZero() {
+			bounds[fields[0]] = b
+		}
 	}
 	if len(keys) == 0 {
-		return nil, errors.New("no keys found")
+		return nil, nil, errors.New("no keys found")
 	}
-	return keys, nil
+	return keys, bounds, nil
+}
+
+// parseKeyBound reads the optional last-seq=N and not-after=TIME fields of a
+// key list line. Each may appear once.
+func parseKeyBound(opts []string) (audit.KeyBound, error) {
+	var b audit.KeyBound
+	var haveSeq, haveTime bool
+	for _, o := range opts {
+		name, val, _ := strings.Cut(o, "=")
+		switch {
+		case name == "last-seq" && !haveSeq:
+			n, err := strconv.ParseUint(val, 10, 64)
+			if err != nil || n == 0 {
+				return b, errors.New("last-seq must be a whole number of at least 1")
+			}
+			b.LastSeq, haveSeq = n, true
+		case name == "not-after" && !haveTime:
+			t, err := time.Parse(time.RFC3339, val)
+			if err != nil || t.IsZero() {
+				return b, errors.New("not-after must be an RFC 3339 time such as 2026-12-31T00:00:00Z")
+			}
+			b.NotAfter, haveTime = t.UTC(), true
+		default:
+			return b, fmt.Errorf("unknown or repeated option %q (use last-seq=N and not-after=TIME, each once)", name)
+		}
+	}
+	return b, nil
 }
 
 // decodeKeyBytes accepts hex, or standard or URL-safe base64 with or without padding.
@@ -289,6 +331,7 @@ var failureHints = map[audit.FailureKind]string{
 	audit.FailHeadMissing:          mismatchHint,
 	audit.FailHeadMismatch:         mismatchHint,
 	audit.FailCheckpointTooOld:     mismatchHint,
+	audit.FailCheckpointKeyRetired: "a key that was retired signed a checkpoint it should not have: the checkpoints were written by someone holding that old key, or the last-seq or not-after bound in the key list is wrong",
 	audit.FailPseudonymKeyRequired: "pass --pseudonym-key and --pseudonym-key-id to verify full-form events",
 }
 

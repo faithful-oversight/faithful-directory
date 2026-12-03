@@ -39,7 +39,8 @@ type Config struct {
 	// unanchored tail Open accepts. Zero means CheckpointEvery: the ledger
 	// never starts with more unsigned events than one cadence, so a ledger
 	// that was rewritten together with its checkpoints is refused unless it is
-	// tiny.
+	// tiny. audit.checkpoint notes count: a note that would pass the limit is
+	// refused with ErrCheckpointOverdue (it never signs a checkpoint itself).
 	MaxUnanchored uint64
 	// TrustedHead, when set, makes Open fail unless the store holds an event
 	// with exactly this sequence number and hash. Supply the newest
@@ -56,8 +57,21 @@ type Config struct {
 	// replacement. Development and tests leave it off.
 	RequireTrustedHead bool
 	// TrustedKeys lists additional (for example retired) checkpoint keys by
-	// key ID, used when verifying existing records at Open.
+	// key ID, used when verifying existing records at Open. A key listed here
+	// is a retired key: it may sign no checkpoint after the Signer's key has
+	// signed one (so a stolen retired key cannot extend the ledger past its
+	// rotation), and TrustedKeyBounds can narrow that further. A config that
+	// sets only TrustedKeys keeps working with no change.
 	TrustedKeys map[string]ed25519.PublicKey
+	// TrustedKeyBounds limits when a key in TrustedKeys may have signed
+	// checkpoints: the last checkpoint sequence and, or, the last time. Open
+	// refuses a checkpoint signed by that key beyond its bound
+	// (checkpoint_key_retired). Every key ID here must be in TrustedKeys, must
+	// not be the Signer's key, and must set at least one limit. A bound
+	// replaces the implicit rule above for its key: use it for a key that
+	// legitimately signed checkpoints after a later key did, for example
+	// after a rotation was rolled back. See KeyBound for which limit to set.
+	TrustedKeyBounds map[string]KeyBound
 	// OnCheckpoint is called once for each checkpoint that is stored, in
 	// order, after the ledger lock is released, so it may call Append (for
 	// example to emit an audit.checkpoint event). Calls never nest: a
@@ -144,6 +158,9 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 			keys[id] = k
 		}
 	}
+	if err := checkKeyBounds(cfg); err != nil {
+		return nil, err
+	}
 	res, cps, err := verifyAtOpen(ctx, cfg, keys)
 	if err != nil {
 		return nil, err
@@ -157,6 +174,24 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 	}
 	l.realTail = l.seq - l.cpSeq // a tail found at Open is treated as real events
 	return l, nil
+}
+
+// checkKeyBounds refuses a TrustedKeyBounds entry that cannot do what the
+// operator meant: it names an unknown key (a typo would leave the key
+// unbounded), names the signing key, or limits nothing.
+func checkKeyBounds(cfg Config) error {
+	signerID := cfg.Signer.KeyID()
+	for id, b := range cfg.TrustedKeyBounds {
+		switch {
+		case id == signerID:
+			return fmt.Errorf("audit: Config.TrustedKeyBounds names the signing key %q; only retired keys have a bound", id)
+		case cfg.TrustedKeys[id] == nil:
+			return fmt.Errorf("audit: Config.TrustedKeyBounds names %q, which is not in Config.TrustedKeys", id)
+		case b.IsZero():
+			return fmt.Errorf("audit: Config.TrustedKeyBounds[%q] sets neither LastSeq nor NotAfter", id)
+		}
+	}
+	return nil
 }
 
 // withDefaults fills the zero values of cfg.
@@ -207,7 +242,7 @@ func verifyStore(ctx context.Context, cfg Config, keys map[string]ed25519.Public
 		return VerifyResult{}, nil, fmt.Errorf("audit: reading checkpoints: %w", err)
 	}
 	v := NewVerifier(VerifyOptions{
-		PublicKeys: keys, Pseudonymizer: cfg.Pseudonymizer,
+		PublicKeys: keys, KeyBounds: cfg.TrustedKeyBounds, CurrentKeyID: cfg.Signer.KeyID(), Pseudonymizer: cfg.Pseudonymizer,
 		AllowUnanchored: cfg.MaxUnanchored, ExpectHead: cfg.TrustedHead,
 	}, cps)
 	err = cfg.Store.ReadEvents(ctx, func(e Event) error {
@@ -402,7 +437,17 @@ func (l *Ledger) appendEvent(ctx context.Context, e Event) (Event, error) {
 	if l.failed != nil {
 		return Event{}, fmt.Errorf("%w: %w", ErrLedgerFailed, l.failed)
 	}
-	if limit := l.cfg.MaxUnanchored; limit > 0 && l.seq-l.cpSeq >= limit && !isCheckpointNote {
+	// The limit counts every event after the last checkpoint, notes included:
+	// Open counts them all, so a tail of notes beyond the limit would leave a
+	// ledger that Open refuses. An ordinary event at the limit signs a
+	// checkpoint first. A note at the limit is refused instead of signing one:
+	// a note is written by an OnCheckpoint callback, and a note that caused a
+	// checkpoint would call the callback again, so with a small limit the
+	// callbacks would feed each other forever.
+	if limit := l.cfg.MaxUnanchored; limit > 0 && l.seq-l.cpSeq >= limit {
+		if isCheckpointNote {
+			return Event{}, fmt.Errorf("%w: %d events already follow the newest checkpoint", ErrCheckpointOverdue, l.seq-l.cpSeq)
+		}
 		if _, err := l.checkpointLocked(ctx); err != nil {
 			return Event{}, fmt.Errorf("%w: %w", ErrCheckpointOverdue, err)
 		}

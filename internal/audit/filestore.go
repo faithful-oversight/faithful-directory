@@ -4,13 +4,13 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 )
 
@@ -131,7 +131,9 @@ func openChecked(path string, flag int) (*os.File, error) {
 // record was never acknowledged to its caller, so nothing committed is lost.
 // It is a deliberate operator action: call it only while no process has the
 // store open, then reopen and let the ledger verify the chain. Complete
-// records are never touched.
+// records are never touched, and a suffix longer than one record is refused
+// with ErrCorrupt instead of cut. It reads the file backward in fixed-size blocks,
+// so its memory use does not grow with the size of the ledger.
 func RepairTruncatedTail(path string) (int64, error) {
 	f, err := openChecked(path, os.O_RDWR)
 	if err != nil {
@@ -141,27 +143,59 @@ func RepairTruncatedTail(path string) (int64, error) {
 	if err := lockFile(f); err != nil {
 		return 0, fmt.Errorf("audit: locking %s: %w", path, err)
 	}
-	data, err := io.ReadAll(f)
+	return repairTail(f, path)
+}
+
+// repairBlock is the size of the one buffer RepairTruncatedTail reads with, so
+// its memory use does not depend on the size of the ledger.
+const repairBlock = 64 << 10
+
+// repairTail truncates f after its last newline. It reads backward in blocks
+// of repairBlock bytes, with int64 offsets, so only the incomplete suffix (and
+// at most one block more) is read and nothing is held in memory but one block.
+func repairTail(f *os.File, path string) (int64, error) {
+	fi, err := f.Stat()
 	if err != nil {
 		return 0, fmt.Errorf("audit: reading %s: %w", path, err)
 	}
-	if len(data) == 0 || data[len(data)-1] == '\n' {
+	size := fi.Size()
+	if size == 0 {
 		return 0, nil
 	}
-	keep := 0
-	for i := range slices.Backward(data) {
-		if data[i] == '\n' {
-			keep = i + 1
+	buf := make([]byte, repairBlock)
+	keep := int64(0) // the file is cut here: just after the last newline, or 0
+	for end := size; end > 0; {
+		start := max(end-repairBlock, 0)
+		block := buf[:end-start]
+		if _, err := f.ReadAt(block, start); err != nil {
+			return 0, fmt.Errorf("audit: reading %s: %w", path, err)
+		}
+		if i := bytes.LastIndexByte(block, '\n'); i >= 0 {
+			keep = start + int64(i) + 1
 			break
 		}
+		if size-start > maxRecordBytes {
+			break // already longer than any record; refused below
+		}
+		end = start
 	}
-	if err := f.Truncate(int64(keep)); err != nil {
+	if keep == size {
+		return 0, nil // the last line is complete
+	}
+	// A crash in the middle of an append leaves less than one record. A longer
+	// unterminated suffix is more likely the wrong file or damage, so nothing
+	// is cut and the operator has to look.
+	if size-keep > maxRecordBytes {
+		return 0, fmt.Errorf("%w: %s ends with more than %d bytes without a newline, longer than any record; nothing was removed",
+			ErrCorrupt, path, maxRecordBytes)
+	}
+	if err := f.Truncate(keep); err != nil {
 		return 0, fmt.Errorf("audit: truncating %s: %w", path, err)
 	}
 	if err := f.Sync(); err != nil {
 		return 0, fmt.Errorf("audit: syncing %s: %w", path, err)
 	}
-	return int64(len(data) - keep), nil
+	return size - keep, nil
 }
 
 func (s *FileStore) appendRecord(ctx context.Context, f *os.File, rec any) error {

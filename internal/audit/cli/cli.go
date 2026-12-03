@@ -12,17 +12,25 @@ import (
 	"strings"
 )
 
-// Exit codes returned by Run. They are part of the command's interface.
+// Exit codes returned by Run. They are part of the command's interface and
+// follow the portfolio contract in knowledge/14-open-source-standard.md
+// (0 ok, 1 findings, 2 usage, 3 input error, 4 internal error), the same
+// table as cmd/faithful-directory.
 const (
 	// ExitOK means the ledger verified.
 	ExitOK = 0
-	// ExitVerifyFailed means verification found a problem.
+	// ExitVerifyFailed is the contract's "findings" code: verification ran and
+	// found a problem, so the ledger did not verify. It is the only code that
+	// means the ledger itself is bad; every other nonzero code means it was
+	// not (or could not be) verified.
 	ExitVerifyFailed = 1
-	// ExitUsage means the command line was wrong. 64 (EX_USAGE from sysexits.h)
-	// matches cmd/faithful-directory, so scripts see one convention across binaries.
-	ExitUsage = 64
+	// ExitUsage means the command line was wrong.
+	ExitUsage = 2
 	// ExitInput means an input could not be read or parsed, or the run was interrupted.
 	ExitInput = 3
+	// ExitInternal means the tool failed in a way no input explains. The
+	// ledger was not verified.
+	ExitInternal = 4
 )
 
 const program = "fdirctl"
@@ -102,8 +110,8 @@ func parseVerifyArgs(args []string, stderr io.Writer) (verifyArgs, int, bool) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&a.events, "events", "", "events file (JSON Lines), required")
 	fs.StringVar(&a.checkpoints, "checkpoints", "", "checkpoints file (JSON Lines), required")
-	fs.StringVar(&a.pubkey, "pubkey", "", "checkpoint public keys, required: a PEM Ed25519 public key (trusted for ONE key id, see --key-id), or lines of '<key_id> <hex or base64 raw key>'")
-	fs.StringVar(&a.keyID, "key-id", "", "with a PEM --pubkey: the key id that key stands for. Every checkpoint and event must carry exactly this key id. Without it, the first checkpoint's key id is used, and every other record must match it")
+	fs.StringVar(&a.pubkey, "pubkey", "", "checkpoint public keys, required: a PEM Ed25519 public key (trusted for ONE key id, see --key-id), or lines of '<key_id> <hex or base64 raw key> [last-seq=N] [not-after=RFC3339]'; the optional fields bound a retired key (it may sign no checkpoint past that sequence number or time), and only a key list can carry them")
+	fs.StringVar(&a.keyID, "key-id", "", "with a PEM --pubkey: the key id that key stands for. Every checkpoint and event must carry exactly this key id, and the key has no bound. Without it, the first checkpoint's key id is used, and every other record must match it")
 	fs.StringVar(&a.pseudonymKey, "pseudonym-key", "", "file holding the pseudonymization key as hex or base64; needed to verify full-form events that carry personal data")
 	fs.StringVar(&a.pseudonymID, "pseudonym-key-id", "", "key id of the pseudonymization key; required with --pseudonym-key")
 	fs.Uint64Var(&a.anchorSeq, "anchor-seq", 0, "start mid-chain: sequence number of the last trusted event (with --anchor-hash)")
@@ -114,7 +122,7 @@ func parseVerifyArgs(args []string, stderr io.Writer) (verifyArgs, int, bool) {
 	fs.Usage = func() {
 		say(stderr, "Usage: %s audit verify --events FILE --checkpoints FILE --pubkey FILE [options]\n\nOptions:\n", program)
 		fs.PrintDefaults()
-		say(stderr, "\nExit codes: 0 verified, 1 verification failed, 64 usage error, 3 input could not be read or parsed.\nAny nonzero code means the ledger was not verified.\n")
+		say(stderr, "\nExit codes: 0 verified, 1 verification failed, 2 usage error, 3 input could not be read or parsed, 4 internal error.\nAny nonzero code means the ledger was not verified.\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

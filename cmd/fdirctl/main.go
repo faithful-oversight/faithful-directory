@@ -12,12 +12,16 @@
 // "audit verify" checks an exported audit ledger offline. Run
 // "fdirctl audit verify -h" for its options.
 //
-// Exit codes:
+// Exit codes (the portfolio table in knowledge/14-open-source-standard.md,
+// shared with cmd/faithful-directory):
 //
 //	0  success (for audit verify: the ledger verified)
 //	1  audit verify found a problem; the ledger did not verify
-//	64 usage error (same as cmd/faithful-directory)
+//	2  usage error
 //	3  an input file could not be read or parsed, or the run was interrupted
+//	4  internal error
+//
+// Any nonzero code means the ledger was not verified.
 package main
 
 import (

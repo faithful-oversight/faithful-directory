@@ -32,6 +32,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- `RepairTruncatedTail` reads backward in 64 KiB blocks instead of loading the whole ledger, and refuses (with `ErrCorrupt`, removing nothing) an unterminated suffix longer than one record, which a crash cannot leave (review finding R7-04).
+- Checkpoint notes count toward `MaxUnanchored`; a note that would pass it is refused with `ErrCheckpointOverdue`, so notes can no longer grow the unanchored tail without limit (review finding G3s-01).
+- A retired signing key is valid only within its bounds: `TrustedKeyBounds` (`LastSeq`, `NotAfter`) when set, otherwise only before the current key's first checkpoint. A checkpoint outside them fails with `checkpoint_key_retired`. `fdirctl` key lists accept `last-seq=N` and `not-after=RFC3339` (review finding G3s-02).
 - `Rollback` now carries out a standing rollback request itself when the lease holder has died: it waits for the dead lease to expire and claims the flight, so the rollback begins within `LeaseTTL + Interval` of the request. Before, it gave up after two intervals and the change stayed applied until an unrelated run. The fault model has a new invariant (s) for this (review finding G3s-03).
 - `ErrLeased` text names the holder's owner and epoch, never its full token (review finding G3s-04).
 - Readiness checks run at most once at a time each, at most eight together, and a check stuck past `readiness_timeout` reports not ready at once instead of starting another run (review finding R7-02).
