@@ -73,6 +73,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- README, `SUPPORT.md` and `SECURITY.md` describe the public repository: the status banner says what Phase 0 holds and links the limitations, and reports go through GitHub private vulnerability reporting.
 - Exit codes follow the portfolio table: 0 ok, 1 findings, 2 usage, 3 input or configuration error, 4 internal or runtime failure. `faithful-directory` used 64, 2, 3 and 1; `fdirctl` used 64 for usage and 3 for internal errors (review finding G3a-03).
 - ADRs 0002 (Go), 0009 (OCSF events) and 0012 (Go engineering baseline) are accepted (Filip, 2026-12-03).
 - `AGENTS.md` names the assistant roles: Claude builds and fixes, and ChatGPT and Grok are independent reviewers. Finding IDs carry a reviewer prefix (`R` for ChatGPT, `G` for Grok).

@@ -2,7 +2,7 @@
 
 **Faithful Directory.** An open source, self-hosted identity administration platform for Active Directory and the cloud directories joined to it, including Okta and Microsoft Entra ID through connectors. It replaces the "AD web console plus scripts plus spreadsheets" pattern with one modern product. Each of its eight roles sees only what its permissions allow.
 
-> **Status: private and not ready for use (Phase 0).** The repository holds the foundation: planning documents, the audit event schema, the audit ledger, and a server skeleton. Nothing here is released or supported.
+> **Status: early development (Phase 0), not ready for use.** The repository holds the foundation: planning documents, the audit event schema, the audit ledger with `fdirctl audit verify`, the flight safety model, LDAP filter safety, and a server skeleton. It does not connect to a directory yet. Nothing here is released or supported. See [limitations](docs/limitations.md).
 
 ## About the name
 
@@ -47,6 +47,8 @@ The project uses only the Go standard library until an architecture decision rec
 - [Architecture decision records](docs/adr/README.md)
 - [End-state design](docs/design/end-state-spec.md)
 - [Phase 0 plan and team contracts](docs/engineering/phase-0-plan.md)
+- [Limitations](docs/limitations.md)
+- [Releasing](docs/releasing.md)
 
 ## Security
 
@@ -54,7 +56,7 @@ Please do not report security problems in public issues. See [SECURITY.md](SECUR
 
 ## Contributing
 
-Contributions are welcome once the repository is open. Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) (for AI coding agents), and the [code of conduct](CODE_OF_CONDUCT.md) first. Changes are recorded in [CHANGELOG.md](CHANGELOG.md).
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) (for AI coding agents), and the [code of conduct](CODE_OF_CONDUCT.md) first. Changes are recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

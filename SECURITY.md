@@ -14,7 +14,7 @@ Only the latest release receives security fixes. Until the first release, the `m
 
 Please report security problems privately. Do not open a public issue, discussion, or pull request.
 
-While the repository is private, send the report directly to the maintainer. Once the repository is public, use GitHub private vulnerability reporting: open the repository's **Security** tab and choose **Report a vulnerability**. If that option is not available, email <opensource@faithfuloversight.com> with "SECURITY" in the subject.
+Use GitHub private vulnerability reporting: open the repository's **Security** tab and choose **Report a vulnerability**. If that option is not available, email <opensource@faithfuloversight.com> with "SECURITY" in the subject.
 
 Include:
 
