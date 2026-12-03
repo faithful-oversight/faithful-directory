@@ -97,6 +97,7 @@ All data is synthetic and labeled as such.
 - Type: Inter for text, JetBrains Mono for IDs and code. Large, plain page titles in the Grok style ("Nothing changes all at once.") with a short explanatory line.
 - Status graphics from Shomer (rings, topology, chains, gate bars) used sparingly.
 - Accessibility target WCAG 2.2 AA: contrast, focus rings, keyboard access for everything, reduced-motion support.
+- The preview enforces it: `end-state-src/contrast.py` checks every theme and accent token pair (text 4.5:1, control borders and focus ring 3:1), and `check.py` runs axe-core (serious or critical fails) at 390px and 1366px, light and dark, for every role and view. Text is at least 12px, icon buttons are 44px at phone width, tabs follow the APG pattern, segmented controls are labelled `aria-pressed` groups, and a skip link comes first. axe-core (MPL-2.0) is a pinned check-time tool in `end-state-src/a11y/` and is never bundled into the shipped HTML.
 
 ## 7. Voice
 

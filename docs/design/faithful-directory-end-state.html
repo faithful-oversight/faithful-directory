@@ -12,7 +12,8 @@
   --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   --bg:#0b0d14;--bg2:#10131c;--surface:#141826;--surface2:#1a1f30;--raise:#20263a;
   --line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);
-  --text:#e8eaf2;--mute:#9aa1b5;--dim:#687089;
+  --text:#e8eaf2;--mute:#9aa1b5;--dim:#80879c;
+  --ctl:#6c7289; /* control borders and selected-state outlines: 3:1 on every surface (WCAG 1.4.11) */
   --acc:#8b7bff;--acc-2:#a99cff;--acc-ink:#0b0d14;--acc-soft:rgba(139,123,255,.14);
   --ok:#3ccf91;--ok-soft:rgba(60,207,145,.12);
   --warn:#f2b44c;--warn-soft:rgba(242,180,76,.12);
@@ -28,17 +29,18 @@ body.accent-brass{--acc:#d4ac5c;--acc-2:#e4c787;--acc-soft:rgba(212,172,92,.15)}
 body.theme-light{
   --bg:#f4f5f9;--bg2:#eceef4;--surface:#ffffff;--surface2:#f6f7fb;--raise:#eef0f6;
   --line:rgba(15,20,40,.09);--line2:rgba(15,20,40,.16);
-  --text:#151a2b;--mute:#555d74;--dim:#7c849b;--acc-ink:#fff;
+  --text:#151a2b;--mute:#555d74;--dim:#646b7e;--ctl:#7d8499;--acc-ink:#fff;
   --acc:#5b47e0;--acc-2:#4a37cc;--acc-soft:rgba(91,71,224,.10);
-  --ok:#11845a;--ok-soft:rgba(17,132,90,.10);--warn:#a8650a;--warn-soft:rgba(168,101,10,.10);
-  --crit:#c8213d;--crit-soft:rgba(200,33,61,.09);--info:#1f6fc4;--info-soft:rgba(31,111,196,.09);
+  --ok:#0f7550;--ok-soft:rgba(17,132,90,.10);--warn:#955909;--warn-soft:rgba(168,101,10,.10);
+  --crit:#c5213c;--crit-soft:rgba(200,33,61,.09);--info:#1d68b8;--info-soft:rgba(31,111,196,.09);
   --shadow:0 20px 50px rgba(20,25,50,.15);color-scheme:light;
 }
-body.theme-light.accent-teal{--acc:#0f8a76;--acc-2:#0b7364;--acc-soft:rgba(15,138,118,.10)}
+body.theme-light.accent-teal{--acc:#0d7b69;--acc-2:#0b7364;--acc-soft:rgba(15,138,118,.10)}
 body.theme-light.accent-brass{--acc:#8a6420;--acc-2:#7a5a1c;--acc-soft:rgba(138,100,32,.11)}
 body.density-compact{--pad:20px;--gap:12px;--row:7px}
 
 *{box-sizing:border-box;margin:0;padding:0}
+small{font-size:12px}
 html,body{height:100%}
 body{font-family:var(--font);background:var(--bg);color:var(--text);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
 body:not(.theme-light)::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
@@ -46,9 +48,13 @@ body:not(.theme-light)::before{content:"";position:fixed;inset:0;pointer-events:
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 input,select,textarea{font:inherit;color:inherit}
 a{color:var(--acc-2);text-decoration:none}a:hover{text-decoration:underline}
+/* Links inside sentences are underlined, not told apart by color alone. */
+p a:not(.idlink),small a,dd a,li a:not(.idlink),.banner a,.d a{text-decoration:underline;text-underline-offset:2px}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px;border-radius:6px}
-.mono{font-family:var(--mono);font-size:.92em}
+.mono{font-family:var(--mono);font-size:max(12px,.92em)}
 .mute{color:var(--mute)}.dim{color:var(--dim)}.ok{color:var(--ok)}.warn{color:var(--warn)}.crit{color:var(--crit)}.info{color:var(--info)}.acc{color:var(--acc-2)}
+.skip{position:fixed;left:12px;top:12px;z-index:100;padding:10px 16px;border-radius:9px;background:var(--surface);color:var(--text);border:2px solid var(--acc);font-weight:600;transform:translateY(-200%)}
+.skip:focus{transform:none;text-decoration:none}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
@@ -67,18 +73,18 @@ body.nav-collapsed.dock-left,body.nav-collapsed.dock-right{--navw:68px}
 .brand .mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:var(--acc-soft);border:1px solid var(--line2);flex:none}
 .brand .mark svg{width:20px;height:20px;color:var(--acc-2)}
 .brand b{display:block;font-size:15px;letter-spacing:-.2px;white-space:nowrap}
-.brand small{display:block;font-size:11px;color:var(--dim);white-space:nowrap}
+.brand small{display:block;font-size:12px;color:var(--dim);white-space:nowrap}
 .navscroll{flex:1;overflow:auto;padding:6px 10px 10px}
-.navgrp{font-size:10.5px;letter-spacing:1.2px;text-transform:uppercase;color:var(--dim);margin:16px 10px 6px}
+.navgrp{font-size:12px;letter-spacing:1.2px;text-transform:uppercase;color:var(--dim);margin:16px 10px 6px}
 .navitem{display:flex;align-items:center;gap:11px;width:100%;padding:8px 10px;border-radius:9px;color:var(--mute);text-align:left;white-space:nowrap;position:relative}
 .navitem svg{width:17px;height:17px;flex:none}
 .navitem:hover{background:var(--surface2);color:var(--text)}
 .navitem.on{background:var(--acc-soft);color:var(--text)}
 .navitem.on::before{content:"";position:absolute;left:-10px;top:8px;bottom:8px;width:3px;border-radius:3px;background:var(--acc)}
-.navitem .badge{margin-left:auto;font-size:11px;padding:0 7px;border-radius:99px;background:var(--surface2);border:1px solid var(--line2);color:var(--mute)}
+.navitem .badge{margin-left:auto;font-size:12px;padding:0 7px;border-radius:99px;background:var(--surface2);border:1px solid var(--line2);color:var(--mute)}
 .navfoot{border-top:1px solid var(--line);padding:10px;display:flex;align-items:center;gap:8px}
 .navfoot .navitem{flex:1}
-.iconbtn{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;color:var(--mute);border:1px solid transparent;flex:none}
+.iconbtn{width:36px;height:36px;border-radius:9px;display:grid;place-items:center;color:var(--mute);border:1px solid transparent;flex:none}
 .iconbtn:hover{background:var(--surface2);color:var(--text);border-color:var(--line)}
 .iconbtn svg{width:17px;height:17px}
 
@@ -108,28 +114,29 @@ body.dock-top .top .brandmini,body.dock-bottom .top .brandmini{display:none}
 .main{min-width:0;display:flex;flex-direction:column}
 .top{height:60px;display:flex;align-items:center;gap:12px;padding:0 var(--pad);border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--bg) 80%,transparent);backdrop-filter:blur(14px);position:sticky;top:0;z-index:20}
 body.dock-top .top{position:relative}
-.cmd{flex:1;max-width:520px;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--dim);text-align:left;min-width:0}
-.cmd:hover{border-color:var(--line2)}
+.cmd{flex:1;max-width:520px;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:10px;border:1px solid var(--ctl);background:var(--surface);color:var(--dim);text-align:left;min-width:0}
+.cmd:hover{border-color:var(--text)}
 .cmd span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .cmd svg{width:16px;height:16px;flex:none}
-kbd,.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line2);border-radius:5px;padding:1px 6px;color:var(--mute);background:var(--surface2);white-space:nowrap}
+kbd,.kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--line2);border-radius:5px;padding:1px 6px;color:var(--mute);background:var(--surface2);white-space:nowrap}
 .cmd kbd{margin-left:auto}
 .topr{margin-left:auto;display:flex;align-items:center;gap:8px}
 .envpill{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--mute);padding:5px 10px;border:1px solid var(--line);border-radius:99px;white-space:nowrap}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
 .dot.pulse{animation:pulse 2s infinite}
 @keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ok) 60%,transparent)}70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}
-.rolebtn{display:flex;align-items:center;gap:9px;padding:4px 10px 4px 4px;border:1px solid var(--line);border-radius:99px;background:var(--surface)}
-.rolebtn:hover{border-color:var(--line2)}
-.av{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:11.5px;font-weight:650;color:#0b0d14;background:linear-gradient(135deg,var(--acc),var(--teal));flex:none}
+.rolebtn{display:flex;align-items:center;gap:9px;padding:4px 10px 4px 4px;border:1px solid var(--ctl);border-radius:99px;background:var(--surface)}
+.rolebtn:hover{border-color:var(--text)}
+.av{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:650;color:var(--acc-ink);background:linear-gradient(135deg,var(--acc),var(--teal));flex:none}
+.theme-light .av{background:var(--acc)}
 .rolebtn b{display:block;font-size:12.5px;line-height:1.2;text-align:left}
-.rolebtn small{display:block;font-size:11px;color:var(--dim);text-align:left;line-height:1.2}
+.rolebtn small{display:block;font-size:12px;color:var(--dim);text-align:left;line-height:1.2}
 #view{padding:var(--pad);padding-bottom:90px;min-width:0;max-width:1480px;width:100%}
-.demo{font-size:11px;color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 40%,transparent);background:var(--warn-soft);padding:3px 9px;border-radius:99px;white-space:nowrap}
+.demo{font-size:12px;color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 40%,transparent);background:var(--warn-soft);padding:3px 9px;border-radius:99px;white-space:nowrap}
 
 /* ---------- Page & components ---------- */
 .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
-.crumb{font-size:11px;letter-spacing:1.1px;text-transform:uppercase;color:var(--dim);margin-bottom:6px}
+.crumb{font-size:12px;letter-spacing:1.1px;text-transform:uppercase;color:var(--dim);margin-bottom:6px}
 .crumb b{color:var(--acc-2);font-weight:600}
 .ph h1{font-size:30px;line-height:1.15;letter-spacing:-.7px;font-weight:680}
 .ph p{color:var(--mute);margin-top:6px;max-width:760px}
@@ -142,7 +149,7 @@ kbd,.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line2);bo
 .card.flat{background:transparent}
 .card.hero{background:linear-gradient(135deg,var(--acc-soft),transparent 70%),var(--surface);border-color:var(--line2);overflow:hidden}
 .ch{display:flex;align-items:flex-start;gap:10px;margin-bottom:14px}
-.ch h3{font-size:14.5px;font-weight:620;letter-spacing:-.1px}
+.ch h2{font-size:14.5px;font-weight:620;letter-spacing:-.1px}
 .ch p{font-size:12.5px;color:var(--mute);margin-top:2px}
 .ch .r{margin-left:auto;display:flex;gap:8px;align-items:center;flex:none}
 .stat .l{font-size:12.5px;color:var(--mute);display:flex;align-items:center;gap:8px}
@@ -150,8 +157,8 @@ kbd,.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line2);bo
 .stat .d{font-size:12px;color:var(--dim);margin-top:4px}
 .ic{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--surface2);border:1px solid var(--line);flex:none;color:var(--acc-2)}
 .ic svg{width:16px;height:16px}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 13px;border-radius:9px;border:1px solid var(--line2);background:var(--surface2);font-size:13px;font-weight:550;white-space:nowrap;color:var(--text)}
-.btn:hover{border-color:color-mix(in srgb,var(--text) 30%,transparent)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 13px;border-radius:9px;border:1px solid var(--ctl);background:var(--surface2);font-size:13px;font-weight:550;white-space:nowrap;color:var(--text)}
+.btn:hover{border-color:var(--text)}
 .btn svg{width:15px;height:15px}
 .btn.p{background:var(--acc);border-color:transparent;color:var(--acc-ink)}
 .btn.p:hover{filter:brightness(1.08)}
@@ -160,7 +167,7 @@ kbd,.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line2);bo
 .btn.d{color:var(--crit);border-color:color-mix(in srgb,var(--crit) 40%,transparent);background:var(--crit-soft)}
 .btn.sm{padding:5px 10px;font-size:12px}
 .btn[disabled]{opacity:.4;cursor:not-allowed;filter:none}
-.pill{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:550;padding:2px 9px;border-radius:99px;border:1px solid var(--line2);color:var(--mute);white-space:nowrap;line-height:1.6}
+.pill{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:550;padding:2px 9px;border-radius:99px;border:1px solid var(--line2);color:var(--mute);white-space:nowrap;line-height:1.6}
 .pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.9}
 .pill.plain::before{display:none}
 .pill.ok{color:var(--ok);background:var(--ok-soft);border-color:color-mix(in srgb,var(--ok) 35%,transparent)}
@@ -168,7 +175,7 @@ kbd,.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line2);bo
 .pill.crit{color:var(--crit);background:var(--crit-soft);border-color:color-mix(in srgb,var(--crit) 35%,transparent)}
 .pill.info{color:var(--info);background:var(--info-soft);border-color:color-mix(in srgb,var(--info) 35%,transparent)}
 .pill.acc{color:var(--acc-2);background:var(--acc-soft);border-color:color-mix(in srgb,var(--acc) 40%,transparent)}
-.idlink{font-family:var(--mono);font-size:12px;color:var(--acc-2);background:var(--acc-soft);padding:1px 7px;border-radius:6px;white-space:nowrap;border:1px solid transparent}
+.idlink{display:inline-flex;align-items:center;min-height:24px;font-family:var(--mono);font-size:12px;color:var(--acc-2);background:var(--acc-soft);padding:1px 7px;border-radius:6px;white-space:nowrap;border:1px solid transparent}
 .idlink:hover{border-color:color-mix(in srgb,var(--acc) 45%,transparent);text-decoration:none}
 .list>.li{display:flex;align-items:center;gap:12px;padding:var(--row) 0;border-top:1px solid var(--line);min-width:0}
 .list>.li:first-child{border-top:0;padding-top:0}
@@ -178,11 +185,17 @@ kbd,.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line2);bo
 .li .t small{display:block;color:var(--mute);font-size:12.5px}
 .li.click{cursor:pointer;border-radius:8px}
 .li.click:hover{background:var(--surface2)}
-.li.sel{background:var(--acc-soft);border-radius:8px}
+.li.sel{background:var(--acc-soft);border-radius:8px;box-shadow:inset 3px 0 0 var(--acc)}
+.li.sel .dim,tr.sel .dim,.roleopt.on .dim{color:var(--mute)}
+table.t tr.sel td{background:var(--acc-soft)}
+/* A status pill or ID link on a selected row, a banner or a waiting step keeps its own tint over the plain surface, so its contrast is the one contrast.py checks. */
+.pill.ok{--pt:var(--ok-soft)}.pill.warn{--pt:var(--warn-soft)}.pill.crit{--pt:var(--crit-soft)}.pill.info{--pt:var(--info-soft)}.pill.acc{--pt:var(--acc-soft)}
+.sel .pill,.banner .pill,.auto-n.wait .pill{background-color:var(--surface);background-image:linear-gradient(var(--pt,transparent),var(--pt,transparent))}
+.sel .idlink,.banner .idlink{background:var(--surface)}
 .sev{width:4px;align-self:stretch;border-radius:4px;flex:none;background:var(--dim)}
 .sev.crit{background:var(--crit)}.sev.warn{background:var(--warn)}.sev.ok{background:var(--ok)}.sev.info{background:var(--info)}
 table.t{width:100%;border-collapse:collapse;font-size:13px}
-table.t th{text-align:left;font-weight:560;color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.8px;padding:0 10px 10px}
+table.t th{text-align:left;font-weight:560;color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.8px;padding:0 10px 10px}
 table.t td{padding:10px;border-top:1px solid var(--line);vertical-align:middle}
 table.t tr.click{cursor:pointer}table.t tr.click:hover td{background:var(--surface2)}
 .tw{overflow-x:auto}
@@ -202,15 +215,18 @@ table.t tr.click{cursor:pointer}table.t tr.click:hover td{background:var(--surfa
 .diff div{padding:6px 12px;border-top:1px solid var(--line)}
 .diff div:first-child{border-top:0}
 .diff .add{background:var(--ok-soft);color:var(--ok)}.diff .del{background:var(--crit-soft);color:var(--crit)}.diff .ctx{color:var(--mute)}
-.input{display:flex;align-items:center;gap:10px;padding:10px 13px;border:1px solid var(--line2);border-radius:11px;background:var(--surface)}
+.input{display:flex;align-items:center;gap:10px;padding:10px 13px;border:1px solid var(--ctl);border-radius:11px;background:var(--surface)}
 .input input,.input textarea{flex:1;background:none;border:0;outline:none;min-width:0}
+.palette .in:focus-within{box-shadow:inset 0 -2px 0 var(--acc)}
 .input:focus-within{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-soft)}
 .input svg{width:17px;height:17px;color:var(--dim);flex:none}
 .field{display:flex;flex-direction:column;gap:6px;font-size:13px}
-.field label{color:var(--mute);font-size:12.5px}
-.seg{display:inline-flex;border:1px solid var(--line2);border-radius:10px;padding:3px;background:var(--surface2);gap:2px;flex-wrap:wrap}
+.field label,.field legend{color:var(--mute);font-size:12.5px;padding:0}
+fieldset{border:0;min-width:0}
+::placeholder{color:var(--dim);opacity:1}
+.seg{display:inline-flex;border:1px solid var(--ctl);border-radius:10px;padding:3px;background:var(--surface2);gap:2px;flex-wrap:wrap}
 .seg button{padding:6px 12px;border-radius:7px;font-size:12.5px;color:var(--mute)}
-.seg button.on{background:var(--surface);color:var(--text);box-shadow:0 1px 0 var(--line2),0 0 0 1px var(--line2)}
+.seg button.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 0 0 1px var(--ctl)}
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px;overflow-x:auto}
 .tabs button{padding:9px 12px;color:var(--mute);border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;font-size:13.5px}
 .tabs button.on{color:var(--text);border-color:var(--acc)}
@@ -220,7 +236,7 @@ table.t tr.click{cursor:pointer}table.t tr.click:hover td{background:var(--surfa
 /* Flight stage tracker */
 .stages{display:flex;align-items:center;gap:0;margin:4px 0 2px;flex-wrap:wrap;row-gap:8px}
 .stage{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--dim)}
-.stage i{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--line2);display:grid;place-items:center;font-style:normal;font-size:10.5px;flex:none;background:var(--surface)}
+.stage i{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--line2);display:grid;place-items:center;font-style:normal;font-size:12px;flex:none;background:var(--surface)}
 .stage.done{color:var(--mute)}.stage.done i{border-color:var(--ok);background:var(--ok-soft);color:var(--ok)}
 .stage.now{color:var(--text);font-weight:600}.stage.now i{border-color:var(--acc);color:var(--acc-2);box-shadow:0 0 0 4px var(--acc-soft)}
 .stage.bad i{border-color:var(--crit);background:var(--crit-soft);color:var(--crit)}.stage.bad{color:var(--crit)}
@@ -256,18 +272,18 @@ table.t tr.click{cursor:pointer}table.t tr.click:hover td{background:var(--surfa
 .palette .in input{flex:1;background:none;border:0;outline:none;font-size:15.5px}
 .palette .in svg{width:18px;height:18px;color:var(--dim)}
 .palette .body{max-height:62vh;overflow:auto;padding:8px}
-.pg{font-size:10.5px;letter-spacing:1px;text-transform:uppercase;color:var(--dim);padding:10px 10px 4px}
+.pg{font-size:12px;letter-spacing:1px;text-transform:uppercase;color:var(--dim);padding:10px 10px 4px}
 .po{display:flex;align-items:center;gap:11px;width:100%;padding:9px 10px;border-radius:9px;text-align:left;color:var(--mute)}
 .po svg{width:16px;height:16px;flex:none}
 .po:hover,.po.on{background:var(--surface2);color:var(--text)}
-.po .r{margin-left:auto;font-size:11.5px;color:var(--dim)}
+.po .r{margin-left:auto;font-size:12px;color:var(--dim)}
 .modal .mh{padding:16px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
-.modal .mh h3{font-size:15px}
+.modal .mh h2{font-size:15px}
 .modal .mb{padding:18px;max-height:65vh;overflow:auto}
 .modal .mf{padding:12px 18px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .rolegrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.roleopt{display:flex;gap:10px;align-items:center;text-align:left;padding:11px;border:1px solid var(--line);border-radius:11px}
-.roleopt:hover{border-color:var(--line2);background:var(--surface2)}
+.roleopt{display:flex;gap:10px;align-items:center;text-align:left;padding:11px;border:1px solid var(--ctl);border-radius:11px}
+.roleopt:hover{border-color:var(--text);background:var(--surface2)}
 .roleopt.on{border-color:var(--acc);background:var(--acc-soft)}
 .roleopt b{display:block;font-size:13px}.roleopt small{display:block;color:var(--mute);font-size:12px}
 .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);opacity:0;z-index:80;background:var(--raise);border:1px solid var(--line2);padding:10px 16px;border-radius:11px;box-shadow:var(--shadow);font-size:13px;transition:.25s;pointer-events:none;max-width:min(560px,92vw)}
@@ -281,20 +297,23 @@ body.dock-bottom .toast{bottom:86px}
   body .app{grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto!important}
   body .nav{display:none}
   .mtabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:40;background:color-mix(in srgb,var(--bg2) 94%,transparent);backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
-  .mtabs button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:10.5px;color:var(--mute);padding:4px 2px;border-radius:8px;min-width:0}
+  .mtabs button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;color:var(--mute);padding:4px 2px;border-radius:8px;min-width:0}
   .mtabs button svg{width:20px;height:20px}
   .mtabs button.on{color:var(--acc-2)}
   .mtabs button span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
   .msheet.on{display:block;position:fixed;inset:0;z-index:55;background:rgba(4,6,12,.6)}
   .msheet .sh{position:absolute;left:0;right:0;bottom:0;background:var(--surface);border-radius:18px 18px 0 0;padding:14px 12px calc(76px + env(safe-area-inset-bottom));max-height:80vh;overflow:auto}
   .top{padding:0 14px;gap:8px}
-  .cmd span{display:none}.cmd{flex:0 0 auto;max-width:none}.cmd kbd{display:none}
+  .cmd span{position:absolute;width:1px;height:1px}.cmd{flex:0 0 auto;max-width:none}.cmd kbd{display:none}
   .envpill,.demo,.rolebtn div{display:none}
   #view{padding:18px 14px 100px}
   .ph h1{font-size:24px}
   .g2,.g3,.g4{grid-template-columns:minmax(0,1fr)}
   .toast{bottom:84px}
   .rolegrid{grid-template-columns:1fr}
+  .iconbtn{width:44px;height:44px}
+  .btn,.btn.sm,.seg button,.tabs button,.po,.roleopt,.rolebtn,.cmd{min-height:44px}
+  .rolebtn{padding-right:4px}
   .brandmini{display:flex!important}
 }
 .brandmini{display:none;align-items:center;gap:8px;font-weight:650;white-space:nowrap}
@@ -304,6 +323,7 @@ body.dock-bottom .toast{bottom:86px}
 </style>
 </head>
 <body class="dock-left theme-dark accent-indigo density-comfortable">
+<a class="skip" href="#view">Skip to content</a>
 <div class="app">
   <nav class="nav" id="nav" aria-label="Main"></nav>
   <div class="main">
@@ -581,7 +601,7 @@ FD.data = {
   /* ---------------- UI components ---------------- */
   const ui = (FD.ui = {});
   ui.page = (o) => `<div class="ph"><div>${o.crumb ? `<div class="crumb">${o.crumb}</div>` : ""}<h1>${o.title}</h1>${o.sub ? `<p>${o.sub}</p>` : ""}</div>${o.actions ? `<div class="acts">${o.actions}</div>` : ""}</div>`;
-  ui.card = (o, body) => `<section class="card ${o.cls || ""}">${o.title ? `<div class="ch">${o.icon ? `<div class="ic">${FD.icon(o.icon)}</div>` : ""}<div><h3>${o.title}</h3>${o.sub ? `<p>${o.sub}</p>` : ""}</div>${o.right ? `<div class="r">${o.right}</div>` : ""}</div>` : ""}${body}</section>`;
+  ui.card = (o, body) => `<section class="card ${o.cls || ""}">${o.title ? `<div class="ch">${o.icon ? `<div class="ic">${FD.icon(o.icon)}</div>` : ""}<div><h2>${o.title}</h2>${o.sub ? `<p>${o.sub}</p>` : ""}</div>${o.right ? `<div class="r">${o.right}</div>` : ""}</div>` : ""}${body}</section>`;
   ui.btn = (label, act, o = {}) => `<button class="btn ${o.kind || ""} ${o.sm ? "sm" : ""}" ${act ? `data-act="${act}"` : ""} ${o.arg != null ? `data-arg="${esc(o.arg)}"` : ""} ${o.go ? `data-go="${o.go}"` : ""} ${o.disabled ? "disabled" : ""} ${o.title ? `title="${esc(o.title)}"` : ""}>${o.icon ? FD.icon(o.icon) : ""}${label}</button>`;
   ui.pill = (text, kind) => `<span class="pill ${kind || ""}">${text}</span>`;
   ui.stat = (o) => `<section class="card stat"><div class="l">${o.icon ? `<span class="ic">${FD.icon(o.icon)}</span>` : ""}${o.label}</div><div class="v ${o.cls || ""}">${o.value}</div>${o.sub ? `<div class="d">${o.sub}</div>` : ""}</section>`;
@@ -596,13 +616,21 @@ FD.data = {
   };
   ui.intentLink = (id) => (id ? `<a class="idlink" href="#/intent/${id}">${id}</a>` : "");
   ui.flightLink = (id) => `<a class="idlink" href="#/flights/${id}">${id}</a>`;
-  ui.av = (name, size) => `<span class="av" style="${size ? `width:${size}px;height:${size}px;font-size:${Math.round(size / 2.7)}px` : ""}">${FD.initials(name)}</span>`;
-  ui.table = (heads, rows, o = {}) => `<div class="tw"><table class="t"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+  ui.av = (name, size) => `<span class="av" style="${size ? `width:${size}px;height:${size}px;font-size:${Math.max(12, Math.round(size / 2.7))}px` : ""}">${FD.initials(name)}</span>`;
+  ui.table = (heads, rows, o = {}) => `<div class="tw" role="region" tabindex="0" aria-label="${o.label || "Table, scrolls sideways when narrow"}"><table class="t"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
   ui.kv = (pairs) => `<dl class="kv">${pairs.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
   ui.banner = (html, kind, icon) => `<div class="banner ${kind || ""}">${FD.icon(icon || (kind === "crit" || kind === "warn" ? "alert" : "info"))}<div>${html}</div></div>`;
   ui.bar = (pct, kind) => `<div class="bar ${kind || ""}"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>`;
-  ui.tabs = (key, items, cur) => `<div class="tabs" role="tablist">${items.map(([id, label]) => `<button role="tab" class="${id === cur ? "on" : ""}" data-act="ui.set" data-arg="${key}|${id}">${label}</button>`).join("")}</div>`;
-  ui.seg = (key, items, cur) => `<div class="seg">${items.map(([id, label]) => `<button class="${id === cur ? "on" : ""}" data-act="ui.set" data-arg="${key}|${id}">${label}</button>`).join("")}</div>`;
+  /* Tabs follow the WAI-ARIA APG tabs pattern (automatic activation). Every tab has a tabpanel; only the selected one
+     has content, because the view redraws on a change. Roving tabindex; arrow keys, Home and End are handled in the
+     keydown listener below. Pass the panel body as the fourth argument. */
+  ui.tabs = (key, items, cur, body = "") => {
+    const k = key.replace(/[^a-z0-9]+/gi, "-");
+    return `<div class="tabs" role="tablist">${items.map(([id, label]) => `<button role="tab" id="tab-${k}-${id}" class="${id === cur ? "on" : ""}" aria-selected="${id === cur}" aria-controls="tp-${k}-${id}" tabindex="${id === cur ? 0 : -1}" data-act="ui.set" data-arg="${key}|${id}">${label}</button>`).join("")}</div>` +
+      items.map(([id]) => id === cur ? `<div role="tabpanel" id="tp-${k}-${id}" aria-labelledby="tab-${k}-${id}" tabindex="0">${body}</div>` : `<div role="tabpanel" id="tp-${k}-${id}" aria-labelledby="tab-${k}-${id}" hidden></div>`).join("");
+  };
+  /* Segmented control: a labelled group of toggle buttons that expose aria-pressed. Give it a label. */
+  ui.seg = (key, items, cur, label = "") => `<div class="seg" role="group" ${label ? `aria-label="${esc(label)}"` : ""}>${items.map(([id, label2]) => `<button class="${id === cur ? "on" : ""}" aria-pressed="${id === cur}" data-act="ui.set" data-arg="${key}|${id}">${label2}</button>`).join("")}</div>`;
   ui.empty = (text) => `<div class="empty">${text}</div>`;
   ui.sevPill = (s) => ({ crit: ui.pill("Critical", "crit"), warn: ui.pill("High", "warn"), info: ui.pill("Medium", "info"), ok: ui.pill("Low", "ok") }[s] || ui.pill(s));
   const stageNames = [["draft", "Draft"], ["canary", "Canary"], ["observe", "Observe"], ["promoted", "Promoted"]];
@@ -738,7 +766,7 @@ FD.data = {
   function topHtml() {
     const r = FD.role(); const lab = D.connectors.some((c) => c.status === "warn");
     return `<div class="brandmini"><span class="mark">${FD.icon("mark")}</span>Faithful Directory</div>
-      <button class="cmd" data-act="palette" aria-label="Search or run a command">${FD.icon("search")}<span>Search people, intents, flights — or say what you need</span><kbd>Ctrl K</kbd></button>
+      <button class="cmd" data-act="palette">${FD.icon("search")}<span>Search people, intents, flights — or say what you need</span><kbd>Ctrl K</kbd></button>
       <div class="topr">${FD.ui.syn()}<span class="envpill" title="${lab ? "lab domain replication is lagging" : "All connectors healthy"}"><span class="dot pulse" style="${lab ? "background:var(--warn)" : ""}"></span>harborview.example · 3 domains</span>
       <button class="iconbtn" title="Notifications" data-act="toast" data-arg="Notifications: 2 decisions waiting, 1 flight observing.">${FD.icon("bell")}</button>
       <button class="rolebtn" data-act="role.open" title="Switch the role this preview shows">${FD.ui.av(r.who)}<div><b>${r.who}</b><small>${r.label} ▾</small></div></button></div>`;
@@ -790,7 +818,7 @@ FD.data = {
   function drawPalette(q) {
     const res = paletteResults(q); let g = null; palSel = Math.min(palSel, res.length - 1);
     document.getElementById("palbody").innerHTML = res.map((o, i) => `${o.g !== g ? `<div class="pg">${(g = o.g)}</div>` : ""}<button class="po ${i === palSel ? "on" : ""}" ${o.go ? `data-go="${o.go}"` : ""} data-pi="${i}">${FD.icon(o.icon)}<span>${esc(o.label)}</span><span class="r">${esc(o.r)}</span></button>`).join("") +
-      `<p class="dim" style="font-size:11.5px;padding:10px">Matching here is deterministic. An optional AI assistant (off by default) can turn free text into a proposed plan, which still goes through preview, intent and approval.</p>`;
+      `<p class="dim" style="font-size:12px;padding:10px">Matching here is deterministic. An optional AI assistant (off by default) can turn free text into a proposed plan, which still goes through preview, intent and approval.</p>`;
   }
   function openPalette() {
     ov().innerHTML = `<div class="palette" role="dialog" aria-label="Command bar"><div class="in">${FD.icon("search")}<input id="palin" placeholder="Try “I need access to the budget folder”, “INT-014”, “Marcus”, “FD-24096”" autocomplete="off"><kbd>Esc</kbd></div><div class="body" id="palbody"></div></div>`;
@@ -810,14 +838,31 @@ FD.data = {
 
   /* ---------------- Events ---------------- */
   document.addEventListener("click", (e) => {
+    if (e.target.closest(".skip")) { e.preventDefault(); const v = document.getElementById("view"); v.focus(); v.scrollIntoView(); return; }
     const go = e.target.closest("[data-go]");
     if (go) { e.preventDefault(); closeOverlay(); document.getElementById("msheet").classList.remove("on"); FD.go(go.dataset.go); return; }
     const a = e.target.closest("[data-act]");
-    if (a && !a.disabled) { const fn = FD.actions[a.dataset.act]; if (fn) { e.preventDefault(); fn(a.dataset.arg, a, e); } else console.warn("No action", a.dataset.act); return; }
+    if (a && !a.disabled) { const fn = FD.actions[a.dataset.act]; if (fn) {
+        e.preventDefault(); const had = document.activeElement === a;
+        fn(a.dataset.arg, a, e);
+        /* The view redraws on most actions, which would drop keyboard focus. Put it back on the same control. */
+        if (had && !document.contains(a) && (document.activeElement === document.body || !document.activeElement)) {
+          const same = [...document.querySelectorAll("[data-act]")].find((x) => x.dataset.act === a.dataset.act && x.dataset.arg === a.dataset.arg);
+          if (same) same.focus();
+        }
+      } else console.warn("No action", a.dataset.act); return; }
     if (e.target.id === "overlay") closeOverlay();
     if (e.target.id === "msheet") document.getElementById("msheet").classList.remove("on");
   });
   document.addEventListener("keydown", (e) => {
+    const tab = e.target.closest && e.target.closest('[role="tab"]');
+    if (tab && !e.ctrlKey && !e.metaKey && !e.altKey && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+      const tabs = [...tab.parentElement.querySelectorAll('[role="tab"]')]; const i = tabs.indexOf(tab);
+      const next = e.key === "Home" ? tabs[0] : e.key === "End" ? tabs[tabs.length - 1] : tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+      e.preventDefault(); const id = next.id; next.click();
+      const again = document.getElementById(id); if (again) again.focus();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }
     else if (e.key === "Escape") { closeOverlay(); document.getElementById("msheet").classList.remove("on"); }
     else if (e.key === "[" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) FD.actions["nav.collapse"]();
@@ -863,9 +908,10 @@ FD.data = {
   const css = `<style>
   .auto-flow{display:flex;align-items:stretch;gap:0;overflow-x:auto;padding:4px 2px 10px}
   .auto-n{flex:1 1 0;min-width:122px;border:1px solid var(--line2);border-radius:12px;background:var(--surface2);padding:10px 11px;display:flex;flex-direction:column;gap:4px;font-size:12.5px;position:relative}
-  .auto-n small{overflow-wrap:anywhere;color:var(--mute);font-size:11.5px;line-height:1.35}
+  .auto-n small{overflow-wrap:anywhere;color:var(--mute);font-size:12px;line-height:1.35}
   .auto-n b{font-size:13px;font-weight:600;line-height:1.3}
-  .auto-n .auto-k{font-size:10.5px;letter-spacing:.9px;text-transform:uppercase;color:var(--dim)}
+  .auto-n .auto-k{font-size:12px;letter-spacing:.9px;text-transform:uppercase;color:var(--dim)}
+  .auto-n.wait .auto-k{color:var(--mute)}
   .auto-n.done{border-color:color-mix(in srgb,var(--ok) 40%,transparent)}
   .auto-n.wait{border-color:color-mix(in srgb,var(--warn) 55%,transparent);background:var(--warn-soft)}
   .auto-n.next{border-style:dashed;color:var(--mute)}
@@ -895,7 +941,7 @@ FD.data = {
       node("Step 5", "Day-1 kit", "Laptop and badge tickets", "next")
     ];
     const done = [true, true, true, true, true, false];
-    return `<div class="auto-flow" role="list" aria-label="Joiner: Manufacturing pipeline">${n.map((x, i) => x + (i < n.length - 1 ? conn(done[i]) : "")).join("")}</div>`;
+    return `<div class="auto-flow" role="group" aria-label="Joiner: Manufacturing pipeline">${n.map((x, i) => x + (i < n.length - 1 ? conn(done[i]) : "")).join("")}</div>`;
   }
 
   const paused = () => (FD.state.ui["automation.paused"] = FD.state.ui["automation.paused"] || {});
@@ -911,10 +957,10 @@ FD.data = {
     return ui().card({ title: esc(w.name), sub: `Version ${w.ver} · <span class="mono">${w.hash}</span> · ${esc(w.trigger)}`, icon: "zap", right: statusOf(w) }, `
       ${w.note ? `<div style="margin-bottom:14px">${ui().banner(esc(w.note), "warn")}</div>` : ""}
       <div class="grid g2" style="align-items:start">
-        <div><h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Steps</h4><div class="trace">${steps}</div></div>
-        <div><h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Allowed by</h4>
+        <div><h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Steps</h3><div class="trace">${steps}</div></div>
+        <div><h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Allowed by</h3>
           <p style="margin-bottom:16px">${w.intent ? ui().intentLink(w.intent) + ` <span class="mute" style="font-size:12.5px">${esc((FD.intent(w.intent) || { sentence: "" }).sentence)}</span>` : `<span class="dim">No intent covers this workflow yet. Each run asks for approval.</span>`}</p>
-          <h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Last runs</h4>${runs}</div></div>
+          <h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Last runs</h3>${runs}</div></div>
       <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap">${ui().btn("Edit", "toast", { arg: "Opens the designer. Saving creates a new version through review.", icon: "gear", disabled: ro, title: t })}
         ${ui().btn("Test run", "toast", { arg: `Test run of “${w.name}” started on sample data. Nothing is written to the directory.`, icon: "play", disabled: ro, title: t })}
         ${ui().btn(paused()[w.id] ? "Resume" : "Pause", "automation.pause", { arg: w.id, icon: "pause", disabled: ro, title: t })}</div>`);
@@ -923,7 +969,7 @@ FD.data = {
   FD.view("automation", {
     render() {
       const cur = WF.find((w) => w.id === FD.uiState.get("automation.sel", "joiner")) || WF[0];
-      const rows = WF.map((w) => `<tr class="click" data-act="automation.pick" data-arg="${w.id}" style="${w.id === cur.id ? "background:var(--acc-soft)" : ""}"><td><b>${esc(w.name)}</b>${w.intent ? `<div class="dim" style="font-size:11.5px">${esc(w.intent)}</div>` : ""}</td><td class="mute">${esc(w.trigger)}</td><td class="mono">${w.runs}</td><td class="mono">${okText(w)}</td><td><span class="mono" style="font-size:12px">v${w.ver} · ${w.hash}</span></td><td>${statusOf(w)}</td></tr>`);
+      const rows = WF.map((w) => `<tr class="click ${w.id === cur.id ? "sel" : ""}" data-act="automation.pick" data-arg="${w.id}"><td><b>${esc(w.name)}</b>${w.intent ? `<div class="dim" style="font-size:12px">${esc(w.intent)}</div>` : ""}</td><td class="mute">${esc(w.trigger)}</td><td class="mono">${w.runs}</td><td class="mono">${okText(w)}</td><td><span class="mono" style="font-size:12px">v${w.ver} · ${w.hash}</span></td><td>${statusOf(w)}</td></tr>`);
       return `${css}${ui().page({ crumb: "Govern", title: "Automation", sub: "Lifecycle workflows that run when HR or an admin says something has changed.", actions: ui().btn("New workflow", "toast", { arg: "Opens the designer with a blank workflow. Saving goes through review.", kind: "p", icon: "plus", disabled: !FD.can("change"), title: FD.can("change") ? "" : "Your role is read-only" }) })}
         ${ui().banner("Workflows survive restarts and wait for approvals. Each run records the definition version it used.", "info", "zap")}
         <div class="mt">${ui().card({ title: "Joiner: Manufacturing", sub: "One hire, from HR record to day 1", icon: "zap", right: `${ui().pill("Example run", "plain")}` }, pipeline())}</div>
@@ -952,14 +998,14 @@ FD.data = {
     const y = (v) => T + (max - v) * (H - T - B) / (max - min);
     const pts = trend.map((p, i) => `${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`);
     const area = `M${x(0)},${y(0)} L${pts.join(" L")} L${x(trend.length - 1)},${y(0)} Z`;
-    const grid = [0, 20, 40, 60, 80].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" style="stroke:var(--line)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" style="fill:var(--dim);font-size:11px">${v}</text>`).join("");
-    const labels = trend.map((p, i) => `<text x="${x(i)}" y="${H - 8}" text-anchor="middle" style="fill:var(--dim);font-size:11px">${p[0]}</text>`).join("");
+    const grid = [0, 20, 40, 60, 80].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" style="stroke:var(--line)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" style="fill:var(--dim);font-size:12px">${v}</text>`).join("");
+    const labels = trend.map((p, i) => `<text x="${x(i)}" y="${H - 8}" text-anchor="middle" style="fill:var(--dim);font-size:12px">${p[0]}</text>`).join("");
     const dots = trend.map((p, i) => `<circle cx="${x(i)}" cy="${y(p[1])}" r="3.5" style="fill:var(--surface);stroke:var(--acc);stroke-width:2"/>`).join("");
     const first = trend[0], last = trend[trend.length - 1];
-    return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="br-t br-d" style="width:100%;height:auto;display:block"><title id="br-t">Identity risk score, June to November</title><desc id="br-d">The score fell from ${first[1]} in June to ${last[1]} in November. Lower is better.</desc>
+    return `<div class="tw" role="region" tabindex="0" aria-label="Risk score chart, scrolls sideways when narrow"><svg viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="br-t br-d" style="width:100%;min-width:${W}px;height:auto;display:block"><title id="br-t">Identity risk score, June to November</title><desc id="br-d">The score fell from ${first[1]} in June to ${last[1]} in November. Lower is better.</desc>
       <defs><linearGradient id="br-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--acc);stop-opacity:.35"/><stop offset="1" style="stop-color:var(--acc);stop-opacity:0"/></linearGradient></defs>
       ${grid}<path d="${area}" fill="url(#br-g)"/><polyline points="${pts.join(" ")}" fill="none" style="stroke:var(--acc);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round"/>${dots}${labels}
-      <text x="${x(5) - 6}" y="${y(36) - 12}" text-anchor="end" style="fill:var(--text);font-size:12px;font-weight:600">${last[1]} now</text></svg>`;
+      <text x="${x(5) - 6}" y="${y(36) - 12}" text-anchor="end" style="fill:var(--text);font-size:12px;font-weight:600">${last[1]} now</text></svg></div>`;
   }
 
   const risks = [
@@ -1295,9 +1341,9 @@ FD.data = {
     render(state) {
       const tab = FD.uiState.get("decisions.tab", "queue");
       const pend = pendingFor(); const recent = decidedFor();
-      const tabs = ui.tabs("decisions.tab", [["queue", "Requests (" + pend.length + ")"], ["reviews", "Reviews (" + REVIEWS.filter((x) => !rev()[x.id]).length + ")"]], tab);
+      const tabs = (body) => ui.tabs("decisions.tab", [["queue", "Requests (" + pend.length + ")"], ["reviews", "Reviews (" + REVIEWS.filter((x) => !rev()[x.id]).length + ")"]], tab, body);
       const head = ui.page({ crumb: "<b>Decisions</b>", title: "Read the change, then decide.", sub: "You see who is asking, what changes, the intent that allows it and the risks. Approving runs it as a flight." });
-      if (tab === "reviews") return head + tabs + reviews();
+      if (tab === "reviews") return head + tabs(reviews());
       let sel = state.arg ? FD.state.requests.find((r) => r.id === state.arg) : null;
       if (sel && !(state.role === "admin" || sel.approver === FD.role().who)) sel = null;
       if (!sel) sel = pend[0];
@@ -1306,7 +1352,7 @@ FD.data = {
         (pend.length ? `<div class="list">${pend.map((r) => item(r)).join("")}</div>` : ui.empty("Queue is empty. New requests appear here.")) +
         (recent.length ? `<div class="pg" style="padding:18px 0 6px">Decided</div><div class="list">${recent.map((r) => item(r, true)).join("")}</div>` : ""));
       const right = sel ? detail(sel) : ui.card({ title: "Decision", icon: "checksq" }, ui.empty("When a request arrives, its details show here."));
-      return head + tabs + `<div class="grid g-side"><div>${left}</div><div style="min-width:0">${right}</div></div>`;
+      return head + tabs(`<div class="grid g-side"><div>${left}</div><div style="min-width:0">${right}</div></div>`);
     }
   });
 
@@ -1495,7 +1541,7 @@ FD.data = {
     const bad = st.find((s) => s.state === "bad");
     const tl = `<div class="trace">${st.map((s) => {
       const k = steps[s.kind] || ["info", s.kind];
-      return `<div class="tr ${s.state || ""}"><b>${FD.icon(k[0]).replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px;margin-right:6px;color:var(--dim)"')}${esc(s.text)}</b> <span class="mono mute" style="font-size:11.5px;white-space:nowrap">${esc(s.t)}</span><small>${esc(s.sub || "")}</small></div>`;
+      return `<div class="tr ${s.state || ""}"><b>${FD.icon(k[0]).replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px;margin-right:6px;color:var(--dim)"')}${esc(s.text)}</b> <span class="mono mute" style="font-size:12px;white-space:nowrap">${esc(s.t)}</span><small>${esc(s.sub || "")}</small></div>`;
     }).join("")}</div>`;
     const links = [];
     if (r) links.push(["Request", `${ui.trace(r.id)} · ${esc(FD.person(r.who).name)} asked for ${esc((FD.pkg(r.pkg) || {}).name || r.pkg)} ${ui.pill(r.status === "active" ? "Active" : r.status === "pending" ? "Waiting" : r.status === "rejected" ? "Rejected" : esc(r.status), r.status === "active" ? "ok" : r.status === "rejected" ? "crit" : "info")}`]);
@@ -1509,7 +1555,7 @@ FD.data = {
       ui.card({ title: "Linked records", icon: "link", cls: bad ? "mt" : "" }, links.length ? ui.kv(links) : `<p class="mute">No request or flight is linked to this ID.</p>`),
       `<div class="grid mt">` +
         ui.card({ title: `Trace ${id}`, sub: "Every step, in order, under one correlation ID", icon: "evidence", right: hasBad(id) ? ui.pill("Contains a failed step", "crit") : st.some((s) => s.state === "pend") ? ui.pill("Waiting", "info") : st.some((s) => s.state === "now") ? ui.pill("In progress", "acc") : ui.pill("Complete", "ok") }, tl) +
-        ui.card({ title: "Sample OCSF event", sub: "What the SIEM receives. The correlation ID is the same everywhere.", icon: "pulse" }, `<div class="code" tabindex="0" aria-label="Sample OCSF event for ${esc(id)}">${hl(ocsf(id))}</div>`) + `</div>`
+        ui.card({ title: "Sample OCSF event", sub: "What the SIEM receives. The correlation ID is the same everywhere.", icon: "pulse" }, `<div class="code" role="region" tabindex="0" aria-label="Sample OCSF event for ${esc(id)}">${hl(ocsf(id))}</div>`) + `</div>`
     ];
     return body.join("");
   }
@@ -1527,11 +1573,11 @@ FD.data = {
       const last = i === 3;
       return `<div style="min-width:182px;flex:none;border:1px solid ${last ? "var(--acc)" : "var(--line2)"};border-radius:12px;padding:12px;background:var(--surface2)">
         <div class="mono" style="font-weight:600">#${num(seq)}</div><div class="mute" style="font-size:12.5px;margin:2px 0 8px">${labels[i]}</div>
-        <div class="mono" style="font-size:11.5px"><span class="dim">hash</span> ${short(h)}<br><span class="dim">prev</span> ${short(p)}</div></div>`;
+        <div class="mono" style="font-size:12px"><span class="dim">hash</span> ${short(h)}<br><span class="dim">prev</span> ${short(p)}</div></div>`;
     });
     const chain = `<div style="display:flex;align-items:center;gap:6px;overflow-x:auto;padding:2px 2px 10px" tabindex="0" aria-label="Last four ledger entries">${blocks.join(`<span class="dim" aria-hidden="true" style="flex:none">${FD.icon("arrow").replace("<svg", '<svg style="width:16px;height:16px"')}</span>`)}
       <span class="dim" aria-hidden="true" style="flex:none">${FD.icon("arrow").replace("<svg", '<svg style="width:16px;height:16px"')}</span>
-      <div style="min-width:196px;flex:none;border:1px dashed var(--ok);border-radius:12px;padding:12px;background:var(--ok-soft)"><div style="font-weight:600">${FD.icon("shield").replace("<svg", '<svg style="width:15px;height:15px;vertical-align:-3px;margin-right:6px;color:var(--ok)"')}Signed checkpoint</div><div class="mute" style="font-size:12.5px;margin:2px 0 8px">09:00 · covers up to #${num(n - 9)}</div><div class="mono" style="font-size:11.5px"><span class="dim">root</span> ${short(hash("root" + (n - 9)))}<br><span class="dim">sig</span> ${short(hash("sig" + (n - 9)))}</div></div></div>`;
+      <div style="min-width:196px;flex:none;border:1px dashed var(--ok);border-radius:12px;padding:12px;background:var(--ok-soft)"><div style="font-weight:600">${FD.icon("shield").replace("<svg", '<svg style="width:15px;height:15px;vertical-align:-3px;margin-right:6px;color:var(--ok)"')}Signed checkpoint</div><div class="mute" style="font-size:12.5px;margin:2px 0 8px">09:00 · covers up to #${num(n - 9)}</div><div class="mono" style="font-size:12px"><span class="mute">root</span> ${short(hash("root" + (n - 9)))}<br><span class="mute">sig</span> ${short(hash("sig" + (n - 9)))}</div></div></div>`;
     return ui.card({ title: "Ledger", sub: "Each entry holds the hash of the one before it. Change one and every later hash stops matching.", icon: "link", right: ui.btn("Verify chain", "evidence.verify", { kind: "p", sm: true, icon: "check" }) }, chain) +
       `<div class="grid g2 mt">${ui.card({ title: "What verification checks", icon: "shield" }, `<ul style="padding-left:18px;display:grid;gap:6px"><li>No gaps in the sequence from #1 to #${num(n)}.</li><li>Every entry's hash matches its content and the previous hash.</li><li>Checkpoint signatures are valid. Latest: 09:00.</li><li>It also runs offline: <span class="mono">fdirctl audit verify</span></li></ul>`)}
       ${ui.banner("<b>The limit.</b> Anyone who holds the signing key could rewrite history after the last external anchor and re-sign it. That is why checkpoints are also anchored outside Faithful Directory, in the object archive with object lock. The gap is the time since the last anchor.", "warn")}</div>`;
@@ -1553,7 +1599,7 @@ FD.data = {
       const body = { trace: tabTrace, ledger: tabLedger, packs: tabPacks, reviews: tabReviews }[tab] || tabTrace;
       return ui.page({ crumb: "Assure", title: "Show me what happened, and why.", sub: "Every request, decision, flight and event shares one ID. Nothing here can be changed from this screen." }) +
         (state.role === "auditor" ? ui.banner("Read-only session for Helen Cho · time-boxed until Dec 5 · scope FY27 SOX ITGC", "") + `<div style="height:14px"></div>` : "") +
-        ui.tabs("ev.tab", [["trace", "Trace"], ["ledger", "Ledger"], ["packs", "Evidence packs"], ["reviews", "Access reviews"]], tab) + body(state);
+        ui.tabs("ev.tab", [["trace", "Trace"], ["ledger", "Ledger"], ["packs", "Evidence packs"], ["reviews", "Access reviews"]], tab, body(state));
     },
     mount(el) { const q = el.querySelector("#ev-q"); if (q) q.addEventListener("keydown", (e) => { if (e.key === "Enter") FD.actions["evidence.search"](); }); }
   });
@@ -1596,7 +1642,7 @@ FD.data = {
         <span class="ic">${FD.icon(kindIcon[f.kind])}</span><div class="t"><b>${esc(f.title)}</b><small><span class="mono">${f.id}</span> · ${kindLabel[f.kind]} · ${esc(f.scope)}</small></div>${ui.stagePill(f.held ? "held" : f.stage)}</div>`).join("") || ui.empty("No flights match.");
       const bad = sel.stage === "rolledback";
       return ui.page({ crumb: "Govern › <b>Flights</b>", title: "Nothing changes all at once.", sub: "A flight is a change with a canary, health gates and a way back. Directory edits, certificate renewals, posture fixes and Faithful Directory's own updates all fly the same way." }) +
-      `<div style="margin-bottom:var(--gap)">${ui.seg("flights.filter", [["all", "All"], ["motion", "In motion"], ["promoted", "Promoted"], ["rolledback", "Rolled back"]], filter)}</div>
+      `<div style="margin-bottom:var(--gap)">${ui.seg("flights.filter", [["all", "All"], ["motion", "In motion"], ["promoted", "Promoted"], ["rolledback", "Rolled back"]], filter, "Filter flights by stage")}</div>
       <div class="grid g-side">
         ${ui.card({ title: `${shown.length} flight${shown.length === 1 ? "" : "s"}` }, `<div class="list">${list}</div>`)}
         <div class="grid" style="gap:var(--gap);align-content:start">
@@ -1645,7 +1691,7 @@ FD.data = {
         : ui.banner(`<b>The directory matches this intent.</b> Last checked 2 minutes ago against all three domains.`, "ok", "check");
       const hist = history[sel.id] || history.default;
       const body = tab === "effects" ? `<div class="list">${sel.effects.map((e) => `<div class="li"><span class="ic">${FD.icon("check")}</span><div class="t"><b style="font-weight:500">${esc(e)}</b></div></div>`).join("")}</div>`
-        : tab === "policy" ? `<p class="mute" style="font-size:12.5px;margin-bottom:10px">What this sentence compiles to. The server enforces this; the sentence is what people read and approve.</p><div class="code">${esc(sel.cedar)}</div>`
+        : tab === "policy" ? `<p class="mute" style="font-size:12.5px;margin-bottom:10px">What this sentence compiles to. The server enforces this; the sentence is what people read and approve.</p><div class="code" role="region" tabindex="0" aria-label="Compiled policy">${esc(sel.cedar)}</div>`
         : tab === "history" ? `<div class="trace">${hist.map(([v, d, who, what], i) => `<div class="tr ${i ? "" : "now"}"><b>${v}${d ? ` · ${d}` : ""}</b><small>${esc(what)}${who ? ` · ${who}` : ""}</small></div>`).join("")}</div>`
         : `<div class="list">${(usedBy[sel.id] || []).map(([t, txt]) => `<div class="li"><div class="t"><b style="font-weight:500">${esc(txt)}</b></div>${ui.trace(t)}</div>`).join("") || ui.empty("No actions under this intent in the last 30 days.")}</div>`;
       return ui.page({ crumb: "Govern › <b>Intent</b>", title: "Say what should be true.", sub: "Each intent is a sentence people can read. Faithful Directory turns it into enforced policy, checks the live directory against it, and shows every place the two disagree.",
@@ -1659,7 +1705,7 @@ FD.data = {
             <p class="intent-s">${esc(sel.sentence)}</p>
             <div style="margin-top:14px">${driftBlock}</div>
           </section>
-          ${ui.card({}, ui.tabs("intent.tab", [["effects", "What it allows"], ["policy", "Compiled policy"], ["history", "Versions"], ["used", "Used by"]], tab) + body)}
+          ${ui.card({}, ui.tabs("intent.tab", [["effects", "What it allows"], ["policy", "Compiled policy"], ["history", "Versions"], ["used", "Used by"]], tab, body))}
           ${ui.banner("Every action records the intent and version that allowed it, so an auditor can see why something happened, not only that it did.", "", "info")}
         </div>
       </div>`;
@@ -1780,7 +1826,7 @@ FD.data = {
 
       const hero = ui.card({ cls: "hero" }, `
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
-          <div><div class="crumb">${esc(me.title)} · ${esc(me.dept)}</div><h1 style="font-size:28px;letter-spacing:-.6px;font-weight:680">${greet}, ${first}.</h1>
+          <div><div class="crumb">${esc(me.title)} · ${esc(me.dept)}</div><p style="font-size:28px;line-height:1.2;letter-spacing:-.6px;font-weight:680">${greet}, ${first}.</p>
           <p class="mute" style="margin-top:6px;max-width:620px">${me.risk && me.risk.length ? "One thing to look at: " + esc(me.risk[0]) + "." : "Your account looks healthy. Nothing needs your attention."}</p></div>
           ${ui.pill(esc(me.status || "Enabled"), me.status === "Locked" ? "crit" : "ok")}
         </div>
@@ -1861,18 +1907,18 @@ FD.data = {
     const node = (x, y, label, sub, state, go) => `<g class="ov-node" data-go="${go}" role="link" tabindex="0" style="cursor:pointer">
       <circle cx="${x}" cy="${y}" r="26" fill="var(--acc-soft)" opacity=".6"/>
       <circle cx="${x}" cy="${y}" r="17" fill="var(--surface)" stroke="${state === "warn" ? "var(--warn)" : "var(--ok)"}" stroke-width="2"/>
-      <text x="${x}" y="${y + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text)" font-family="Inter,system-ui">${label}</text>
-      <text x="${x}" y="${y + 44}" text-anchor="middle" font-size="10.5" fill="${state === "warn" ? "var(--warn)" : "var(--mute)"}" font-family="Inter,system-ui">${sub}</text></g>`;
-    return `<svg viewBox="0 0 560 200" width="100%" style="display:block" aria-label="Forest topology: three domains">
+      <text x="${x}" y="${y + 4}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)" font-family="Inter,system-ui">${label}</text>
+      <text x="${x}" y="${y + 44}" text-anchor="middle" font-size="12" fill="${state === "warn" ? "var(--warn)" : "var(--mute)"}" font-family="Inter,system-ui">${sub}</text></g>`;
+    return `<div class="tw" role="region" tabindex="0" aria-label="Forest topology, scrolls sideways when narrow"><svg viewBox="0 0 560 200" width="100%" style="display:block;min-width:560px" role="group" aria-label="Forest topology: three domains">
       <g stroke="var(--line2)" stroke-width="1.5" fill="none"><path d="M280 50 L120 140"/><path d="M280 50 L440 140"/></g>
       <path d="M120 140 L440 140" stroke="var(--teal)" stroke-opacity=".35" stroke-dasharray="4 5" fill="none"/>
       <circle r="3" fill="var(--teal)"><animateMotion dur="3s" repeatCount="indefinite" path="M280 50 L120 140"/></circle>
       <circle r="3" fill="var(--teal)"><animateMotion dur="3.6s" repeatCount="indefinite" path="M280 50 L440 140"/></circle>
       ${node(280, 50, "hq", "", "ok", "connectors")}
-      <text x="280" y="16" text-anchor="middle" font-size="10.5" fill="var(--mute)" font-family="Inter,system-ui">hq · forest root · 6 DCs</text>
+      <text x="280" y="16" text-anchor="middle" font-size="12" fill="var(--mute)" font-family="Inter,system-ui">hq · forest root · 6 DCs</text>
       ${node(120, 140, "plant", "plant · 5 DCs", "ok", "connectors")}
       ${node(440, 140, "lab", lab && lab.status === "warn" ? "lab · LAB-DC2 lagging 14 min" : "lab · 3 DCs", lab ? lab.status : "ok", "connectors")}
-    </svg>`;
+    </svg></div>`;
   }
 
   FD.view("overview", {
@@ -1906,7 +1952,7 @@ FD.data = {
         <div class="grid" style="gap:var(--gap)">
           ${ui.card({ title: "Forest", sub: "harborview.example · select a domain for its connector", icon: "branch" }, topology())}
           ${ui.card({ title: "Live activity", sub: "Signed, chained and sent to the SIEM", icon: "pulse" },
-            `<div class="list">${D.activity.map((a) => `<div class="li"><span class="mono dim" style="font-size:11.5px">${a.t}</span><span class="sev ${a.s}"></span><div class="t"><b>${esc(a.text)}</b><small>${esc(a.sub)}</small></div>${ui.trace(a.trace)}</div>`).join("")}</div>`)}
+            `<div class="list">${D.activity.map((a) => `<div class="li"><span class="mono dim" style="font-size:12px">${a.t}</span><span class="sev ${a.s}"></span><div class="t"><b>${esc(a.text)}</b><small>${esc(a.sub)}</small></div>${ui.trace(a.trace)}</div>`).join("")}</div>`)}
         </div>
       </div>`;
     },
@@ -1998,7 +2044,7 @@ FD.data = {
           lines.map((l, i) => `<text x="${P_.x + W / 2}" y="${y0 + i * lh}" text-anchor="middle" style="fill:var(--text);font-size:13.5px;font-weight:${isP ? 650 : 500}">${esc(l)}</text>`).join("") + `</g>`;
       });
     });
-    return `<div class="tw"><svg viewBox="0 0 786 ${H}" role="img" aria-label="Effective access graph for ${esc(p.name)}" style="width:100%;min-width:640px;height:auto;display:block;font-family:var(--font)">${edges}${nodes}</svg></div>`;
+    return `<div class="tw" role="region" tabindex="0" aria-label="Effective access graph, scrolls sideways when narrow"><svg viewBox="0 0 786 ${H}" role="img" aria-label="Effective access graph for ${esc(p.name)}" style="width:100%;min-width:786px;height:auto;display:block;font-family:var(--font)">${edges}${nodes}</svg></div>`;
   }
 
   /* ---------- Helpers ---------- */
@@ -2142,12 +2188,12 @@ FD.data = {
         list = cs.map((c) => `<div class="li click ${sel && c.id === sel.id ? "sel" : ""}" data-act="people.pick" data-arg="computer|${esc(c.id)}" data-search="${esc((c.id + " " + c.user + " " + c.kind).toLowerCase())}" style="padding-left:6px;padding-right:6px"><div class="ic">${FD.icon("server")}</div><div class="t"><b class="mono">${esc(c.id)}</b><small>${esc(c.kind)} · ${esc(c.laps)}</small></div>${tierPill(c.tier)}</div>`).join("");
         detail = sel ? computerDetail(sel) : ui().empty("No computers in your scope.");
       }
-      return `${ui().page({ crumb: "Directory", title: "People and objects", sub: "One record per person across Active Directory, Okta and Entra ID, with everything they can reach.", actions: ui().seg("people.kind", [["people", "People"], ["groups", "Groups"], ["computers", "Computers"]], kind) })}
+      return `${ui().page({ crumb: "Directory", title: "People and objects", sub: "One record per person across Active Directory, Okta and Entra ID, with everything they can reach.", actions: ui().seg("people.kind", [["people", "People"], ["groups", "Groups"], ["computers", "Computers"]], kind, "Show") })}
         ${hd ? `<div style="margin-bottom:var(--gap)">${ui().banner(`<b>Tier 0 and Tier 1 are outside help desk scope.</b> ${ui().intentLink("INT-014")} lets help desk work on people who are not privileged. Privileged accounts are hidden here; a privileged reset goes to the person's manager and Security.`, "info", "lock")}</div>` : ""}
         <div class="grid g-side" style="align-items:start">
           <section class="card"><div class="input" style="margin-bottom:12px">${FD.icon("search")}<input id="people-q" type="search" placeholder="Search ${kind === "people" ? "people" : kind}" value="${esc(q)}" aria-label="Search"></div>
-            <div class="list" style="max-height:620px;overflow:auto">${list}</div><div id="people-none" class="dim" style="display:none;padding:14px 4px;font-size:13px">Nothing matches. Try a name, a user ID or a department.</div>
-            <p class="dim" style="font-size:11.5px;margin-top:12px">${kind === "people" ? visiblePeople().length : kind === "groups" ? visibleGroups().length : visibleComputers().length} shown. Sample data for harborview.example.</p></section>
+            <div class="list" role="region" tabindex="0" aria-label="Results, scrolls" style="max-height:620px;overflow:auto">${list}</div><div id="people-none" class="dim" style="display:none;padding:14px 4px;font-size:13px">Nothing matches. Try a name, a user ID or a department.</div>
+            <p class="dim" style="font-size:12px;margin-top:12px">${kind === "people" ? visiblePeople().length : kind === "groups" ? visibleGroups().length : visibleComputers().length} shown. Sample data for harborview.example.</p></section>
           <div style="min-width:0">${detail}</div></div>`;
     },
     mount(el) {
@@ -2284,7 +2330,7 @@ FD.data = {
     return `<svg viewBox="0 0 140 140" role="img" aria-label="Posture score ${score} of 100" style="width:150px;height:150px;flex:none"><circle cx="70" cy="70" r="${r}" fill="none" style="stroke:var(--surface2);stroke-width:12"/>
       <circle cx="70" cy="70" r="${r}" fill="none" stroke-linecap="round" transform="rotate(-90 70 70)" stroke-dasharray="${d.toFixed(1)} ${c.toFixed(1)}" style="stroke:var(--acc);stroke-width:12"/>
       <text x="70" y="72" text-anchor="middle" style="fill:var(--text);font-size:38px;font-weight:700;font-family:var(--font)">${score}</text>
-      <text x="70" y="94" text-anchor="middle" style="fill:var(--mute);font-size:11px;font-family:var(--font)">out of 100</text></svg>`;
+      <text x="70" y="94" text-anchor="middle" style="fill:var(--mute);font-size:12px;font-family:var(--font)">out of 100</text></svg>`;
   }
 
   const accepted = () => (FD.state.ui["posture.accepted"] = FD.state.ui["posture.accepted"] || {});
@@ -2294,7 +2340,7 @@ FD.data = {
       <div class="t"><b><a href="#/posture/${f.id}">${esc(f.title)}</a></b>
         <small>${esc(f.area)} · ${f.count} ${f.count === 1 ? "object" : "objects"}${f.intent ? " · " + ui().intentLink(f.intent) : ""}</small>
         <div class="chips" style="margin-top:6px">${ui().pill(esc(f.attack), "info plain")}${f.refs.map((r) => `<span class="pill plain mono">${esc(r)}</span>`).join("")}${accepted()[f.id] ? ui().pill("Risk accepted", "ok") : ""}</div></div>
-      <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end"><span class="mono dim" style="font-size:11.5px">${f.id}</span>${ui().sevPill(f.sev)}</div></div>`).join("");
+      <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end"><span class="mono dim" style="font-size:12px">${f.id}</span>${ui().sevPill(f.sev)}</div></div>`).join("");
   }
 
   function detail(f) {
@@ -2306,14 +2352,14 @@ FD.data = {
     return ui().card({ title: esc(f.title), sub: `${f.id} · ${esc(f.area)}`, icon: "shield", right: ui().sevPill(f.sev) }, `
       ${d.prior ? `<div style="margin-bottom:14px">${ui().banner(`<b>An earlier attempt was rolled back.</b> ${ui().flightLink("FLT-1831")} removed delegation from APP-07 on Nov 19. Auth failures for the payroll service rose 4.8% against a 2.0% limit and the change was restored automatically. This plan starts with a dry run so the payroll dependency is known first.`, "warn")}</div>` : ""}
       ${acc ? `<div style="margin-bottom:14px">${ui().banner(`<b>Risk accepted until ${acc}.</b> The finding stays open and counts in the score. It returns to the list when the date passes.`, "info")}</div>` : ""}
-      <h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Impact</h4>
+      <h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Impact</h3>
       <p style="margin-bottom:14px">${esc(f.impact)}</p>
       <div class="chips" style="margin-bottom:16px"><span class="dim" style="font-size:12px">Mapped to</span>${ui().pill(esc(f.attack), "info plain")}${f.refs.map((r) => `<span class="pill plain mono">${esc(r)}</span>`).join("")}${f.intent ? ui().intentLink(f.intent) : ""}</div>
-      <h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Affected objects (${f.count})</h4>
+      <h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Affected objects (${f.count})</h3>
       <div class="chips" style="margin-bottom:16px">${d.objects.map((o) => `<span class="pill plain mono">${esc(o)}</span>`).join("")}</div>
-      <h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Proposed change</h4>
+      <h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Proposed change</h3>
       <div class="diff" style="margin-bottom:16px">${d.diff.map(([k, l]) => `<div class="${k}" style="overflow-wrap:anywhere">${esc(l)}</div>`).join("")}</div>
-      <h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Safe rollout</h4>
+      <h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Safe rollout</h3>
       <div class="trace" style="margin-bottom:10px">${steps}</div>
       <p class="mute" style="font-size:12.5px;margin-bottom:16px">Automatic rollback if ${esc(d.gate)}. The previous value is saved and read back after a rollback.</p>
       ${drift ? `<div style="margin-bottom:14px">${ui().banner(`${ui().intentLink(f.intent)} has drift for this finding. Staging the fix uses the fix the intent proposes: <b>${esc(it.drift.fix)}</b>.`, "info")}</div>` : ""}
@@ -2331,7 +2377,7 @@ FD.data = {
       return `${ui().page({ crumb: "Govern", title: "Posture", sub: "Where the directory is exposed, what it would take to fix it, and how to change it without surprises.", actions: FD.can("change") ? "" : ui().pill("Read-only view", "info") })}
         <div class="grid g-side" style="align-items:stretch">
           <section class="card hero" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap"><div style="display:flex;flex-direction:column;align-items:center;gap:6px">${ring(FD.data.metrics.health)}<span class="pill ok">Up ${FD.data.metrics.healthDelta} in 30 days</span></div>
-            <div style="flex:1;min-width:180px"><h3 style="font-size:15px;margin-bottom:6px">Posture score</h3><p class="mute" style="font-size:13px">${fs.length} open findings: ${crit} critical, ${high} high. The score weighs how exposed each area is, not how many findings it has.</p></div></section>
+            <div style="flex:1;min-width:180px"><h2 style="font-size:15px;margin-bottom:6px">Posture score</h2><p class="mute" style="font-size:13px">${fs.length} open findings: ${crit} critical, ${high} high. The score weighs how exposed each area is, not how many findings it has.</p></div></section>
           ${ui().card({ title: "Score by area", sub: "Lower is further from target", icon: "chart" }, `<div style="display:grid;gap:12px">${AREAS.map(([n, v, k]) => `<div><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;margin-bottom:5px"><span>${n}${k === "crit" ? " " + ui().pill("Critical", "crit") : k === "warn" ? " " + ui().pill("Attention", "warn") : ""}</span><b class="mono ${k === "crit" ? "crit" : k === "warn" ? "warn" : ""}">${v}</b></div>${ui().bar(v, k)}</div>`).join("")}</div>`)}
         </div>
         <div class="mt">${ui().banner(`<b>Fixing the top three raises the score from 87 to 94, about two hours of work.</b> The top three are F-101, F-102 and F-103. Each one goes through a flight with a dry run and a canary first.`, "ok", "sparkle")}</div>
@@ -2398,7 +2444,7 @@ FD.data = {
      instead of a link to it: the correlation ID and that request's steps, nothing else. */
   function scopedTrace(r) {
     const st = FD.getTrace(r.id);
-    const steps = st.length ? `<div class="trace">${st.map((e) => `<div class="tr ${e.state || ""}"><b>${esc(e.text)}</b> <span class="mono mute" style="font-size:11.5px;white-space:nowrap">${esc(e.t)}</span><small>${esc(e.sub || "")}</small></div>`).join("")}</div>` : `<p class="mute">No steps recorded yet.</p>`;
+    const steps = st.length ? `<div class="trace">${st.map((e) => `<div class="tr ${e.state || ""}"><b>${esc(e.text)}</b> <span class="mono mute" style="font-size:12px;white-space:nowrap">${esc(e.t)}</span><small>${esc(e.sub || "")}</small></div>`).join("")}</div>` : `<p class="mute">No steps recorded yet.</p>`;
     return ui.card({ title: "Trace", sub: "Every step of this request, under one correlation ID", icon: "evidence", cls: "mt", right: `<span class="mono" data-testid="trace-id">${esc(r.id)}</span>` }, steps);
   }
 
@@ -2444,7 +2490,7 @@ FD.data = {
         return `<div class="li click ${sel && sel.id === r.id ? "sel" : ""}" data-go="requests/${esc(r.id)}" style="padding:10px"><div class="t"><b>${esc(p ? p.name : r.pkg)}</b><small>${esc(r.id)}${admin && scope === "all" ? " · " + esc(who.name) : ""} · ${esc(r.at)}</small></div>${statusPill(r.status)}</div>`;
       }).join("");
       const open = list.filter((r) => r.status === "pending").length;
-      const left = ui.card({ title: admin ? "Requests" : "Your requests", sub: list.length + " total · " + open + " waiting", icon: "inbox", right: admin ? ui.seg("requests.scope", [["mine", "Mine"], ["all", "Everyone"]], scope) : "" },
+      const left = ui.card({ title: admin ? "Requests" : "Your requests", sub: list.length + " total · " + open + " waiting", icon: "inbox", right: admin ? ui.seg("requests.scope", [["mine", "Mine"], ["all", "Everyone"]], scope, "Show requests") : "" },
         list.length ? `<div class="list">${rows}</div>` : ui.empty("No requests yet.<div style=\"margin-top:12px\">" + ui.btn("Ask for access", null, { go: "my", kind: "p" }) + "</div>"));
       const right = sel ? detail(sel) : ui.card({ title: "Nothing selected", icon: "inbox" }, ui.empty("Pick a request to see its timeline."));
       return ui.page({ crumb: "<b>Requests</b>", title: "Every step, in order.", sub: "Each request carries one ID from the first click to the SIEM event, so you can always see where it stands." }) +
@@ -2470,6 +2516,7 @@ FD.data = {
     return `<svg width="60" height="40" viewBox="0 0 60 40" aria-hidden="true"><rect x="1" y="1" width="58" height="38" rx="4" fill="var(--surface2)" stroke="${on ? "var(--acc)" : "var(--line2)"}"/><g fill="${on ? "var(--acc)" : "var(--dim)"}" opacity="${on ? 0.9 : 0.6}">${n}</g></svg>`;
   }
   const opt = (key, val, label, cur, pic) => `<button class="roleopt ${cur === val ? "on" : ""}" data-act="pref" data-arg="${key}|${val}" aria-pressed="${cur === val}" style="flex-direction:column;align-items:flex-start;gap:8px;min-width:110px">${pic || ""}<b>${label}</b></button>`;
+  const sg = (key, val, label, cur, extra = "") => `<button class="${cur === val ? "on" : ""}" data-act="pref" data-arg="${key}|${val}" aria-pressed="${cur === val}" ${extra}>${label}</button>`;
   const sw = (c) => `<span style="width:16px;height:16px;border-radius:50%;background:${c};display:inline-block"></span>`;
 
   FD.view("settings", {
@@ -2480,21 +2527,21 @@ FD.data = {
       `<div class="grid g-main">
         <div class="grid" style="gap:var(--gap);align-content:start">
           ${ui.card({ title: "Navigation position", sub: "Where the menu lives on larger screens. On phones it is always a bottom tab bar.", icon: "panel" },
-            `<div style="display:flex;gap:10px;flex-wrap:wrap">${["left", "top", "right", "bottom"].map((d) => opt("dock", d, d[0].toUpperCase() + d.slice(1) + (d === "left" ? " (default)" : ""), p.dock, dockPic(d, p.dock === d))).join("")}</div>
-            <div style="display:flex;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap"><span>Collapse to icons</span>
-              <div class="seg"><button class="${!p.collapsed ? "on" : ""}" data-act="pref" data-arg="collapsed|false" ${side ? "" : "disabled"}>Expanded</button><button class="${p.collapsed ? "on" : ""}" data-act="pref" data-arg="collapsed|true" ${side ? "" : "disabled"}>Icons only</button></div>
+            `<div role="group" aria-label="Navigation position" style="display:flex;gap:10px;flex-wrap:wrap">${["left", "top", "right", "bottom"].map((d) => opt("dock", d, d[0].toUpperCase() + d.slice(1) + (d === "left" ? " (default)" : ""), p.dock, dockPic(d, p.dock === d))).join("")}</div>
+            <div style="display:flex;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap"><span id="set-collapse">Collapse to icons</span>
+              <div class="seg" role="group" aria-labelledby="set-collapse">${sg("collapsed", "false", "Expanded", !p.collapsed, side ? "" : "disabled")}${sg("collapsed", "true", "Icons only", !!p.collapsed, side ? "" : "disabled")}</div>
               <span class="mute" style="font-size:12.5px">${side ? "Shortcut: press <kbd>[</kbd>" : "Available when docked left or right"}</span></div>`)}
           ${ui.card({ title: "Theme and accent", icon: "sun" },
-            `<div class="field"><label>Theme</label><div class="seg"><button class="${p.theme === "dark" ? "on" : ""}" data-act="pref" data-arg="theme|dark">Dark</button><button class="${p.theme === "light" ? "on" : ""}" data-act="pref" data-arg="theme|light">Light</button></div></div>
-             <div class="field" style="margin-top:14px"><label>Accent</label><div style="display:flex;gap:10px;flex-wrap:wrap">
-              ${opt("accent", "indigo", "Indigo", p.accent, sw("#8b7bff"))}${opt("accent", "teal", "Teal", p.accent, sw("#2fd6b8"))}${opt("accent", "brass", "Faithful Oversight brass", p.accent, sw("#d4ac5c"))}</div></div>
-             <div class="field" style="margin-top:14px"><label>Density</label><div class="seg"><button class="${p.density === "comfortable" ? "on" : ""}" data-act="pref" data-arg="density|comfortable">Comfortable</button><button class="${p.density === "compact" ? "on" : ""}" data-act="pref" data-arg="density|compact">Compact</button></div></div>
+            `<fieldset class="field"><legend>Theme</legend><div class="seg">${sg("theme", "dark", "Dark", p.theme)}${sg("theme", "light", "Light", p.theme)}</div></fieldset>
+             <fieldset class="field" style="margin-top:14px"><legend>Accent</legend><div style="display:flex;gap:10px;flex-wrap:wrap">
+              ${opt("accent", "indigo", "Indigo", p.accent, sw("#8b7bff"))}${opt("accent", "teal", "Teal", p.accent, sw("#2fd6b8"))}${opt("accent", "brass", "Faithful Oversight brass", p.accent, sw("#d4ac5c"))}</div></fieldset>
+             <fieldset class="field" style="margin-top:14px"><legend>Density</legend><div class="seg">${sg("density", "comfortable", "Comfortable", p.density)}${sg("density", "compact", "Compact", p.density)}</div></fieldset>
              <p class="mute" style="font-size:12.5px;margin-top:14px">Status colors never carry meaning alone; every state also has a word or icon. Motion follows your system's reduced-motion setting.</p>`)}
         </div>
         <div class="grid" style="gap:var(--gap);align-content:start">
           ${ui.card({ title: "You", icon: "user" }, `<div style="display:flex;gap:12px;align-items:center;margin-bottom:12px">${ui.av(FD.role().who, 44)}<div><b>${esc(FD.role().who)}</b><div class="mute" style="font-size:13px">${esc(FD.role().label)} · ${esc(FD.role().hint)}</div></div></div>` +
             ui.kv([["Signed in with", "Harborview SSO · passkey"], ["Session", "Ends after 8 hours or 30 minutes idle"], ["Step-up", "Asked again for sensitive actions"]]))}
-          ${ui.card({ title: "Notifications", icon: "bell" }, `<div class="list">${[["Decisions waiting for me", true], ["Flights I started change stage", true], ["Drift on intents I own", true], ["Weekly briefing email", false]].map(([t, on]) => `<div class="li"><div class="t"><b style="font-weight:500">${t}</b></div><div class="seg"><button class="${on ? "on" : ""}" data-act="toast" data-arg="Saved.">On</button><button class="${on ? "" : "on"}" data-act="toast" data-arg="Saved.">Off</button></div></div>`).join("")}</div>`)}
+          ${ui.card({ title: "Notifications", icon: "bell" }, `<div class="list">${[["Decisions waiting for me", true], ["Flights I started change stage", true], ["Drift on intents I own", true], ["Weekly briefing email", false]].map(([t, on], i) => `<div class="li"><div class="t"><b id="notif-${i}" style="font-weight:500">${t}</b></div><div class="seg" role="group" aria-labelledby="notif-${i}"><button class="${on ? "on" : ""}" aria-pressed="${on}" data-act="toast" data-arg="Saved.">On</button><button class="${on ? "" : "on"}" aria-pressed="${!on}" data-act="toast" data-arg="Saved.">Off</button></div></div>`).join("")}</div>`)}
           ${sysLinks.length ? ui.card({ title: "System settings", sub: "Shown because your role manages these.", icon: "gear" }, `<div class="list">${sysLinks.map((v) => `<div class="li click" data-go="${v}"><span class="ic">${FD.icon(FD.sections[v].icon)}</span><div class="t"><b>${FD.sections[v].label}</b></div>${FD.icon("arrow")}</div>`).join("")}</div>`) : ""}
         </div>
       </div>`;
@@ -2515,7 +2562,7 @@ FD.data = {
       const el = dests.find((d) => d.name === "Elastic");
       const rows = dests.map((d) => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.fmt)}</td><td class="mono">${esc(d.rate)}</td><td class="mono">${num(d.backlog)}</td><td>${ui.statusPill(d.status)}</td></tr>`);
       const ids = (FD.evx || {}).traceIds ? FD.evx.traceIds() : []; const tid = ids.find((i) => FD.evx.ledgerOf(i)) || ids[0];
-      const sample = tid ? `<div class="code" tabindex="0" aria-label="Sample OCSF event for ${esc(tid)}">${FD.evx.hl(FD.evx.ocsf(tid))}</div>` : ui.empty("No trace yet.");
+      const sample = tid ? `<div class="code" role="region" tabindex="0" aria-label="Sample OCSF event for ${esc(tid)}">${FD.evx.hl(FD.evx.ocsf(tid))}</div>` : ui.empty("No trace yet.");
       const ctl = [["PII redaction", "On", "ok", "Personal fields are masked before events leave Faithful Directory."], ["Tier 0 routing", "To SOC in real time", "ok", "Events about top-level admin accounts skip batching."], ["Sigma detection pack", "Included", "info", "Detections for AdminSDHolder changes, DCSync rights and Domain Admin borrowing."]];
       return ui.page({ crumb: "Platform", title: "Events reach your SIEM, in order.", sub: "Delivery is at-least-once and ordered per object. If a destination is down, events wait on disk and retry." }) +
         (el && el.backlog ? ui.banner(`<b>Elastic is behind by ${num(el.backlog)} events.</b> Its endpoint has returned 503 since 08:41. Events are kept on disk and retried with backoff, so none are lost while the disk lasts. Delivery is at-least-once and ordered per object; when Elastic recovers it may see a few events twice. Splunk, Sentinel, CrowdStrike and QRadar are not affected.`, "warn") + `<div style="height:14px"></div>` : ui.banner("<b>All destinations are caught up.</b> Elastic accepted the retry and received its queued events in order.", "ok") + `<div style="height:14px"></div>`) +

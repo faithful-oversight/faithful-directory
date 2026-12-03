@@ -164,7 +164,7 @@
     const bad = st.find((s) => s.state === "bad");
     const tl = `<div class="trace">${st.map((s) => {
       const k = steps[s.kind] || ["info", s.kind];
-      return `<div class="tr ${s.state || ""}"><b>${FD.icon(k[0]).replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px;margin-right:6px;color:var(--dim)"')}${esc(s.text)}</b> <span class="mono mute" style="font-size:11.5px;white-space:nowrap">${esc(s.t)}</span><small>${esc(s.sub || "")}</small></div>`;
+      return `<div class="tr ${s.state || ""}"><b>${FD.icon(k[0]).replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px;margin-right:6px;color:var(--dim)"')}${esc(s.text)}</b> <span class="mono mute" style="font-size:12px;white-space:nowrap">${esc(s.t)}</span><small>${esc(s.sub || "")}</small></div>`;
     }).join("")}</div>`;
     const links = [];
     if (r) links.push(["Request", `${ui.trace(r.id)} · ${esc(FD.person(r.who).name)} asked for ${esc((FD.pkg(r.pkg) || {}).name || r.pkg)} ${ui.pill(r.status === "active" ? "Active" : r.status === "pending" ? "Waiting" : r.status === "rejected" ? "Rejected" : esc(r.status), r.status === "active" ? "ok" : r.status === "rejected" ? "crit" : "info")}`]);
@@ -178,7 +178,7 @@
       ui.card({ title: "Linked records", icon: "link", cls: bad ? "mt" : "" }, links.length ? ui.kv(links) : `<p class="mute">No request or flight is linked to this ID.</p>`),
       `<div class="grid mt">` +
         ui.card({ title: `Trace ${id}`, sub: "Every step, in order, under one correlation ID", icon: "evidence", right: hasBad(id) ? ui.pill("Contains a failed step", "crit") : st.some((s) => s.state === "pend") ? ui.pill("Waiting", "info") : st.some((s) => s.state === "now") ? ui.pill("In progress", "acc") : ui.pill("Complete", "ok") }, tl) +
-        ui.card({ title: "Sample OCSF event", sub: "What the SIEM receives. The correlation ID is the same everywhere.", icon: "pulse" }, `<div class="code" tabindex="0" aria-label="Sample OCSF event for ${esc(id)}">${hl(ocsf(id))}</div>`) + `</div>`
+        ui.card({ title: "Sample OCSF event", sub: "What the SIEM receives. The correlation ID is the same everywhere.", icon: "pulse" }, `<div class="code" role="region" tabindex="0" aria-label="Sample OCSF event for ${esc(id)}">${hl(ocsf(id))}</div>`) + `</div>`
     ];
     return body.join("");
   }
@@ -196,11 +196,11 @@
       const last = i === 3;
       return `<div style="min-width:182px;flex:none;border:1px solid ${last ? "var(--acc)" : "var(--line2)"};border-radius:12px;padding:12px;background:var(--surface2)">
         <div class="mono" style="font-weight:600">#${num(seq)}</div><div class="mute" style="font-size:12.5px;margin:2px 0 8px">${labels[i]}</div>
-        <div class="mono" style="font-size:11.5px"><span class="dim">hash</span> ${short(h)}<br><span class="dim">prev</span> ${short(p)}</div></div>`;
+        <div class="mono" style="font-size:12px"><span class="dim">hash</span> ${short(h)}<br><span class="dim">prev</span> ${short(p)}</div></div>`;
     });
     const chain = `<div style="display:flex;align-items:center;gap:6px;overflow-x:auto;padding:2px 2px 10px" tabindex="0" aria-label="Last four ledger entries">${blocks.join(`<span class="dim" aria-hidden="true" style="flex:none">${FD.icon("arrow").replace("<svg", '<svg style="width:16px;height:16px"')}</span>`)}
       <span class="dim" aria-hidden="true" style="flex:none">${FD.icon("arrow").replace("<svg", '<svg style="width:16px;height:16px"')}</span>
-      <div style="min-width:196px;flex:none;border:1px dashed var(--ok);border-radius:12px;padding:12px;background:var(--ok-soft)"><div style="font-weight:600">${FD.icon("shield").replace("<svg", '<svg style="width:15px;height:15px;vertical-align:-3px;margin-right:6px;color:var(--ok)"')}Signed checkpoint</div><div class="mute" style="font-size:12.5px;margin:2px 0 8px">09:00 · covers up to #${num(n - 9)}</div><div class="mono" style="font-size:11.5px"><span class="dim">root</span> ${short(hash("root" + (n - 9)))}<br><span class="dim">sig</span> ${short(hash("sig" + (n - 9)))}</div></div></div>`;
+      <div style="min-width:196px;flex:none;border:1px dashed var(--ok);border-radius:12px;padding:12px;background:var(--ok-soft)"><div style="font-weight:600">${FD.icon("shield").replace("<svg", '<svg style="width:15px;height:15px;vertical-align:-3px;margin-right:6px;color:var(--ok)"')}Signed checkpoint</div><div class="mute" style="font-size:12.5px;margin:2px 0 8px">09:00 · covers up to #${num(n - 9)}</div><div class="mono" style="font-size:12px"><span class="mute">root</span> ${short(hash("root" + (n - 9)))}<br><span class="mute">sig</span> ${short(hash("sig" + (n - 9)))}</div></div></div>`;
     return ui.card({ title: "Ledger", sub: "Each entry holds the hash of the one before it. Change one and every later hash stops matching.", icon: "link", right: ui.btn("Verify chain", "evidence.verify", { kind: "p", sm: true, icon: "check" }) }, chain) +
       `<div class="grid g2 mt">${ui.card({ title: "What verification checks", icon: "shield" }, `<ul style="padding-left:18px;display:grid;gap:6px"><li>No gaps in the sequence from #1 to #${num(n)}.</li><li>Every entry's hash matches its content and the previous hash.</li><li>Checkpoint signatures are valid. Latest: 09:00.</li><li>It also runs offline: <span class="mono">fdirctl audit verify</span></li></ul>`)}
       ${ui.banner("<b>The limit.</b> Anyone who holds the signing key could rewrite history after the last external anchor and re-sign it. That is why checkpoints are also anchored outside Faithful Directory, in the object archive with object lock. The gap is the time since the last anchor.", "warn")}</div>`;
@@ -222,7 +222,7 @@
       const body = { trace: tabTrace, ledger: tabLedger, packs: tabPacks, reviews: tabReviews }[tab] || tabTrace;
       return ui.page({ crumb: "Assure", title: "Show me what happened, and why.", sub: "Every request, decision, flight and event shares one ID. Nothing here can be changed from this screen." }) +
         (state.role === "auditor" ? ui.banner("Read-only session for Helen Cho · time-boxed until Dec 5 · scope FY27 SOX ITGC", "") + `<div style="height:14px"></div>` : "") +
-        ui.tabs("ev.tab", [["trace", "Trace"], ["ledger", "Ledger"], ["packs", "Evidence packs"], ["reviews", "Access reviews"]], tab) + body(state);
+        ui.tabs("ev.tab", [["trace", "Trace"], ["ledger", "Ledger"], ["packs", "Evidence packs"], ["reviews", "Access reviews"]], tab, body(state));
     },
     mount(el) { const q = el.querySelector("#ev-q"); if (q) q.addEventListener("keydown", (e) => { if (e.key === "Enter") FD.actions["evidence.search"](); }); }
   });

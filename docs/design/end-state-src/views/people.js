@@ -81,7 +81,7 @@
           lines.map((l, i) => `<text x="${P_.x + W / 2}" y="${y0 + i * lh}" text-anchor="middle" style="fill:var(--text);font-size:13.5px;font-weight:${isP ? 650 : 500}">${esc(l)}</text>`).join("") + `</g>`;
       });
     });
-    return `<div class="tw"><svg viewBox="0 0 786 ${H}" role="img" aria-label="Effective access graph for ${esc(p.name)}" style="width:100%;min-width:640px;height:auto;display:block;font-family:var(--font)">${edges}${nodes}</svg></div>`;
+    return `<div class="tw" role="region" tabindex="0" aria-label="Effective access graph, scrolls sideways when narrow"><svg viewBox="0 0 786 ${H}" role="img" aria-label="Effective access graph for ${esc(p.name)}" style="width:100%;min-width:786px;height:auto;display:block;font-family:var(--font)">${edges}${nodes}</svg></div>`;
   }
 
   /* ---------- Helpers ---------- */
@@ -225,12 +225,12 @@
         list = cs.map((c) => `<div class="li click ${sel && c.id === sel.id ? "sel" : ""}" data-act="people.pick" data-arg="computer|${esc(c.id)}" data-search="${esc((c.id + " " + c.user + " " + c.kind).toLowerCase())}" style="padding-left:6px;padding-right:6px"><div class="ic">${FD.icon("server")}</div><div class="t"><b class="mono">${esc(c.id)}</b><small>${esc(c.kind)} · ${esc(c.laps)}</small></div>${tierPill(c.tier)}</div>`).join("");
         detail = sel ? computerDetail(sel) : ui().empty("No computers in your scope.");
       }
-      return `${ui().page({ crumb: "Directory", title: "People and objects", sub: "One record per person across Active Directory, Okta and Entra ID, with everything they can reach.", actions: ui().seg("people.kind", [["people", "People"], ["groups", "Groups"], ["computers", "Computers"]], kind) })}
+      return `${ui().page({ crumb: "Directory", title: "People and objects", sub: "One record per person across Active Directory, Okta and Entra ID, with everything they can reach.", actions: ui().seg("people.kind", [["people", "People"], ["groups", "Groups"], ["computers", "Computers"]], kind, "Show") })}
         ${hd ? `<div style="margin-bottom:var(--gap)">${ui().banner(`<b>Tier 0 and Tier 1 are outside help desk scope.</b> ${ui().intentLink("INT-014")} lets help desk work on people who are not privileged. Privileged accounts are hidden here; a privileged reset goes to the person's manager and Security.`, "info", "lock")}</div>` : ""}
         <div class="grid g-side" style="align-items:start">
           <section class="card"><div class="input" style="margin-bottom:12px">${FD.icon("search")}<input id="people-q" type="search" placeholder="Search ${kind === "people" ? "people" : kind}" value="${esc(q)}" aria-label="Search"></div>
-            <div class="list" style="max-height:620px;overflow:auto">${list}</div><div id="people-none" class="dim" style="display:none;padding:14px 4px;font-size:13px">Nothing matches. Try a name, a user ID or a department.</div>
-            <p class="dim" style="font-size:11.5px;margin-top:12px">${kind === "people" ? visiblePeople().length : kind === "groups" ? visibleGroups().length : visibleComputers().length} shown. Sample data for harborview.example.</p></section>
+            <div class="list" role="region" tabindex="0" aria-label="Results, scrolls" style="max-height:620px;overflow:auto">${list}</div><div id="people-none" class="dim" style="display:none;padding:14px 4px;font-size:13px">Nothing matches. Try a name, a user ID or a department.</div>
+            <p class="dim" style="font-size:12px;margin-top:12px">${kind === "people" ? visiblePeople().length : kind === "groups" ? visibleGroups().length : visibleComputers().length} shown. Sample data for harborview.example.</p></section>
           <div style="min-width:0">${detail}</div></div>`;
     },
     mount(el) {

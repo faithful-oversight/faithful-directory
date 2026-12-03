@@ -25,7 +25,7 @@
         <span class="ic">${FD.icon(kindIcon[f.kind])}</span><div class="t"><b>${esc(f.title)}</b><small><span class="mono">${f.id}</span> · ${kindLabel[f.kind]} · ${esc(f.scope)}</small></div>${ui.stagePill(f.held ? "held" : f.stage)}</div>`).join("") || ui.empty("No flights match.");
       const bad = sel.stage === "rolledback";
       return ui.page({ crumb: "Govern › <b>Flights</b>", title: "Nothing changes all at once.", sub: "A flight is a change with a canary, health gates and a way back. Directory edits, certificate renewals, posture fixes and Faithful Directory's own updates all fly the same way." }) +
-      `<div style="margin-bottom:var(--gap)">${ui.seg("flights.filter", [["all", "All"], ["motion", "In motion"], ["promoted", "Promoted"], ["rolledback", "Rolled back"]], filter)}</div>
+      `<div style="margin-bottom:var(--gap)">${ui.seg("flights.filter", [["all", "All"], ["motion", "In motion"], ["promoted", "Promoted"], ["rolledback", "Rolled back"]], filter, "Filter flights by stage")}</div>
       <div class="grid g-side">
         ${ui.card({ title: `${shown.length} flight${shown.length === 1 ? "" : "s"}` }, `<div class="list">${list}</div>`)}
         <div class="grid" style="gap:var(--gap);align-content:start">

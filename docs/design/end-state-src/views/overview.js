@@ -16,18 +16,18 @@
     const node = (x, y, label, sub, state, go) => `<g class="ov-node" data-go="${go}" role="link" tabindex="0" style="cursor:pointer">
       <circle cx="${x}" cy="${y}" r="26" fill="var(--acc-soft)" opacity=".6"/>
       <circle cx="${x}" cy="${y}" r="17" fill="var(--surface)" stroke="${state === "warn" ? "var(--warn)" : "var(--ok)"}" stroke-width="2"/>
-      <text x="${x}" y="${y + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text)" font-family="Inter,system-ui">${label}</text>
-      <text x="${x}" y="${y + 44}" text-anchor="middle" font-size="10.5" fill="${state === "warn" ? "var(--warn)" : "var(--mute)"}" font-family="Inter,system-ui">${sub}</text></g>`;
-    return `<svg viewBox="0 0 560 200" width="100%" style="display:block" aria-label="Forest topology: three domains">
+      <text x="${x}" y="${y + 4}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)" font-family="Inter,system-ui">${label}</text>
+      <text x="${x}" y="${y + 44}" text-anchor="middle" font-size="12" fill="${state === "warn" ? "var(--warn)" : "var(--mute)"}" font-family="Inter,system-ui">${sub}</text></g>`;
+    return `<div class="tw" role="region" tabindex="0" aria-label="Forest topology, scrolls sideways when narrow"><svg viewBox="0 0 560 200" width="100%" style="display:block;min-width:560px" role="group" aria-label="Forest topology: three domains">
       <g stroke="var(--line2)" stroke-width="1.5" fill="none"><path d="M280 50 L120 140"/><path d="M280 50 L440 140"/></g>
       <path d="M120 140 L440 140" stroke="var(--teal)" stroke-opacity=".35" stroke-dasharray="4 5" fill="none"/>
       <circle r="3" fill="var(--teal)"><animateMotion dur="3s" repeatCount="indefinite" path="M280 50 L120 140"/></circle>
       <circle r="3" fill="var(--teal)"><animateMotion dur="3.6s" repeatCount="indefinite" path="M280 50 L440 140"/></circle>
       ${node(280, 50, "hq", "", "ok", "connectors")}
-      <text x="280" y="16" text-anchor="middle" font-size="10.5" fill="var(--mute)" font-family="Inter,system-ui">hq · forest root · 6 DCs</text>
+      <text x="280" y="16" text-anchor="middle" font-size="12" fill="var(--mute)" font-family="Inter,system-ui">hq · forest root · 6 DCs</text>
       ${node(120, 140, "plant", "plant · 5 DCs", "ok", "connectors")}
       ${node(440, 140, "lab", lab && lab.status === "warn" ? "lab · LAB-DC2 lagging 14 min" : "lab · 3 DCs", lab ? lab.status : "ok", "connectors")}
-    </svg>`;
+    </svg></div>`;
   }
 
   FD.view("overview", {
@@ -61,7 +61,7 @@
         <div class="grid" style="gap:var(--gap)">
           ${ui.card({ title: "Forest", sub: "harborview.example · select a domain for its connector", icon: "branch" }, topology())}
           ${ui.card({ title: "Live activity", sub: "Signed, chained and sent to the SIEM", icon: "pulse" },
-            `<div class="list">${D.activity.map((a) => `<div class="li"><span class="mono dim" style="font-size:11.5px">${a.t}</span><span class="sev ${a.s}"></span><div class="t"><b>${esc(a.text)}</b><small>${esc(a.sub)}</small></div>${ui.trace(a.trace)}</div>`).join("")}</div>`)}
+            `<div class="list">${D.activity.map((a) => `<div class="li"><span class="mono dim" style="font-size:12px">${a.t}</span><span class="sev ${a.s}"></span><div class="t"><b>${esc(a.text)}</b><small>${esc(a.sub)}</small></div>${ui.trace(a.trace)}</div>`).join("")}</div>`)}
         </div>
       </div>`;
     },

@@ -86,9 +86,9 @@
     render(state) {
       const tab = FD.uiState.get("decisions.tab", "queue");
       const pend = pendingFor(); const recent = decidedFor();
-      const tabs = ui.tabs("decisions.tab", [["queue", "Requests (" + pend.length + ")"], ["reviews", "Reviews (" + REVIEWS.filter((x) => !rev()[x.id]).length + ")"]], tab);
+      const tabs = (body) => ui.tabs("decisions.tab", [["queue", "Requests (" + pend.length + ")"], ["reviews", "Reviews (" + REVIEWS.filter((x) => !rev()[x.id]).length + ")"]], tab, body);
       const head = ui.page({ crumb: "<b>Decisions</b>", title: "Read the change, then decide.", sub: "You see who is asking, what changes, the intent that allows it and the risks. Approving runs it as a flight." });
-      if (tab === "reviews") return head + tabs + reviews();
+      if (tab === "reviews") return head + tabs(reviews());
       let sel = state.arg ? FD.state.requests.find((r) => r.id === state.arg) : null;
       if (sel && !(state.role === "admin" || sel.approver === FD.role().who)) sel = null;
       if (!sel) sel = pend[0];
@@ -97,7 +97,7 @@
         (pend.length ? `<div class="list">${pend.map((r) => item(r)).join("")}</div>` : ui.empty("Queue is empty. New requests appear here.")) +
         (recent.length ? `<div class="pg" style="padding:18px 0 6px">Decided</div><div class="list">${recent.map((r) => item(r, true)).join("")}</div>` : ""));
       const right = sel ? detail(sel) : ui.card({ title: "Decision", icon: "checksq" }, ui.empty("When a request arrives, its details show here."));
-      return head + tabs + `<div class="grid g-side"><div>${left}</div><div style="min-width:0">${right}</div></div>`;
+      return head + tabs(`<div class="grid g-side"><div>${left}</div><div style="min-width:0">${right}</div></div>`);
     }
   });
 

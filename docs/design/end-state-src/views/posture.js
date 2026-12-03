@@ -48,7 +48,7 @@
     return `<svg viewBox="0 0 140 140" role="img" aria-label="Posture score ${score} of 100" style="width:150px;height:150px;flex:none"><circle cx="70" cy="70" r="${r}" fill="none" style="stroke:var(--surface2);stroke-width:12"/>
       <circle cx="70" cy="70" r="${r}" fill="none" stroke-linecap="round" transform="rotate(-90 70 70)" stroke-dasharray="${d.toFixed(1)} ${c.toFixed(1)}" style="stroke:var(--acc);stroke-width:12"/>
       <text x="70" y="72" text-anchor="middle" style="fill:var(--text);font-size:38px;font-weight:700;font-family:var(--font)">${score}</text>
-      <text x="70" y="94" text-anchor="middle" style="fill:var(--mute);font-size:11px;font-family:var(--font)">out of 100</text></svg>`;
+      <text x="70" y="94" text-anchor="middle" style="fill:var(--mute);font-size:12px;font-family:var(--font)">out of 100</text></svg>`;
   }
 
   const accepted = () => (FD.state.ui["posture.accepted"] = FD.state.ui["posture.accepted"] || {});
@@ -58,7 +58,7 @@
       <div class="t"><b><a href="#/posture/${f.id}">${esc(f.title)}</a></b>
         <small>${esc(f.area)} · ${f.count} ${f.count === 1 ? "object" : "objects"}${f.intent ? " · " + ui().intentLink(f.intent) : ""}</small>
         <div class="chips" style="margin-top:6px">${ui().pill(esc(f.attack), "info plain")}${f.refs.map((r) => `<span class="pill plain mono">${esc(r)}</span>`).join("")}${accepted()[f.id] ? ui().pill("Risk accepted", "ok") : ""}</div></div>
-      <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end"><span class="mono dim" style="font-size:11.5px">${f.id}</span>${ui().sevPill(f.sev)}</div></div>`).join("");
+      <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end"><span class="mono dim" style="font-size:12px">${f.id}</span>${ui().sevPill(f.sev)}</div></div>`).join("");
   }
 
   function detail(f) {
@@ -70,14 +70,14 @@
     return ui().card({ title: esc(f.title), sub: `${f.id} · ${esc(f.area)}`, icon: "shield", right: ui().sevPill(f.sev) }, `
       ${d.prior ? `<div style="margin-bottom:14px">${ui().banner(`<b>An earlier attempt was rolled back.</b> ${ui().flightLink("FLT-1831")} removed delegation from APP-07 on Nov 19. Auth failures for the payroll service rose 4.8% against a 2.0% limit and the change was restored automatically. This plan starts with a dry run so the payroll dependency is known first.`, "warn")}</div>` : ""}
       ${acc ? `<div style="margin-bottom:14px">${ui().banner(`<b>Risk accepted until ${acc}.</b> The finding stays open and counts in the score. It returns to the list when the date passes.`, "info")}</div>` : ""}
-      <h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Impact</h4>
+      <h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Impact</h3>
       <p style="margin-bottom:14px">${esc(f.impact)}</p>
       <div class="chips" style="margin-bottom:16px"><span class="dim" style="font-size:12px">Mapped to</span>${ui().pill(esc(f.attack), "info plain")}${f.refs.map((r) => `<span class="pill plain mono">${esc(r)}</span>`).join("")}${f.intent ? ui().intentLink(f.intent) : ""}</div>
-      <h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Affected objects (${f.count})</h4>
+      <h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Affected objects (${f.count})</h3>
       <div class="chips" style="margin-bottom:16px">${d.objects.map((o) => `<span class="pill plain mono">${esc(o)}</span>`).join("")}</div>
-      <h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Proposed change</h4>
+      <h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Proposed change</h3>
       <div class="diff" style="margin-bottom:16px">${d.diff.map(([k, l]) => `<div class="${k}" style="overflow-wrap:anywhere">${esc(l)}</div>`).join("")}</div>
-      <h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Safe rollout</h4>
+      <h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Safe rollout</h3>
       <div class="trace" style="margin-bottom:10px">${steps}</div>
       <p class="mute" style="font-size:12.5px;margin-bottom:16px">Automatic rollback if ${esc(d.gate)}. The previous value is saved and read back after a rollback.</p>
       ${drift ? `<div style="margin-bottom:14px">${ui().banner(`${ui().intentLink(f.intent)} has drift for this finding. Staging the fix uses the fix the intent proposes: <b>${esc(it.drift.fix)}</b>.`, "info")}</div>` : ""}
@@ -95,7 +95,7 @@
       return `${ui().page({ crumb: "Govern", title: "Posture", sub: "Where the directory is exposed, what it would take to fix it, and how to change it without surprises.", actions: FD.can("change") ? "" : ui().pill("Read-only view", "info") })}
         <div class="grid g-side" style="align-items:stretch">
           <section class="card hero" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap"><div style="display:flex;flex-direction:column;align-items:center;gap:6px">${ring(FD.data.metrics.health)}<span class="pill ok">Up ${FD.data.metrics.healthDelta} in 30 days</span></div>
-            <div style="flex:1;min-width:180px"><h3 style="font-size:15px;margin-bottom:6px">Posture score</h3><p class="mute" style="font-size:13px">${fs.length} open findings: ${crit} critical, ${high} high. The score weighs how exposed each area is, not how many findings it has.</p></div></section>
+            <div style="flex:1;min-width:180px"><h2 style="font-size:15px;margin-bottom:6px">Posture score</h2><p class="mute" style="font-size:13px">${fs.length} open findings: ${crit} critical, ${high} high. The score weighs how exposed each area is, not how many findings it has.</p></div></section>
           ${ui().card({ title: "Score by area", sub: "Lower is further from target", icon: "chart" }, `<div style="display:grid;gap:12px">${AREAS.map(([n, v, k]) => `<div><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;margin-bottom:5px"><span>${n}${k === "crit" ? " " + ui().pill("Critical", "crit") : k === "warn" ? " " + ui().pill("Attention", "warn") : ""}</span><b class="mono ${k === "crit" ? "crit" : k === "warn" ? "warn" : ""}">${v}</b></div>${ui().bar(v, k)}</div>`).join("")}</div>`)}
         </div>
         <div class="mt">${ui().banner(`<b>Fixing the top three raises the score from 87 to 94, about two hours of work.</b> The top three are F-101, F-102 and F-103. Each one goes through a flight with a dry run and a canary first.`, "ok", "sparkle")}</div>

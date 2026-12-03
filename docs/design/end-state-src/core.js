@@ -117,7 +117,7 @@
   /* ---------------- UI components ---------------- */
   const ui = (FD.ui = {});
   ui.page = (o) => `<div class="ph"><div>${o.crumb ? `<div class="crumb">${o.crumb}</div>` : ""}<h1>${o.title}</h1>${o.sub ? `<p>${o.sub}</p>` : ""}</div>${o.actions ? `<div class="acts">${o.actions}</div>` : ""}</div>`;
-  ui.card = (o, body) => `<section class="card ${o.cls || ""}">${o.title ? `<div class="ch">${o.icon ? `<div class="ic">${FD.icon(o.icon)}</div>` : ""}<div><h3>${o.title}</h3>${o.sub ? `<p>${o.sub}</p>` : ""}</div>${o.right ? `<div class="r">${o.right}</div>` : ""}</div>` : ""}${body}</section>`;
+  ui.card = (o, body) => `<section class="card ${o.cls || ""}">${o.title ? `<div class="ch">${o.icon ? `<div class="ic">${FD.icon(o.icon)}</div>` : ""}<div><h2>${o.title}</h2>${o.sub ? `<p>${o.sub}</p>` : ""}</div>${o.right ? `<div class="r">${o.right}</div>` : ""}</div>` : ""}${body}</section>`;
   ui.btn = (label, act, o = {}) => `<button class="btn ${o.kind || ""} ${o.sm ? "sm" : ""}" ${act ? `data-act="${act}"` : ""} ${o.arg != null ? `data-arg="${esc(o.arg)}"` : ""} ${o.go ? `data-go="${o.go}"` : ""} ${o.disabled ? "disabled" : ""} ${o.title ? `title="${esc(o.title)}"` : ""}>${o.icon ? FD.icon(o.icon) : ""}${label}</button>`;
   ui.pill = (text, kind) => `<span class="pill ${kind || ""}">${text}</span>`;
   ui.stat = (o) => `<section class="card stat"><div class="l">${o.icon ? `<span class="ic">${FD.icon(o.icon)}</span>` : ""}${o.label}</div><div class="v ${o.cls || ""}">${o.value}</div>${o.sub ? `<div class="d">${o.sub}</div>` : ""}</section>`;
@@ -132,13 +132,21 @@
   };
   ui.intentLink = (id) => (id ? `<a class="idlink" href="#/intent/${id}">${id}</a>` : "");
   ui.flightLink = (id) => `<a class="idlink" href="#/flights/${id}">${id}</a>`;
-  ui.av = (name, size) => `<span class="av" style="${size ? `width:${size}px;height:${size}px;font-size:${Math.round(size / 2.7)}px` : ""}">${FD.initials(name)}</span>`;
-  ui.table = (heads, rows, o = {}) => `<div class="tw"><table class="t"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+  ui.av = (name, size) => `<span class="av" style="${size ? `width:${size}px;height:${size}px;font-size:${Math.max(12, Math.round(size / 2.7))}px` : ""}">${FD.initials(name)}</span>`;
+  ui.table = (heads, rows, o = {}) => `<div class="tw" role="region" tabindex="0" aria-label="${o.label || "Table, scrolls sideways when narrow"}"><table class="t"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
   ui.kv = (pairs) => `<dl class="kv">${pairs.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
   ui.banner = (html, kind, icon) => `<div class="banner ${kind || ""}">${FD.icon(icon || (kind === "crit" || kind === "warn" ? "alert" : "info"))}<div>${html}</div></div>`;
   ui.bar = (pct, kind) => `<div class="bar ${kind || ""}"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>`;
-  ui.tabs = (key, items, cur) => `<div class="tabs" role="tablist">${items.map(([id, label]) => `<button role="tab" class="${id === cur ? "on" : ""}" data-act="ui.set" data-arg="${key}|${id}">${label}</button>`).join("")}</div>`;
-  ui.seg = (key, items, cur) => `<div class="seg">${items.map(([id, label]) => `<button class="${id === cur ? "on" : ""}" data-act="ui.set" data-arg="${key}|${id}">${label}</button>`).join("")}</div>`;
+  /* Tabs follow the WAI-ARIA APG tabs pattern (automatic activation). Every tab has a tabpanel; only the selected one
+     has content, because the view redraws on a change. Roving tabindex; arrow keys, Home and End are handled in the
+     keydown listener below. Pass the panel body as the fourth argument. */
+  ui.tabs = (key, items, cur, body = "") => {
+    const k = key.replace(/[^a-z0-9]+/gi, "-");
+    return `<div class="tabs" role="tablist">${items.map(([id, label]) => `<button role="tab" id="tab-${k}-${id}" class="${id === cur ? "on" : ""}" aria-selected="${id === cur}" aria-controls="tp-${k}-${id}" tabindex="${id === cur ? 0 : -1}" data-act="ui.set" data-arg="${key}|${id}">${label}</button>`).join("")}</div>` +
+      items.map(([id]) => id === cur ? `<div role="tabpanel" id="tp-${k}-${id}" aria-labelledby="tab-${k}-${id}" tabindex="0">${body}</div>` : `<div role="tabpanel" id="tp-${k}-${id}" aria-labelledby="tab-${k}-${id}" hidden></div>`).join("");
+  };
+  /* Segmented control: a labelled group of toggle buttons that expose aria-pressed. Give it a label. */
+  ui.seg = (key, items, cur, label = "") => `<div class="seg" role="group" ${label ? `aria-label="${esc(label)}"` : ""}>${items.map(([id, label2]) => `<button class="${id === cur ? "on" : ""}" aria-pressed="${id === cur}" data-act="ui.set" data-arg="${key}|${id}">${label2}</button>`).join("")}</div>`;
   ui.empty = (text) => `<div class="empty">${text}</div>`;
   ui.sevPill = (s) => ({ crit: ui.pill("Critical", "crit"), warn: ui.pill("High", "warn"), info: ui.pill("Medium", "info"), ok: ui.pill("Low", "ok") }[s] || ui.pill(s));
   const stageNames = [["draft", "Draft"], ["canary", "Canary"], ["observe", "Observe"], ["promoted", "Promoted"]];
@@ -274,7 +282,7 @@
   function topHtml() {
     const r = FD.role(); const lab = D.connectors.some((c) => c.status === "warn");
     return `<div class="brandmini"><span class="mark">${FD.icon("mark")}</span>Faithful Directory</div>
-      <button class="cmd" data-act="palette" aria-label="Search or run a command">${FD.icon("search")}<span>Search people, intents, flights — or say what you need</span><kbd>Ctrl K</kbd></button>
+      <button class="cmd" data-act="palette">${FD.icon("search")}<span>Search people, intents, flights — or say what you need</span><kbd>Ctrl K</kbd></button>
       <div class="topr">${FD.ui.syn()}<span class="envpill" title="${lab ? "lab domain replication is lagging" : "All connectors healthy"}"><span class="dot pulse" style="${lab ? "background:var(--warn)" : ""}"></span>harborview.example · 3 domains</span>
       <button class="iconbtn" title="Notifications" data-act="toast" data-arg="Notifications: 2 decisions waiting, 1 flight observing.">${FD.icon("bell")}</button>
       <button class="rolebtn" data-act="role.open" title="Switch the role this preview shows">${FD.ui.av(r.who)}<div><b>${r.who}</b><small>${r.label} ▾</small></div></button></div>`;
@@ -326,7 +334,7 @@
   function drawPalette(q) {
     const res = paletteResults(q); let g = null; palSel = Math.min(palSel, res.length - 1);
     document.getElementById("palbody").innerHTML = res.map((o, i) => `${o.g !== g ? `<div class="pg">${(g = o.g)}</div>` : ""}<button class="po ${i === palSel ? "on" : ""}" ${o.go ? `data-go="${o.go}"` : ""} data-pi="${i}">${FD.icon(o.icon)}<span>${esc(o.label)}</span><span class="r">${esc(o.r)}</span></button>`).join("") +
-      `<p class="dim" style="font-size:11.5px;padding:10px">Matching here is deterministic. An optional AI assistant (off by default) can turn free text into a proposed plan, which still goes through preview, intent and approval.</p>`;
+      `<p class="dim" style="font-size:12px;padding:10px">Matching here is deterministic. An optional AI assistant (off by default) can turn free text into a proposed plan, which still goes through preview, intent and approval.</p>`;
   }
   function openPalette() {
     ov().innerHTML = `<div class="palette" role="dialog" aria-label="Command bar"><div class="in">${FD.icon("search")}<input id="palin" placeholder="Try “I need access to the budget folder”, “INT-014”, “Marcus”, “FD-24096”" autocomplete="off"><kbd>Esc</kbd></div><div class="body" id="palbody"></div></div>`;
@@ -346,14 +354,31 @@
 
   /* ---------------- Events ---------------- */
   document.addEventListener("click", (e) => {
+    if (e.target.closest(".skip")) { e.preventDefault(); const v = document.getElementById("view"); v.focus(); v.scrollIntoView(); return; }
     const go = e.target.closest("[data-go]");
     if (go) { e.preventDefault(); closeOverlay(); document.getElementById("msheet").classList.remove("on"); FD.go(go.dataset.go); return; }
     const a = e.target.closest("[data-act]");
-    if (a && !a.disabled) { const fn = FD.actions[a.dataset.act]; if (fn) { e.preventDefault(); fn(a.dataset.arg, a, e); } else console.warn("No action", a.dataset.act); return; }
+    if (a && !a.disabled) { const fn = FD.actions[a.dataset.act]; if (fn) {
+        e.preventDefault(); const had = document.activeElement === a;
+        fn(a.dataset.arg, a, e);
+        /* The view redraws on most actions, which would drop keyboard focus. Put it back on the same control. */
+        if (had && !document.contains(a) && (document.activeElement === document.body || !document.activeElement)) {
+          const same = [...document.querySelectorAll("[data-act]")].find((x) => x.dataset.act === a.dataset.act && x.dataset.arg === a.dataset.arg);
+          if (same) same.focus();
+        }
+      } else console.warn("No action", a.dataset.act); return; }
     if (e.target.id === "overlay") closeOverlay();
     if (e.target.id === "msheet") document.getElementById("msheet").classList.remove("on");
   });
   document.addEventListener("keydown", (e) => {
+    const tab = e.target.closest && e.target.closest('[role="tab"]');
+    if (tab && !e.ctrlKey && !e.metaKey && !e.altKey && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+      const tabs = [...tab.parentElement.querySelectorAll('[role="tab"]')]; const i = tabs.indexOf(tab);
+      const next = e.key === "Home" ? tabs[0] : e.key === "End" ? tabs[tabs.length - 1] : tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+      e.preventDefault(); const id = next.id; next.click();
+      const again = document.getElementById(id); if (again) again.focus();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }
     else if (e.key === "Escape") { closeOverlay(); document.getElementById("msheet").classList.remove("on"); }
     else if (e.key === "[" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) FD.actions["nav.collapse"]();

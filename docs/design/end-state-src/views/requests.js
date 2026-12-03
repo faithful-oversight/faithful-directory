@@ -26,7 +26,7 @@
      instead of a link to it: the correlation ID and that request's steps, nothing else. */
   function scopedTrace(r) {
     const st = FD.getTrace(r.id);
-    const steps = st.length ? `<div class="trace">${st.map((e) => `<div class="tr ${e.state || ""}"><b>${esc(e.text)}</b> <span class="mono mute" style="font-size:11.5px;white-space:nowrap">${esc(e.t)}</span><small>${esc(e.sub || "")}</small></div>`).join("")}</div>` : `<p class="mute">No steps recorded yet.</p>`;
+    const steps = st.length ? `<div class="trace">${st.map((e) => `<div class="tr ${e.state || ""}"><b>${esc(e.text)}</b> <span class="mono mute" style="font-size:12px;white-space:nowrap">${esc(e.t)}</span><small>${esc(e.sub || "")}</small></div>`).join("")}</div>` : `<p class="mute">No steps recorded yet.</p>`;
     return ui.card({ title: "Trace", sub: "Every step of this request, under one correlation ID", icon: "evidence", cls: "mt", right: `<span class="mono" data-testid="trace-id">${esc(r.id)}</span>` }, steps);
   }
 
@@ -72,7 +72,7 @@
         return `<div class="li click ${sel && sel.id === r.id ? "sel" : ""}" data-go="requests/${esc(r.id)}" style="padding:10px"><div class="t"><b>${esc(p ? p.name : r.pkg)}</b><small>${esc(r.id)}${admin && scope === "all" ? " · " + esc(who.name) : ""} · ${esc(r.at)}</small></div>${statusPill(r.status)}</div>`;
       }).join("");
       const open = list.filter((r) => r.status === "pending").length;
-      const left = ui.card({ title: admin ? "Requests" : "Your requests", sub: list.length + " total · " + open + " waiting", icon: "inbox", right: admin ? ui.seg("requests.scope", [["mine", "Mine"], ["all", "Everyone"]], scope) : "" },
+      const left = ui.card({ title: admin ? "Requests" : "Your requests", sub: list.length + " total · " + open + " waiting", icon: "inbox", right: admin ? ui.seg("requests.scope", [["mine", "Mine"], ["all", "Everyone"]], scope, "Show requests") : "" },
         list.length ? `<div class="list">${rows}</div>` : ui.empty("No requests yet.<div style=\"margin-top:12px\">" + ui.btn("Ask for access", null, { go: "my", kind: "p" }) + "</div>"));
       const right = sel ? detail(sel) : ui.card({ title: "Nothing selected", icon: "inbox" }, ui.empty("Pick a request to see its timeline."));
       return ui.page({ crumb: "<b>Requests</b>", title: "Every step, in order.", sub: "Each request carries one ID from the first click to the SIEM event, so you can always see where it stands." }) +

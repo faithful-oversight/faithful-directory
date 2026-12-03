@@ -1,0 +1,9 @@
+{
+  "name": "faithful-directory-preview-a11y-tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Check-time dev tools for the end-state preview. Never shipped in the HTML.",
+  "devDependencies": {
+    "axe-core": "4.14.1"
+  }
+}

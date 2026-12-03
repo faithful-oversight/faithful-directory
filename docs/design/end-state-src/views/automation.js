@@ -34,9 +34,10 @@
   const css = `<style>
   .auto-flow{display:flex;align-items:stretch;gap:0;overflow-x:auto;padding:4px 2px 10px}
   .auto-n{flex:1 1 0;min-width:122px;border:1px solid var(--line2);border-radius:12px;background:var(--surface2);padding:10px 11px;display:flex;flex-direction:column;gap:4px;font-size:12.5px;position:relative}
-  .auto-n small{overflow-wrap:anywhere;color:var(--mute);font-size:11.5px;line-height:1.35}
+  .auto-n small{overflow-wrap:anywhere;color:var(--mute);font-size:12px;line-height:1.35}
   .auto-n b{font-size:13px;font-weight:600;line-height:1.3}
-  .auto-n .auto-k{font-size:10.5px;letter-spacing:.9px;text-transform:uppercase;color:var(--dim)}
+  .auto-n .auto-k{font-size:12px;letter-spacing:.9px;text-transform:uppercase;color:var(--dim)}
+  .auto-n.wait .auto-k{color:var(--mute)}
   .auto-n.done{border-color:color-mix(in srgb,var(--ok) 40%,transparent)}
   .auto-n.wait{border-color:color-mix(in srgb,var(--warn) 55%,transparent);background:var(--warn-soft)}
   .auto-n.next{border-style:dashed;color:var(--mute)}
@@ -66,7 +67,7 @@
       node("Step 5", "Day-1 kit", "Laptop and badge tickets", "next")
     ];
     const done = [true, true, true, true, true, false];
-    return `<div class="auto-flow" role="list" aria-label="Joiner: Manufacturing pipeline">${n.map((x, i) => x + (i < n.length - 1 ? conn(done[i]) : "")).join("")}</div>`;
+    return `<div class="auto-flow" role="group" aria-label="Joiner: Manufacturing pipeline">${n.map((x, i) => x + (i < n.length - 1 ? conn(done[i]) : "")).join("")}</div>`;
   }
 
   const paused = () => (FD.state.ui["automation.paused"] = FD.state.ui["automation.paused"] || {});
@@ -82,10 +83,10 @@
     return ui().card({ title: esc(w.name), sub: `Version ${w.ver} · <span class="mono">${w.hash}</span> · ${esc(w.trigger)}`, icon: "zap", right: statusOf(w) }, `
       ${w.note ? `<div style="margin-bottom:14px">${ui().banner(esc(w.note), "warn")}</div>` : ""}
       <div class="grid g2" style="align-items:start">
-        <div><h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Steps</h4><div class="trace">${steps}</div></div>
-        <div><h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Allowed by</h4>
+        <div><h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Steps</h3><div class="trace">${steps}</div></div>
+        <div><h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:10px">Allowed by</h3>
           <p style="margin-bottom:16px">${w.intent ? ui().intentLink(w.intent) + ` <span class="mute" style="font-size:12.5px">${esc((FD.intent(w.intent) || { sentence: "" }).sentence)}</span>` : `<span class="dim">No intent covers this workflow yet. Each run asks for approval.</span>`}</p>
-          <h4 class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Last runs</h4>${runs}</div></div>
+          <h3 class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.9px;margin-bottom:6px">Last runs</h3>${runs}</div></div>
       <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap">${ui().btn("Edit", "toast", { arg: "Opens the designer. Saving creates a new version through review.", icon: "gear", disabled: ro, title: t })}
         ${ui().btn("Test run", "toast", { arg: `Test run of “${w.name}” started on sample data. Nothing is written to the directory.`, icon: "play", disabled: ro, title: t })}
         ${ui().btn(paused()[w.id] ? "Resume" : "Pause", "automation.pause", { arg: w.id, icon: "pause", disabled: ro, title: t })}</div>`);
@@ -94,7 +95,7 @@
   FD.view("automation", {
     render() {
       const cur = WF.find((w) => w.id === FD.uiState.get("automation.sel", "joiner")) || WF[0];
-      const rows = WF.map((w) => `<tr class="click" data-act="automation.pick" data-arg="${w.id}" style="${w.id === cur.id ? "background:var(--acc-soft)" : ""}"><td><b>${esc(w.name)}</b>${w.intent ? `<div class="dim" style="font-size:11.5px">${esc(w.intent)}</div>` : ""}</td><td class="mute">${esc(w.trigger)}</td><td class="mono">${w.runs}</td><td class="mono">${okText(w)}</td><td><span class="mono" style="font-size:12px">v${w.ver} · ${w.hash}</span></td><td>${statusOf(w)}</td></tr>`);
+      const rows = WF.map((w) => `<tr class="click ${w.id === cur.id ? "sel" : ""}" data-act="automation.pick" data-arg="${w.id}"><td><b>${esc(w.name)}</b>${w.intent ? `<div class="dim" style="font-size:12px">${esc(w.intent)}</div>` : ""}</td><td class="mute">${esc(w.trigger)}</td><td class="mono">${w.runs}</td><td class="mono">${okText(w)}</td><td><span class="mono" style="font-size:12px">v${w.ver} · ${w.hash}</span></td><td>${statusOf(w)}</td></tr>`);
       return `${css}${ui().page({ crumb: "Govern", title: "Automation", sub: "Lifecycle workflows that run when HR or an admin says something has changed.", actions: ui().btn("New workflow", "toast", { arg: "Opens the designer with a blank workflow. Saving goes through review.", kind: "p", icon: "plus", disabled: !FD.can("change"), title: FD.can("change") ? "" : "Your role is read-only" }) })}
         ${ui().banner("Workflows survive restarts and wait for approvals. Each run records the definition version it used.", "info", "zap")}
         <div class="mt">${ui().card({ title: "Joiner: Manufacturing", sub: "One hire, from HR record to day 1", icon: "zap", right: `${ui().pill("Example run", "plain")}` }, pipeline())}</div>

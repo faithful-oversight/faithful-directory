@@ -22,7 +22,7 @@
         : ui.banner(`<b>The directory matches this intent.</b> Last checked 2 minutes ago against all three domains.`, "ok", "check");
       const hist = history[sel.id] || history.default;
       const body = tab === "effects" ? `<div class="list">${sel.effects.map((e) => `<div class="li"><span class="ic">${FD.icon("check")}</span><div class="t"><b style="font-weight:500">${esc(e)}</b></div></div>`).join("")}</div>`
-        : tab === "policy" ? `<p class="mute" style="font-size:12.5px;margin-bottom:10px">What this sentence compiles to. The server enforces this; the sentence is what people read and approve.</p><div class="code">${esc(sel.cedar)}</div>`
+        : tab === "policy" ? `<p class="mute" style="font-size:12.5px;margin-bottom:10px">What this sentence compiles to. The server enforces this; the sentence is what people read and approve.</p><div class="code" role="region" tabindex="0" aria-label="Compiled policy">${esc(sel.cedar)}</div>`
         : tab === "history" ? `<div class="trace">${hist.map(([v, d, who, what], i) => `<div class="tr ${i ? "" : "now"}"><b>${v}${d ? ` · ${d}` : ""}</b><small>${esc(what)}${who ? ` · ${who}` : ""}</small></div>`).join("")}</div>`
         : `<div class="list">${(usedBy[sel.id] || []).map(([t, txt]) => `<div class="li"><div class="t"><b style="font-weight:500">${esc(txt)}</b></div>${ui.trace(t)}</div>`).join("") || ui.empty("No actions under this intent in the last 30 days.")}</div>`;
       return ui.page({ crumb: "Govern › <b>Intent</b>", title: "Say what should be true.", sub: "Each intent is a sentence people can read. Faithful Directory turns it into enforced policy, checks the live directory against it, and shows every place the two disagree.",
@@ -36,7 +36,7 @@
             <p class="intent-s">${esc(sel.sentence)}</p>
             <div style="margin-top:14px">${driftBlock}</div>
           </section>
-          ${ui.card({}, ui.tabs("intent.tab", [["effects", "What it allows"], ["policy", "Compiled policy"], ["history", "Versions"], ["used", "Used by"]], tab) + body)}
+          ${ui.card({}, ui.tabs("intent.tab", [["effects", "What it allows"], ["policy", "Compiled policy"], ["history", "Versions"], ["used", "Used by"]], tab, body))}
           ${ui.banner("Every action records the intent and version that allowed it, so an auditor can see why something happened, not only that it did.", "", "info")}
         </div>
       </div>`;

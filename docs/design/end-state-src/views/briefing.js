@@ -10,14 +10,14 @@
     const y = (v) => T + (max - v) * (H - T - B) / (max - min);
     const pts = trend.map((p, i) => `${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`);
     const area = `M${x(0)},${y(0)} L${pts.join(" L")} L${x(trend.length - 1)},${y(0)} Z`;
-    const grid = [0, 20, 40, 60, 80].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" style="stroke:var(--line)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" style="fill:var(--dim);font-size:11px">${v}</text>`).join("");
-    const labels = trend.map((p, i) => `<text x="${x(i)}" y="${H - 8}" text-anchor="middle" style="fill:var(--dim);font-size:11px">${p[0]}</text>`).join("");
+    const grid = [0, 20, 40, 60, 80].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" style="stroke:var(--line)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" style="fill:var(--dim);font-size:12px">${v}</text>`).join("");
+    const labels = trend.map((p, i) => `<text x="${x(i)}" y="${H - 8}" text-anchor="middle" style="fill:var(--dim);font-size:12px">${p[0]}</text>`).join("");
     const dots = trend.map((p, i) => `<circle cx="${x(i)}" cy="${y(p[1])}" r="3.5" style="fill:var(--surface);stroke:var(--acc);stroke-width:2"/>`).join("");
     const first = trend[0], last = trend[trend.length - 1];
-    return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="br-t br-d" style="width:100%;height:auto;display:block"><title id="br-t">Identity risk score, June to November</title><desc id="br-d">The score fell from ${first[1]} in June to ${last[1]} in November. Lower is better.</desc>
+    return `<div class="tw" role="region" tabindex="0" aria-label="Risk score chart, scrolls sideways when narrow"><svg viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="br-t br-d" style="width:100%;min-width:${W}px;height:auto;display:block"><title id="br-t">Identity risk score, June to November</title><desc id="br-d">The score fell from ${first[1]} in June to ${last[1]} in November. Lower is better.</desc>
       <defs><linearGradient id="br-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--acc);stop-opacity:.35"/><stop offset="1" style="stop-color:var(--acc);stop-opacity:0"/></linearGradient></defs>
       ${grid}<path d="${area}" fill="url(#br-g)"/><polyline points="${pts.join(" ")}" fill="none" style="stroke:var(--acc);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round"/>${dots}${labels}
-      <text x="${x(5) - 6}" y="${y(36) - 12}" text-anchor="end" style="fill:var(--text);font-size:12px;font-weight:600">${last[1]} now</text></svg>`;
+      <text x="${x(5) - 6}" y="${y(36) - 12}" text-anchor="end" style="fill:var(--text);font-size:12px;font-weight:600">${last[1]} now</text></svg></div>`;
   }
 
   const risks = [
