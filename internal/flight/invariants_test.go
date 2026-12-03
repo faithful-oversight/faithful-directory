@@ -50,6 +50,19 @@ package flight
 //	    nothing pending or queued and every attempt resolved. "Recorded" means
 //	    what the sink wrote, which includes events it wrote and then failed to
 //	    acknowledge (sealed, then the response timed out).
+//	(s) a rollback request made while the holder of the flight is dead (it
+//	    stopped without releasing its lease) is carried out by the requester
+//	    itself, with no other caller: its Rollback claims the flight no later
+//	    than one interval after the dead holder's lease expires, and begins
+//	    (or finishes) the rollback, unless its caller gave up first.
+//
+// A holder can die: at any store or executor call of a top-level operation
+// the run may stop for good, with its lease still stored. Nothing it tries
+// afterwards reaches the store, the executor, the metrics source or the sink
+// (a dead process does nothing), so its lease lingers until it expires. A
+// Rollback often follows. Its wait for the lease polls on a ticker of a
+// tenth of an interval, and in the model each of those ticks moves the fake
+// clock by its period, as time would pass for a real requester.
 //
 // The executor in the model honors the fencing token: a call from a run whose
 // epoch is older than the stored one is refused, as the Executor contract
@@ -97,6 +110,7 @@ type faultCfg struct {
 	metFuture, jump, sinkSlow, outage                  float64
 	takeover, late, pause, undoStuck                   float64
 	saveDelay, sealLost, completionErr, abortErr       float64
+	die                                                float64
 }
 
 func drawFaults(rng *rand.Rand) faultCfg {
@@ -112,6 +126,7 @@ func drawFaults(rng *rand.Rand) faultCfg {
 		metFuture: p(0.05), jump: p(0.5), sinkSlow: p(0.4), outage: p(0.15),
 		takeover: p(0.02), late: p(1), pause: p(0.15), undoStuck: p(0.06),
 		saveDelay: p(0.12), sealLost: p(0.10), completionErr: p(0.6), abortErr: p(0.7),
+		die: p(0.03),
 	}
 }
 
@@ -167,6 +182,10 @@ type invModel struct {
 
 	backlog bool    // while set, completions and aborts fail slowly (the churn op)
 	lat     latency // the running top-level operation's audit waits (m, n)
+
+	dead     map[claim]bool // claims of runs that died without releasing (s)
+	died     bool           // the current top-level operation's run died
+	canceled bool           // the countdown canceled a context during the current top-level operation
 }
 
 // latency measures, for the running top-level operation, how long it waited
@@ -174,7 +193,8 @@ type invModel struct {
 // rollback progress (a rollback marker, an undo, the flight stopped).
 type latency struct {
 	active, sampled, progressed bool
-	claimed                     bool // the operation wrote its own claim
+	claimed                     bool      // the operation wrote its own claim
+	claimAt                     time.Time // when the store wrote that claim
 	preSample, preRB, doneWait  time.Duration
 }
 
@@ -220,6 +240,7 @@ func (m *invModel) tick() {
 		m.countdown--
 		if m.countdown == 0 && m.cancel != nil {
 			m.cancel()
+			m.canceled = true // the top-level operation's, or a nested one's (then it was overtaken)
 		}
 	}
 }
@@ -341,12 +362,18 @@ func (s *invStore) Load(ctx context.Context, id string) (*Flight, error) {
 		return nil, err
 	}
 	s.m.hook(ctx)
+	if err := s.m.gone(ctx); err != nil {
+		return nil, err
+	}
 	return s.Store.Load(ctx, id)
 }
 
 func (s *invStore) Save(ctx context.Context, f *Flight, pre Precondition) error {
 	if err := s.fault(); err != nil {
 		s.m.note("save FAILED")
+		return err
+	}
+	if err := s.m.gone(ctx); err != nil {
 		return err
 	}
 	if f.LeaseToken != "" {
@@ -376,6 +403,9 @@ func (s *invStore) Save(ctx context.Context, f *Flight, pre Precondition) error 
 	// Another runner getting in between the check and the write: the
 	// revision check must catch it.
 	s.m.hook(ctx)
+	if err := s.m.gone(ctx); err != nil {
+		return err
+	}
 	// The write is judged at the instant the store makes it, under its lock:
 	// the instant its precondition was checked, or, for a write the store did
 	// not need the time for, the model's clock under the lock. (A straggling
@@ -413,8 +443,8 @@ func current(token string, epoch int64, cur *Flight, at time.Time) bool {
 func (m *invModel) auditSave(c claim, claimed bool, cur, f *Flight, at time.Time) {
 	if f.LeaseToken != "" && f.LeaseEpoch == cur.LeaseEpoch+1 {
 		m.mu.Lock()
-		if m.lat.active && m.depth == 0 {
-			m.lat.claimed = true
+		if m.lat.active && m.depth == 0 && !m.lat.claimed {
+			m.lat.claimed, m.lat.claimAt = true, at
 		}
 		m.mu.Unlock()
 	}
@@ -464,6 +494,9 @@ type invExec struct{ m *invModel }
 
 func (x invExec) Apply(ctx context.Context, s Step) error {
 	m := x.m
+	if err := m.gone(ctx); err != nil {
+		return err
+	}
 	m.tick()
 	m.mu.Lock()
 	ok := m.applyOK[s.ID] > m.applyCall[s.ID]
@@ -485,6 +518,9 @@ func (x invExec) Apply(ctx context.Context, s Step) error {
 	// Whatever happens between the runner's last check and the effect is the
 	// hazard window that only the executor's fencing can close.
 	m.hook(ctx)
+	if err := m.gone(ctx); err != nil {
+		return err
+	}
 	if m.fenced(ctx) {
 		cover("executor refused a stale run")
 		return errors.New("fenced: stale epoch")
@@ -503,9 +539,15 @@ func (x invExec) Apply(ctx context.Context, s Step) error {
 
 func (x invExec) Rollback(ctx context.Context, s Step) error {
 	m := x.m
+	if err := m.gone(ctx); err != nil {
+		return err
+	}
 	m.markProgress()
 	m.tick()
 	m.hook(ctx)
+	if err := m.gone(ctx); err != nil {
+		return err
+	}
 	if m.fenced(ctx) {
 		cover("executor refused a stale run")
 		return errors.New("fenced: stale epoch")
@@ -527,11 +569,17 @@ func (x invExec) Rollback(ctx context.Context, s Step) error {
 
 func (x invExec) Verify(ctx context.Context, s Step) (bool, error) {
 	m := x.m
+	if err := m.gone(ctx); err != nil {
+		return false, err
+	}
 	if f, err := m.mem.Load(context.WithoutCancel(ctx), m.id); err == nil && f.Rollback != nil {
 		m.markProgress() // a rollback's read-back
 	}
 	m.tick()
 	m.hook(ctx)
+	if err := m.gone(ctx); err != nil {
+		return false, err
+	}
 	if m.roll(m.cfg.verifyErr) {
 		return false, errors.New("read-back failed")
 	}
@@ -546,6 +594,9 @@ type invMetrics struct{ m *invModel }
 
 func (x invMetrics) Samples(ctx context.Context, _ []string) ([]Sample, error) {
 	m := x.m
+	if err := m.gone(ctx); err != nil {
+		return nil, err
+	}
 	m.tick()
 	now := m.clk.Now()
 	m.note("metrics read begin")
@@ -621,6 +672,9 @@ func (m *invModel) ledgerOf(id string, fn func(*ledger)) {
 
 func (x invSink) emit(ctx context.Context, ev Event) error {
 	m := x.m
+	if err := m.gone(ctx); err != nil {
+		return err
+	}
 	m.tick()
 	m.note("emit %s begin (deadline in %v)", ev.Type, func() time.Duration { d, _ := ctx.Deadline(); return time.Until(d).Round(time.Millisecond) }())
 	defer m.note("emit %s end", ev.Type)
@@ -718,9 +772,9 @@ func (x invSink) emit(ctx context.Context, ev Event) error {
 func newInvModel(seed int64) (*invModel, error) {
 	m := &invModel{seed: seed, rng: rand.New(rand.NewSource(seed)), clk: newClock(), mem: NewMemoryStore(), id: "FLT-1842",
 		truth: map[string]bool{}, applyCall: map[string]int{}, applyOK: map[string]int{}, release: make(chan struct{}),
-		seen: map[claim]bool{}, led: map[string]*ledger{}}
+		seen: map[claim]bool{}, led: map[string]*ledger{}, dead: map[claim]bool{}}
 	m.cfg = drawFaults(m.rng)
-	eng, err := NewEngine(allowAll, m.clk, invSink{m})
+	eng, err := NewEngine(allowAll, invClock{m.clk}, invSink{m})
 	if err != nil {
 		return nil, err
 	}
@@ -768,6 +822,9 @@ func (m *invModel) step() {
 		m.nextFlight()
 	}
 	op := m.pickOp()
+	if f := m.snapshot(context.Background()); f.LeaseToken != "" && m.clk.Now().Before(f.LeaseExpires) && m.intn(2) == 0 {
+		op = "rollback" // a holder died (or failed to release): an operator steps in
+	}
 	if m.roll(1) && m.intn(100) < int(m.cfg.jump*100) {
 		m.clk.Advance(time.Duration(m.intn(int(4 * invLease))))
 	}
@@ -775,6 +832,7 @@ func (m *invModel) step() {
 	m.mu.Lock()
 	m.outage = m.rng.Float64() < m.cfg.outage
 	m.tookOver, m.paused, m.hooksLeft = false, false, 0
+	m.died, m.canceled = false, false
 	if m.cfg.takeover > 0 {
 		m.hooksLeft = 1 + m.rng.Intn(2)
 	}
@@ -789,6 +847,7 @@ func (m *invModel) step() {
 	m.mu.Unlock()
 	m.lateActions(ctx)
 	pre := m.snapshot(ctx)
+	began := m.clk.Now()
 	m.mu.Lock()
 	m.lat = latency{active: true}
 	m.mu.Unlock()
@@ -799,12 +858,47 @@ func (m *invModel) step() {
 	lat := m.lat
 	m.lat = latency{}
 	overtaken := m.tookOver || m.paused
+	died, canceled := m.died, m.canceled
+	if died {
+		m.paused = true // check treats the dead run like an overtaken one
+	}
 	m.mu.Unlock()
 	m.trace = append(m.trace, fmt.Sprintf("%s -> %q %v", op, out, err))
-	if !overtaken {
+	if !overtaken && !died {
 		m.checkLatency(op, pre, lat, err)
+		m.checkDeadHolder(op, pre, began, lat, canceled, err)
 	}
 	m.check(ctx, op, pre, out, err)
+}
+
+// checkDeadHolder asserts (s): a Rollback that began while the flight was
+// held by a run that is gone (its lease stored and unexpired, but no
+// operation running) claims the flight itself, no later than one interval
+// after that lease expires, and begins or finishes the rollback, unless its
+// caller gave up first or the store failed it.
+func (m *invModel) checkDeadHolder(op string, pre *Flight, began time.Time, lat latency, canceled bool, err error) {
+	if op != "rollback" || pre.LeaseToken == "" || !began.Before(pre.LeaseExpires) || pre.Stage.Terminal() ||
+		pre.Stage == StageDraft && (!pre.OneStep || len(pre.Applied) == 0) {
+		return
+	}
+	cover("rollback requested while the holder is dead")
+	if m.storeFaults.Load() > 0 || canceled && !lat.claimed {
+		return
+	}
+	bound := pre.LeaseExpires.Add(invInterval)
+	switch {
+	case !lat.claimed:
+		m.fail("(s) the holder %s/%d is dead and the requester never claimed the flight (lease expired at %v): %v",
+			pre.LeaseToken, pre.LeaseEpoch, pre.LeaseExpires.Sub(t0), err)
+	case lat.claimAt.After(bound):
+		m.fail("(s) the requester claimed the dead holder's flight at %v, after the bound %v", lat.claimAt.Sub(t0), bound.Sub(t0))
+	case !lat.progressed:
+		m.fail("(s) the requester claimed the dead holder's flight and did not carry the rollback out: %v", err)
+	case errors.Is(err, ErrLeased):
+		m.fail("(s) the requester carried the rollback out but reported the lease held: %v", err)
+	default:
+		cover("dead holder's request carried out by the requester")
+	}
 }
 
 // checkLatency asserts (m) and (n): an operation that monitors begins with
@@ -941,6 +1035,7 @@ func bare(ctx context.Context) context.Context {
 // an operation. The interrupted run then continues with a claim that is no
 // longer current.
 func (m *invModel) hook(ctx context.Context) {
+	m.maybeDie(ctx)
 	m.mu.Lock()
 	ok := m.depth == 0 && m.hooksLeft > 0 && m.faultsOn && m.rng.Float64() < m.cfg.takeover
 	if ok {
@@ -960,6 +1055,70 @@ func (m *invModel) hook(ctx context.Context) {
 		m.lateActionsLocked(ctx)
 	}
 }
+
+// errDead is what every collaborator answers a run that has died.
+var errDead = errors.New("the calling process is gone")
+
+// maybeDie lets the running top-level operation's run die here, now and
+// then: from this call on, nothing it does reaches a collaborator (see gone),
+// so it never renews or releases its lease.
+func (m *invModel) maybeDie(ctx context.Context) {
+	c, ok := claimFrom(ctx)
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	die := m.depth == 0 && m.faultsOn && !m.dead[c] && m.rng.Float64() < m.cfg.die
+	if die {
+		m.dead[c], m.died = true, true
+	}
+	m.mu.Unlock()
+	if die {
+		m.note("holder %s/%d died", c.token, c.epoch)
+		cover("holder died without releasing")
+	}
+}
+
+// gone refuses every call of a run that has died.
+func (m *invModel) gone(ctx context.Context) error {
+	c, ok := claimFrom(ctx)
+	if !ok {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.dead[c] {
+		return errDead
+	}
+	return nil
+}
+
+// invClock is the model's fake clock, except that a ticker shorter than an
+// interval (the requester's poll while it waits for a lease) moves the clock
+// by its period at every tick, as time passes for a real requester. The
+// watch ticker keeps the fake clock's behavior (it does not move time).
+type invClock struct{ *fakeClock }
+
+func (c invClock) NewTicker(d time.Duration) Ticker {
+	if d >= invInterval {
+		return c.fakeClock.NewTicker(d)
+	}
+	return advTicker{c.fakeClock, d}
+}
+
+type advTicker struct {
+	clk *fakeClock
+	d   time.Duration
+}
+
+func (t advTicker) C() <-chan time.Time {
+	t.clk.Advance(t.d)
+	ch := make(chan time.Time)
+	close(ch)
+	return ch
+}
+
+func (advTicker) Stop() {}
 
 // nestedOp runs one operation of a random runner inside another's call.
 func (m *invModel) nestedOp(ctx context.Context, op string) {
@@ -1003,7 +1162,9 @@ func (m *invModel) lateActionsLocked(ctx context.Context) {
 	m.mu.Lock()
 	old := make([]claim, 0, len(m.seen))
 	for c := range m.seen {
-		old = append(old, c)
+		if !m.dead[c] { // a dead run does nothing, late or not
+			old = append(old, c)
+		}
 	}
 	m.mu.Unlock()
 	slices.SortFunc(old, func(a, b claim) int {

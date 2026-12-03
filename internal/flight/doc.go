@@ -62,7 +62,8 @@
 // a hung source is "unknown" for that tick, never a stall; an outstanding read
 // is not repeated. An operator Rollback while another run holds the flight
 // records a rollback request, which that run carries out within one tick or
-// step (see "Rollback requests").
+// step, or, if that run has died, the requester carries out itself once the
+// dead lease expires (see "Rollback requests").
 //
 // # Audit outages and stale data
 //
@@ -291,6 +292,8 @@
 // the flight as a request (PreemptBy and PreemptReason, through a
 // revision-checked write, after the Policy allowed the actor). The rule for
 // its lifetime: a request is never cleared until it has been carried out.
+// Error text names a lease's holder by its owner and epoch only; the random
+// half of the token is never shown (FD-PR1-G3s-04).
 //
 //   - Every run that holds the flight carries a recorded request out itself,
 //     in the requester's name: before anything else it does (Start, Promote,
@@ -302,22 +305,64 @@
 //   - The request is cleared only by the write that carries it out (the
 //     rollback marker, or the move to RolledBack or Failed), or replaced by a
 //     newer request. A claim does not clear it, and neither does the end of
-//     the requester's wait: Rollback waits up to two intervals for the lease
-//     and then returns ErrLeased (the request stands and will be carried out)
-//     or ErrRollbackPending (the holder has begun it), and a repeated call
-//     for a request that was carried out returns nil.
+//     the requester's wait.
+//   - The requester does not depend on the holder being alive. Rollback
+//     waits for the lease, polling every tenth of an interval, for as long
+//     as the request stands (following the holder's renewals) and at least
+//     two intervals. A live holder carries the request out at its next check.
+//     A holder that died stops renewing, so its lease ends at the
+//     LeaseExpires it last stored; from then on claim succeeds, and Rollback
+//     claims the flight and carries the request out itself. A holder that
+//     began the rollback and then died is waited out the same way, and the
+//     requester finishes the rollback; one that began it and has renewed
+//     since is alive, and after two intervals Rollback leaves it to finish.
 //   - While a request is recorded, no forward move is committed: like a
 //     hold, it refuses every transition except a safety move
 //     (ErrRollbackRequested), also for a run that checked just before the
 //     request was written, because the request moves the revision.
 //
+// The bound. Let E be the LeaseExpires a dead holder last stored. E is at
+// most LeaseTTL after the holder's last renewal, which came before the
+// request was recorded at R, so E <= R + LeaseTTL. Rollback claims the flight
+// at its first poll at or after E, no later than E + Interval/10 once the
+// store answers (store errors are retried until E + Interval), and the
+// rollback is the first work it does under that claim (the marker write, or
+// the next undo of a rollback already begun), ahead of the audit replay. Thus,
+// with no other caller, the rollback of a flight whose holder died begins
+// within LeaseTTL + Interval of the request, and the flight is RolledBack as
+// soon as the undo and its read-back succeed. NewRunner requires Interval <=
+// LeaseTTL/3, so a dead holder's lease can outlive two intervals by most of a
+// LeaseTTL: it is this wait, not a fixed one, that makes the bound hold. The
+// bound assumes the runners sharing a store share LeaseTTL. The wait follows
+// any one stored expiry for at most LeaseTTL + Interval from when it first
+// saw it (its writer was alive when it wrote it, so a dead holder's expiry
+// is always reached first); a renewal seen starts that limit again. A lease
+// further out (forged, or from a runner with a longer lease) is therefore
+// not waited out, and a live holder that keeps renewing without acting is
+// followed only while it renews.
+//
+// What Rollback returns: nil once the request was carried out to RolledBack
+// (also on a repeated call for a request already carried out);
+// ErrRollbackPending if a live holder has begun the rollback and is still
+// undoing when the wait ends, or if this call's own undo or read-back
+// failed; and ErrLeased, with the request still recorded, only if the
+// caller's context ended first (the error wraps the context's error too).
+// Three other ends leave the request recorded as well: a store that keeps
+// failing past E + Interval (its error is returned), a lease that outlasts
+// the limit above (ErrLeased), and a test clock that never moves (the wait
+// gives up after a fixed number of polls at one instant). A request left so is carried out by the next run that claims
+// the flight, whoever calls it. Rollback never withdraws a request.
+//
 // The earlier rule cleared a request whose wait timed out, so that a stale
 // request could not linger and stop a later watch. That dropped operators'
 // requests (FD-PR1-G2-01). A request that outlives its caller is now carried
 // out instead: rolling back is always safe, so a late or stale request can
-// cost a promotion, never safety. A request with an unusable actor or reason
-// is carried out under the runner's name or a generic reason rather than left
-// to block the flight.
+// cost a promotion, never safety. The rule after that still left a request
+// with no executor when the holder had died, since a dead holder's lease
+// always outlived the requester's two-interval wait (FD-PR1-G3s-03); the
+// requester now waits the lease out and carries the request out itself. A
+// request with an unusable actor or reason is carried out under the runner's
+// name or a generic reason rather than left to block the flight.
 //
 // # Threat-relevant behavior
 //

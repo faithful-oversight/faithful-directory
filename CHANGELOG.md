@@ -32,6 +32,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- `Rollback` now carries out a standing rollback request itself when the lease holder has died: it waits for the dead lease to expire and claims the flight, so the rollback begins within `LeaseTTL + Interval` of the request. Before, it gave up after two intervals and the change stayed applied until an unrelated run. The fault model has a new invariant (s) for this (review finding G3s-03).
+- `ErrLeased` text names the holder's owner and epoch, never its full token (review finding G3s-04).
 - Readiness checks run at most once at a time each, at most eight together, and a check stuck past `readiness_timeout` reports not ready at once instead of starting another run (review finding R7-02).
 - Every server audit delivery is bounded by the new `audit.record_timeout` (`FD_AUDIT_RECORD_TIMEOUT`, default 5s). A sink that ignores cancellation is abandoned after a short grace and later deliveries fail fast until it returns. Start-up refuses to start when its events cannot be recorded in time, shutdown stays within `server.shutdown_timeout`, and an unrecorded stop event makes `Serve` return `ErrStopNotRecorded`. TLS reload events no longer delay the handshake (review finding R7-03).
 - A request timeout now returns the same JSON error body as other errors, with its `request_id` and `correlation_id` (review finding G-FE-44).

@@ -152,6 +152,16 @@ func claimFrom(ctx context.Context) (claim, bool) {
 // the system's random source.
 func newToken(owner string) string { return owner + "#" + rand.Text() }
 
+// tokenOwner is the readable half of a claim token, the owner, for error
+// text. The random half is never shown: it is what makes the claim
+// unguessable, so it stays in the store (FD-PR1-G3s-04).
+func tokenOwner(tok string) string {
+	if i := strings.LastIndexByte(tok, '#'); i >= 0 {
+		return tok[:i]
+	}
+	return "another run"
+}
+
 // matches reports whether f carries this claim: the same token written at the
 // same epoch.
 func (c claim) matches(f *Flight) bool {
@@ -240,7 +250,7 @@ func (r *Runner) claim(ctx context.Context, id string) (context.Context, func() 
 	_, err := r.mutate(ctx, id, writeAs{}, func(f *Flight) error {
 		now := r.cfg.Engine.clock.Now()
 		if f.LeaseToken != "" && now.Before(f.LeaseExpires) {
-			return fmt.Errorf("%w: held by %s until %s", ErrLeased, f.LeaseToken, f.LeaseExpires.Format(time.RFC3339))
+			return fmt.Errorf("%w: held by %s (epoch %d) until %s", ErrLeased, tokenOwner(f.LeaseToken), f.LeaseEpoch, f.LeaseExpires.Format(time.RFC3339))
 		}
 		if f.LeaseEpoch == math.MaxInt64 {
 			return fmt.Errorf("%w: lease epoch exhausted", ErrInvalid)
@@ -1425,14 +1435,18 @@ func (r *Runner) verifyRollback(ctx context.Context, id string) (sinkErr, err er
 //
 // If another run holds the lease, the operator's request is authorized and
 // recorded on the flight through a revision-checked write (PreemptBy), and
-// the call waits up to two intervals for the lease. The holder carries the
-// request out itself at its next check (each watch tick, each step boundary,
-// between replayed audit events), so the rollback begins within about one
-// interval whether or not this call is still waiting. The request is never
-// dropped: if the wait ends first, the call returns ErrLeased (the request
-// stays recorded for the holder) or ErrRollbackPending (the holder has begun
-// it); see "Rollback requests" in the package documentation. A repeated call
-// for a request that was carried out returns nil.
+// the call waits for the lease. A live holder carries the request out itself
+// at its next check (each watch tick, each step boundary, between replayed
+// audit events). A holder that died stops renewing: once its lease has
+// expired this call claims the flight and carries the request out itself, so
+// the rollback begins within LeaseTTL + Interval of the request with no
+// other caller (see "Rollback requests" in the package documentation for the
+// bound). It returns nil once the request was carried out to RolledBack,
+// ErrRollbackPending if a live holder has begun the rollback and is still
+// undoing when the call stops waiting (or this call's own undo failed), and
+// ErrLeased (the request stays recorded) if the caller's context ended first,
+// or in the rarer ends that "Rollback requests" lists. The request is never
+// withdrawn.
 func (r *Runner) Rollback(ctx context.Context, id, actor, reason string) error {
 	lctx, release, err := r.claim(ctx, id)
 	if errors.Is(err, ErrLeased) {
@@ -1449,10 +1463,6 @@ func (r *Runner) Rollback(ctx context.Context, id, actor, reason string) error {
 	_, perr := r.replay(lctx, id, true)
 	return errors.Join(rerr, perr)
 }
-
-// preemptSpinLimit bounds the wait for runs on a clock that does not advance
-// by itself (tests); with a real clock the two-interval deadline ends it first.
-const preemptSpinLimit = 5000
 
 func (r *Runner) preempt(ctx context.Context, id, actor, reason string) (context.Context, func() error, error) {
 	f, err := r.load(ctx, id)
@@ -1496,7 +1506,7 @@ func (r *Runner) requestStanding(ctx context.Context, id, actor, reason string, 
 	case f.Rollback != nil && !f.Stage.Terminal():
 		return fmt.Errorf("%w: the lease holder is rolling the flight back (requested by %s)", ErrRollbackPending, f.Rollback.Actor)
 	case f.PreemptBy != "":
-		return fmt.Errorf("%w: rollback request by %s recorded; the lease holder carries it out at its next check", waitErr, f.PreemptBy)
+		return fmt.Errorf("%w: rollback request by %s recorded; the lease holder, or the next run to claim the flight, carries it out", waitErr, f.PreemptBy)
 	default:
 		return waitErr
 	}
@@ -1511,27 +1521,104 @@ func requestCarriedOut(f *Flight, actor, reason string) bool {
 	return f.Stage == StageRolledBack && f.RollbackVerified && f.Rollback != nil && f.Rollback.Actor == actor && f.Rollback.Reason == reason
 }
 
-func (r *Runner) waitForLease(ctx context.Context, id string) (context.Context, func() error, error) {
-	deadline := r.cfg.Engine.clock.Now().Add(2 * r.cfg.Interval)
-	tk := r.cfg.Engine.clock.NewTicker(max(r.cfg.Interval/10, time.Millisecond))
-	defer tk.Stop()
-	for range preemptSpinLimit {
-		lctx, release, err := r.claim(ctx, id)
-		if !errors.Is(err, ErrLeased) {
-			return lctx, release, err
+// preemptSpinLimit ends the wait on a clock that does not advance by itself
+// (tests): after this many polls in a row at which the clock has not moved,
+// the wait counts as given up. With a real clock it never binds.
+const preemptSpinLimit = 5000
+
+// leaseWait is the state of a requester's wait for the lease (waitForLease).
+type leaseWait struct {
+	interval, ttl time.Duration
+	floor         time.Time // the wait lasts at least until here (two intervals)
+	seen          time.Time // the lease expiry last seen stored
+	limit         time.Time // LeaseTTL + Interval after that expiry was first seen
+	deadline      time.Time // until the lease ends plus one interval, between floor and limit
+	begunAt       time.Time // the lease expiry when the holder was first seen rolling back
+}
+
+// keepWaiting decides, from the stored flight f at now, whether the
+// requester keeps waiting for the lease. While the request stands, the wait
+// follows the holder's lease: a live holder carries the request out within a
+// tick or step, and a dead one stops renewing, so its lease expires and the
+// requester claims the flight. Once the holder has begun the rollback and
+// renewed its lease since (it is alive and undoing), the wait ends after the
+// floor with ErrRollbackPending; a holder that began it and died is waited
+// out the same way as a standing request, and the requester finishes it.
+func (w *leaseWait) keepWaiting(f *Flight, now time.Time) bool {
+	switch {
+	case f.Stage.Terminal():
+		return false // carried out, or ended otherwise: the caller classifies
+	case f.Rollback != nil:
+		if w.begunAt.IsZero() {
+			w.begunAt = f.LeaseExpires
 		}
-		if !r.cfg.Engine.clock.Now().Before(deadline) {
+		if f.LeaseExpires.After(w.begunAt) && !now.Before(w.floor) {
+			return false
+		}
+	case f.PreemptBy == "":
+		return false // nothing stands (it cannot be cleared otherwise; see invariant p)
+	}
+	if !f.LeaseExpires.Equal(w.seen) {
+		// A renewal (or the first look): whoever wrote this expiry was alive
+		// when it did, so it cannot lie more than LeaseTTL after now unless
+		// it was forged or comes from a runner with a longer lease. Such a
+		// lease is followed for LeaseTTL + Interval and no further; the
+		// request then stays for its holder.
+		w.seen, w.limit = f.LeaseExpires, now.Add(w.ttl+w.interval)
+	}
+	w.deadline = f.LeaseExpires.Add(w.interval)
+	if w.deadline.Before(w.floor) {
+		w.deadline = w.floor
+	}
+	if w.deadline.After(w.limit) {
+		w.deadline = w.limit
+	}
+	return now.Before(w.deadline)
+}
+
+// waitForLease waits, on behalf of the rollback request just recorded, for
+// the run that holds the flight, and claims the flight as soon as its lease
+// is free: when the holder released it, or when the lease expired because the
+// holder stopped renewing (it died). The requester then carries the request
+// out itself. The bound is in "Rollback requests". The wait ends early only
+// when the caller's context ends (or the clock stalls, in tests), when the
+// request was carried out or the flight ended, or when a live holder is
+// rolling the flight back; a store error is retried until the deadline.
+func (r *Runner) waitForLease(ctx context.Context, id string) (context.Context, func() error, error) {
+	clk := r.cfg.Engine.clock
+	start := clk.Now()
+	w := &leaseWait{interval: r.cfg.Interval, ttl: r.cfg.LeaseTTL, floor: start.Add(2 * r.cfg.Interval)}
+	w.deadline = w.floor
+	tk := clk.NewTicker(max(r.cfg.Interval/10, time.Millisecond))
+	defer tk.Stop()
+	last, stalls := start, 0
+	for {
+		lctx, release, err := r.claim(ctx, id)
+		if err == nil {
+			return lctx, release, nil
+		}
+		now := clk.Now()
+		if f, lerr := r.load(ctx, id); lerr == nil && !w.keepWaiting(f, now) || !now.Before(w.deadline) {
 			return ctx, nil, err
+		}
+		if now.After(last) {
+			last, stalls = now, 0
+		}
+		stalls++
+		if stalls > preemptSpinLimit {
+			return ctx, nil, err
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return ctx, nil, fmt.Errorf("%w: %w", ErrLeased, cerr)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx, nil, ctx.Err()
+			return ctx, nil, fmt.Errorf("%w: %w", ErrLeased, ctx.Err())
 		case <-tk.C():
 			runtime.Gosched()
 			time.Sleep(20 * time.Microsecond)
 		}
 	}
-	return ctx, nil, ErrLeased
 }
 
 func (r *Runner) rollback(ctx context.Context, id, actor, reason string) error {
