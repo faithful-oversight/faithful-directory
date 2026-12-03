@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.gz binary
+*.zip binary
+go.sum linguist-generated=true
+*.cdx.json linguist-generated=true
+tools/requirements/*.txt linguist-generated=true
+*.sh text eol=lf
+Makefile text eol=lf

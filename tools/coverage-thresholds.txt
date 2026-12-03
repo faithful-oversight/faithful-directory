@@ -1,0 +1,18 @@
+# Statement coverage gate for `go test` (ADR 0012, phase-0 plan).
+# `fdlint coverage` reads this file. Each package must meet the longest matching
+# prefix below; "default" applies to everything else.
+#   <package-prefix> <percent>   minimum for that package and the ones beneath it
+#   exclude <package-prefix>     not measured (generated code only; say why in the PR)
+# Lowering a number or adding an exclude is a change to the gate: do it in its own
+# pull request, and explain why.
+default 90
+
+internal/audit 95
+internal/config 95
+internal/correlation 95
+internal/flight 95
+internal/flightaudit 95
+internal/intent 95
+internal/ldapx 95
+internal/logging 95
+internal/server 95

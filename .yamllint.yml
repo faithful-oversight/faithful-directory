@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+# SPDX-License-Identifier: Apache-2.0
+extends: default
+
+ignore: |
+  .vale/styles/
+  node_modules/
+  web/node_modules/
+  dist/
+  build/
+
+rules:
+  document-start: disable
+  line-length:
+    max: 140
+  truthy:
+    allowed-values: ["true", "false"]
+    check-keys: false
+  comments:
+    min-spaces-from-content: 1
+  comments-indentation: enable
+  indentation:
+    spaces: 2
+    indent-sequences: true

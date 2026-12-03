@@ -1,0 +1,39 @@
+{
+  "node_id": "fd-node-1",
+  "server": {
+    "listen": "0.0.0.0:8443",
+    "allowed_hosts": ["fd.example.com"],
+    "read_header_timeout": "10s",
+    "read_timeout": "30s",
+    "write_timeout": "60s",
+    "idle_timeout": "120s",
+    "request_timeout": "30s",
+    "readiness_timeout": "2s",
+    "shutdown_timeout": "30s",
+    "max_header_bytes": 16384,
+    "max_body_bytes": 1048576
+  },
+  "tls": {
+    "cert_file": "/etc/faithful-directory/tls/server.crt",
+    "key_file": "/etc/faithful-directory/tls/server.key",
+    "min_version": "1.2",
+    "reload_interval": "30s"
+  },
+  "rate_limit": {
+    "enabled": true,
+    "requests_per_second": 5,
+    "burst": 20,
+    "max_clients": 10000,
+    "idle_ttl": "10m"
+  },
+  "logging": {
+    "level": "info"
+  },
+  "audit": {
+    "allow_non_durable": false,
+    "record_timeout": "5s"
+  },
+  "secrets": {
+    "trusted_dirs": ["/var/run/secrets", "/etc/faithful-directory"]
+  }
+}

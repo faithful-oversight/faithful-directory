@@ -1,0 +1,34 @@
+# Every entry that may exist in the tools directory (~/.local/share/faithful-directory).
+# scripts/verify_tools_dir.sh fails on anything else. The directory is placed first
+# on PATH, so a stray "git" or "sha256sum" here would shadow the real one.
+#
+# bin   <name>   an entry directly in the bin/ directory
+# root  <name>   an entry directly beside bin/ (virtual environments)
+bin .installed
+bin .assets
+bin actionlint
+bin codespell
+bin cosign
+bin cyclonedx-gomod
+bin fd-python
+bin gitleaks
+bin golangci-lint
+bin gremlins
+bin govulncheck
+bin hadolint
+bin kubeconform
+bin lychee
+bin osv-scanner
+bin pymarkdown
+bin pysemgrep
+bin reuse
+bin scorecard
+bin semgrep
+bin shellcheck
+bin trivy
+bin vale
+bin yamllint
+bin zizmor
+root bin
+root venv-lint
+root venv-semgrep

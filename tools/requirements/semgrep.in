@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Semgrep is large, so it has its own environment and is installed only by the
+# jobs that run it. semgrep.txt holds the full set with hashes.
+semgrep

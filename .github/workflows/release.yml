@@ -1,0 +1,230 @@
+name: Release
+
+# Run manually from the Actions tab on main: Actions, Release, Run workflow, and
+# give the version (X.Y.Z). Like every workflow here, it does nothing unless the
+# repository variable FD_CI_ENABLED is "true". See docs/engineering/pipeline.md and
+# docs/releasing.md.
+#
+# The workflow ends with a DRAFT GitHub release. Reviewing and publishing the draft
+# is a deliberate manual step.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, X.Y.Z (no leading v)
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  preflight:
+    name: Preflight (version, changelog, tag, CI green)
+    if: vars.FD_CI_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # read the CI workflow runs for the release commit
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      # Whether this release is public, read from the repository itself.
+      public: ${{ steps.visibility.outputs.public }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Read the repository's real visibility
+        # Public releases are signed with cosign and get provenance. Later jobs use
+        # this step's answer, never a variable.
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: scripts/check_visibility.sh "$REPO"
+      - uses: ./.github/actions/setup
+        with:
+          go: "false"
+          pytools: lint
+      - name: Check version, changelog, and tag
+        id: check
+        env:
+          # The version reaches the script as an environment variable, never interpolated into it.
+          FD_VERSION: ${{ inputs.version }}
+          FD_NOTES_FILE: ${{ runner.temp }}/notes.md
+        run: |
+          set -euo pipefail
+          scripts/check.sh release-preflight
+          echo "version=${FD_VERSION#v}" >> "$GITHUB_OUTPUT"
+      - name: Require the latest CI run on this commit to be green, waiting for one in progress
+        # The latest completed ci.yml run for exactly this commit on main must have
+        # succeeded, and no newer run may be failing or unfinished. An older success
+        # never counts. Pull request and merge queue runs are ignored. See
+        # scripts/check_ci_runs.py and its tests.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: python3 -I -B scripts/check_ci_runs.py --repo "$REPO" --sha "$SHA" --wait 1200
+
+  checks:
+    name: Full check suite
+    needs: preflight
+    if: vars.FD_CI_ENABLED == 'true'
+    permissions:
+      contents: read
+      pull-requests: read # needed by the reused CI workflow's pull request job
+    uses: ./.github/workflows/ci.yml
+
+  test-macos:
+    name: Test (macOS)
+    # macOS minutes cost ten times Linux minutes on private repositories, so macOS
+    # runs once per release, here, and nowhere else.
+    needs: preflight
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          go-cache: "false"
+      - run: scripts/check.sh test-portable
+
+  build:
+    name: Build reproducible artifacts, SBOM and checksums
+    needs: [preflight, checks, test-macos]
+    if: vars.FD_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          go-cache: "false" # release bytes never come from a restored cache
+          tools: cyclonedx-gomod
+          pytools: lint
+      - name: Build twice, compare, write the SBOM and SHA256SUMS
+        # These are the bytes every later job publishes. Nothing is rebuilt.
+        env:
+          FD_VERSION: ${{ needs.preflight.outputs.version }}
+          FD_NOTES_FILE: ${{ runner.temp }}/release-notes.md
+        run: |
+          set -euo pipefail
+          scripts/check.sh package
+          scripts/check.sh release-preflight
+          cp "$FD_NOTES_FILE" release-notes.md
+          test -s dist/SHA256SUMS
+          test -s release-notes.md
+          scripts/verify_artifacts.sh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/
+            release-notes.md
+          if-no-files-found: error
+
+  sign:
+    name: Sign SHA256SUMS with cosign (public repositories)
+    needs: [preflight, build]
+    # Keyless signing writes to the public Sigstore transparency log, so it runs
+    # only when the repository is public. Until then the release carries SHA256SUMS
+    # only. Build provenance (SLSA) is planned for the same switch; see
+    # docs/engineering/pipeline.md, "Deferred until public".
+    if: vars.FD_CI_ENABLED == 'true' && needs.preflight.outputs.public == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # keyless signing: the workflow's OIDC identity becomes the certificate
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Verify the downloaded files against SHA256SUMS
+        run: scripts/verify_artifacts.sh release/dist
+      - uses: ./.github/actions/setup
+        with:
+          go: "false"
+          tools: cosign
+      - name: Sign and verify
+        env:
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          cd release/dist
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/${REPO}/.github/workflows/release.yml@${REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signature
+          path: release/dist/SHA256SUMS.sigstore.json
+          if-no-files-found: error
+
+  github-draft:
+    name: Stage the draft GitHub release
+    needs: [preflight, build, sign]
+    # Runs after signing, or when signing is skipped because the repository is private.
+    if: >-
+      always() && vars.FD_CI_ENABLED == 'true' && needs.build.result == 'success'
+      && (needs.sign.result == 'success'
+      || (needs.sign.result == 'skipped' && needs.preflight.outputs.public != 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the draft release and upload assets
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.sign.result == 'success'
+        with:
+          name: signature
+          path: signature
+      - name: Verify the downloaded files against SHA256SUMS
+        run: scripts/verify_artifacts.sh release/dist
+      - name: Create or resume the draft and upload missing assets
+        # Existing assets must match these bytes; anything else stops the release.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          assets=(release/dist/*)
+          if [[ -d signature ]]; then assets+=(signature/*); fi
+          python3 -I scripts/publish_release.py stage --repo "$REPO" --tag "v${VERSION}" \
+            --target "$SHA" --notes release/release-notes.md "${assets[@]}"

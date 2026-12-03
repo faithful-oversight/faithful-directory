@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# gitleaks ignore list: exact fingerprints (commit:file:rule:line) only.
+#
+# Every entry below is a SYNTHETIC test fixture or review text, not a credential. Each
+# was opened and checked by a person on 2026-11-24:
+#   - internal/audit/secretscan_test.go, internal/audit/review_round2_test.go and
+#     internal/logging/logging_test.go (commits cf47f30, 20b3ca8): invented strings that
+#     prove the redactor and secret scanner work (a dummy base64 "password", a truncated
+#     example PEM header, a JWT whose signature is the word "planted").
+#   - docs/reviews/2026-11-24-security-review-round-2.md and ...-round-3.md (commits
+#     d81e0b1, 9dd0848): review text quoting those same samples.
+# They remain in git history, which cannot be rewritten. The current files no longer
+# contain them, or build them at runtime.
+#
+# Do not add wildcards, paths, rules or anything unverified. A new finding must be fixed
+# (remove the secret, rotate it if it was real), not listed here.
+20b3ca84dbecb9ed6a85da162feb333dc5fe6431:internal/logging/logging_test.go:generic-api-key:510
+9dd08483c643a9dc547f451fe4ebcd2d898c324d:docs/reviews/2026-11-24-security-review-round-3.md:private-key:151
+cf47f30e42e962185eac74ba27dd1c578ff1c3c7:internal/audit/review_round2_test.go:generic-api-key:660
+cf47f30e42e962185eac74ba27dd1c578ff1c3c7:internal/audit/review_round2_test.go:private-key:674
+cf47f30e42e962185eac74ba27dd1c578ff1c3c7:internal/audit/review_round2_test.go:private-key:701
+cf47f30e42e962185eac74ba27dd1c578ff1c3c7:internal/audit/secretscan_test.go:generic-api-key:227
+d81e0b16eac5fffd869f89ee7170cf3dc59c1819:docs/reviews/2026-11-24-security-review-round-2.md:generic-api-key:143
+# 2026-11-26: synthetic non-secret ("tokenizer=" + placeholder) in a negative test; the source now assembles it at run time.
+5e64f7825f22ad2ebc96e3ee14e7df292cc9a67c:internal/audit/review_round3_test.go:generic-api-key:1089
