@@ -33,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - First hosted CI run findings: Semgrep flagged an AWS-key-like example group name in three documents (now described instead of quoted), Trivy flagged the PEM header in a Gitleaks allowlist regex (now written so it no longer forms a header), and OSV flagged `opentelemetry-api` 1.37.0 in the Semgrep tool environment (upgraded to 1.45.3 with Semgrep 1.188.0).
+- `tools/osv-scanner.toml`: six advisories in `mcp` 1.29.0 and `wcmatch` 8.5.2, which Semgrep 1.188.0 pins in its own tool environment, are skipped with reasons until 2027-03-03 (Filip, 2026-12-03).
 - `RepairTruncatedTail` reads backward in 64 KiB blocks instead of loading the whole ledger, and refuses (with `ErrCorrupt`, removing nothing) an unterminated suffix longer than one record, which a crash cannot leave (review finding R7-04).
 - Checkpoint notes count toward `MaxUnanchored`; a note that would pass it is refused with `ErrCheckpointOverdue`, so notes can no longer grow the unanchored tail without limit (review finding G3s-01).
 - A retired signing key is valid only within its bounds: `TrustedKeyBounds` (`LastSeq`, `NotAfter`) when set, otherwise only before the current key's first checkpoint. A checkpoint outside them fails with `checkpoint_key_retired`. `fdirctl` key lists accept `last-seq=N` and `not-after=RFC3339` (review finding G3s-02).

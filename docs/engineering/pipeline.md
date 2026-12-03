@@ -565,3 +565,9 @@ rewritten, so these stay. Never add wildcards, whole files or rules. A new findi
 rotated, if it was real), not listed. Tests in `scripts/tests/test_install.py` prove a new
 real-looking secret still fails, that the same synthetic text in a new place still fails, and
 that every entry is an exact fingerprint.
+
+## OSV ignore list
+
+`tools/osv-scanner.toml` lists known vulnerabilities that OSV-Scanner may skip. `scripts/check.sh osv` always passes it with `--config`. Each entry needs a reason and an `effectiveUntil` date; once that date passes, the entry stops applying and the scan fails again. Add an entry only with the owner's recorded approval, and remove it as soon as the fixed version can be installed.
+
+The current entries (approved by Filip on 2026-12-03, expiring 2027-03-03) are six advisories in `mcp` 1.29.0 and `wcmatch` 8.5.2. Both come only from the Semgrep tool environment (`tools/requirements/semgrep.txt`), not from Faithful Directory. Semgrep 1.188.0 pins them, so no fixed version can be installed with it. The pipeline never runs `semgrep mcp`. When Semgrep releases a version with newer pins, recompile `semgrep.txt` and delete the entries.

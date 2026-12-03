@@ -337,7 +337,7 @@ stage_gitleaks() {
 stage_osv() {
   need osv-scanner || return "$NEED_RC"
   need_host api.osv.dev || return "$NEED_RC"
-  local -a args=(scan source --lockfile go.mod)
+  local -a args=(scan source --config tools/osv-scanner.toml --lockfile go.mod)
   [[ -f web/package-lock.json ]] && args+=(--lockfile web/package-lock.json)
   args+=(--lockfile requirements.txt:tools/requirements/lint.txt)
   args+=(--lockfile requirements.txt:tools/requirements/semgrep.txt)

@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Known vulnerabilities that OSV-Scanner may skip, approved by Filip on
+# 2026-12-03. Each entry has a reason and an expiry; an expired entry fails the
+# scan again. Every change to this file is reviewed like code. Remove an entry as
+# soon as the fix can be installed.
+#
+# All entries are in dependencies of the Semgrep tool environment
+# (tools/requirements/semgrep.txt), not in Faithful Directory. Semgrep 1.188.0,
+# the latest release on 2026-12-03, pins mcp 1.29.0 and wcmatch 8.x, so the fixed
+# versions cannot be installed alongside it. Semgrep runs only in CI and on
+# developer machines, over this repository's own source. The pipeline never runs
+# `semgrep mcp`, the only command that uses the mcp package.
+
+[[IgnoredVulns]]
+id = "GHSA-5h93-6whr-6q8j"
+effectiveUntil = 2027-03-03
+reason = "mcp 1.29.0 is pinned by Semgrep 1.188.0; the pipeline never runs semgrep mcp"
+
+[[IgnoredVulns]]
+id = "GHSA-84m7-p3x7-pcfv"
+effectiveUntil = 2027-03-03
+reason = "mcp 1.29.0 is pinned by Semgrep 1.188.0; the pipeline never runs semgrep mcp"
+
+[[IgnoredVulns]]
+id = "GHSA-qx49-fqc8-xw99"
+effectiveUntil = 2027-03-03
+reason = "mcp 1.29.0 is pinned by Semgrep 1.188.0; the pipeline never runs semgrep mcp"
+
+[[IgnoredVulns]]
+id = "GHSA-rwrf-2pqf-9j8j"
+effectiveUntil = 2027-03-03
+reason = "mcp 1.29.0 is pinned by Semgrep 1.188.0; the pipeline never runs semgrep mcp"
+
+[[IgnoredVulns]]
+id = "GHSA-w4fh-qvv9-3v23"
+effectiveUntil = 2027-03-03
+reason = "mcp 1.29.0 is pinned by Semgrep 1.188.0; the pipeline never runs semgrep mcp"
+
+[[IgnoredVulns]]
+id = "GHSA-53pm-wgxf-c6qf"
+effectiveUntil = 2027-03-03
+reason = "wcmatch 8.5.2 is pinned by Semgrep 1.188.0; Semgrep matches paths from this repository's own configuration"
