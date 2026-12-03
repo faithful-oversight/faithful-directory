@@ -428,9 +428,12 @@ func TestFileStoreClosedAndCanceled(t *testing.T) {
 		t.Errorf("read after close: %v", err)
 	}
 	// A file removed from under the store is a read error, not an empty ledger.
+	// Windows refuses to remove a file that the store holds open, so the case
+	// can only be built where removal succeeds.
 	st2, _ := OpenFileStore(filepath.Join(t.TempDir(), "x"), filepath.Join(t.TempDir(), "y"))
-	_ = os.Remove(st2.eventsPath)
-	if err := st2.ReadEvents(t.Context(), func(Event) error { return nil }); err == nil {
+	if err := os.Remove(st2.eventsPath); err != nil {
+		t.Logf("cannot remove an open file on %s (%v); missing-file case not built", runtime.GOOS, err)
+	} else if err := st2.ReadEvents(t.Context(), func(Event) error { return nil }); err == nil {
 		t.Error("missing file read as empty")
 	}
 	_ = st2.Close()
