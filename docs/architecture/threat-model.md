@@ -1,6 +1,6 @@
 # Faithful Directory: threat model (STRIDE, v0.1 draft)
 
-- Status: **[DRAFTED]** 2026-11-21. Design-level; it will be redone per component once code exists.
+- Status: **[DRAFTED]** 2026-11-21. Design-level; it will be redone per component once code exists. A Phase 0 section (2026-12-03) records what the current code mitigates.
 - Scope: the system in [architecture.md](overview.md): faithful-directory server, web UI, PostgreSQL, secrets store, fdir-agent, connector plugins, update channel, AI assist.
 
 ## Assets, highest value first
@@ -48,6 +48,20 @@
 | E2 | Elevation of privilege | Help desk agent escalates via a group that grants administrator rights | Cedar policy blocks changes to objects whose effective access reaches Tier 0/1; graph computes reachability, not just direct membership | Graph staleness between reconciliations |
 | E3 | Elevation of privilege | Prompt injection through a directory field makes the AI propose a harmful change | Field content passed as quoted data; proposal validated against schema and the user's own permissions; preview and approval unchanged | A user who approves without reading |
 | E4 | Elevation of privilege | Self-approval or collusion | Separation-of-duties rules; two-person rule for selected action classes; approvals logged | Two colluding approvers |
+
+## Phase 0: what the code mitigates today, and what remains
+
+Added 2026-12-03 after the final reviews of pull request #1. The table above is the design. This section records what the Phase 0 code actually does. Phase 0 has no directory connection, no executor, no sign-in and no durable store (see [limitations](../limitations.md)), so most threats above have no code yet.
+
+| Threat | Phase 0 mitigation in code | Residual risk | Closed by |
+|---|---|---|---|
+| T2 (ledger edited) | Hash chain, Ed25519 signed checkpoints, retired keys valid only for their own range, offline `fdirctl audit verify`, `MaxUnanchored` fails appends closed when too many events follow the last checkpoint | `RequireTrustedHead` is off by default, so an attacker who rewrites the ledger file can also rewrite its head. One ledger must have one writer. | Phase 1 gates: trusted head required, single-writer design |
+| T4 (injection) | `internal/ldapx` escapes every filter value and DN component, refuses empty assertions, and fails closed (`ErrAmbiguousComparison`) when names differ only in non-ASCII characters | No LDAP client yet, so the escaping is untested against a real domain controller | Phase 1 domain-controller test (R4-1, R5-6) |
+| R1 (repudiation) | Every flight operation writes an attempt event before the change and a completion or abort after, keyed by a stable attempt ID; events not delivered are retried by the next operation | The server does not yet write its own events to the ledger; with `audit.allow_non_durable` set, they go to the log only | Phase 1 gate: durable audit sink |
+| I2 (secrets in logs) | Central redaction in `internal/logging` and the audit normalizer, fuzz-tested; content is transformed, never used to refuse an event | Patterns outside the redaction set | Ongoing: add patterns as found |
+| D2 (bad change breaks sign-in) | Flight runner: fenced writes (owner token and epoch), lease budget, rollback requests never dropped and blocking forward moves, rollback of a dead holder's flight after its lease expires | No executor honors `FencingToken` yet, and the in-memory store is the only store that evaluates `Precondition` atomically | Phase 1 gates: executor fencing, preconditions in the transaction |
+| D3 (resource exhaustion) | Bounded request sizes, timeouts on readiness checks and audit writes, bounded reads when the ledger repairs a truncated tail | Load at production scale is untested | Phase 1 load tests |
+| T3 (malicious update) | Release pipeline: pinned actions, checksum-verified tools, reproducible builds, a draft that is published by hand, keyless signing once public | Private releases carry `SHA256SUMS` only; no SLSA provenance or TUF yet | Going public; ADR 0011 |
 
 ## Security requirements carried into the roadmap
 

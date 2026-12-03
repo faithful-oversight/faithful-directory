@@ -20,6 +20,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Shared correlation ID and traceparent rule (`internal/correlation`).
 - Retention profiles for audit events.
 - Repository policy and governance files: license, notice, contribution, security, conduct, support, agent rules, issue and pull request templates, and REUSE annotations.
+- `docs/limitations.md` (what Phase 0 does not do, and the Phase 1 gates) and `docs/releasing.md` (release steps, verification, and the 60-day rule for scheduled workflows on public repositories).
+- Threat model section on what the Phase 0 code mitigates and the residual risks.
 
 ### Security
 
