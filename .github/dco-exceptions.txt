@@ -16,3 +16,12 @@
 82254b23bc4058c996c32bbc010bef1a418885a7 # fix(logging,config): redact before decoding; trusted secret dirs (R3-1); approved Filip 2026-11-26, PR #1
 39824dea0d71577aba5e8814c2b9b3bf4d20fc0e # ci: clean PATH for tools check, stricter symlinks, gitleaks ignore (R3-14); approved Filip 2026-11-26, PR #1
 b9109d980ece3034641a0daee5ff8af2f7a19b8d # fix(audit): escape instead of refuse; checked privacy claims (R3-3..R3-17); approved Filip 2026-11-26, PR #1
+#
+# Approval: Filip, 2026-12-04. The squash commits of PR #1 and PR #2 into
+# integration/v1 carry Claude's sign-off from the pull request body, but GitHub
+# made them with Filip as author, so the author has no matching trailer. Their
+# content passed the DCO check in those pull requests. From 2026-12-04, GitHub's
+# "require sign-off on web-based commits" setting adds the merger's own sign-off
+# to every squash merge. Recorded in docs/reviews/2026-12-03-reviews-pr2.md.
+6d1a5be765ed22327d7a981abffa78ea8639e25c # feat: phase 0 foundation (#1), squash commit; approved Filip 2026-12-04
+26597c0119e27434e9a8918a25b5297d6bb72111 # chore: prepare the repository for public release (#2), squash commit; approved Filip 2026-12-04
