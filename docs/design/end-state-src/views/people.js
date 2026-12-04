@@ -78,7 +78,7 @@
         const fill = isBad ? "var(--crit-soft)" : isDash ? "var(--info-soft)" : isP ? "var(--acc-soft)" : "var(--surface2)";
         const lines = wrap(n, 22); const lh = 15; const y0 = P_.y + NH / 2 - ((lines.length - 1) * lh) / 2 + 4;
         nodes += `<g><title>${esc(n)}</title><rect x="${P_.x}" y="${P_.y}" width="${W}" height="${NH}" rx="9" style="fill:${fill};stroke:${stroke};stroke-width:${isBad || isP ? 1.8 : 1};${isDash ? "stroke-dasharray:5 4" : ""}"/>` +
-          lines.map((l, i) => `<text x="${P_.x + W / 2}" y="${y0 + i * lh}" text-anchor="middle" style="fill:var(--text);font-size:13.5px;font-weight:${isP ? 650 : 500}">${esc(l)}</text>`).join("") + `</g>`;
+          lines.map((l, i) => `<text x="${P_.x + W / 2}" y="${y0 + i * lh}" text-anchor="middle" style="fill:var(--text);font-size:13.5px;font-weight:${isP ? 600 : 400}">${esc(l)}</text>`).join("") + `</g>`;
       });
     });
     return `<div class="tw" role="region" tabindex="0" aria-label="Effective access graph, scrolls sideways when narrow"><svg viewBox="0 0 786 ${H}" role="img" aria-label="Effective access graph for ${esc(p.name)}" style="width:100%;min-width:786px;height:auto;display:block;font-family:var(--font)">${edges}${nodes}</svg></div>`;
@@ -110,7 +110,7 @@
     const accts = (p.accounts || []).map((a) => ui().pill(esc(a), "info")).join(" ");
     const all = ["AD", "Okta", "Entra"].filter((k) => !(p.accounts || []).some((a) => a.startsWith(k)));
     return `<div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">${ui().av(p.name, 54)}
-      <div style="flex:1;min-width:200px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><h2 style="font-size:20px;letter-spacing:-.3px;font-weight:650">${esc(p.name)}</h2>${tierPill(p.tier)}${statusPill(p.status)}</div>
+      <div style="flex:1;min-width:200px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><h2 style="font-size:20px;letter-spacing:-.3px;font-weight:600">${esc(p.name)}</h2>${tierPill(p.tier)}${statusPill(p.status)}</div>
         <div class="mute" style="margin-top:2px">${esc(p.title)}</div>
         <div style="display:flex;gap:6px 16px;flex-wrap:wrap;margin-top:8px">${chip("Dept", esc(p.dept))}${chip("Site", esc(p.site))}${chip("Manager", mgr ? (FD.data.people.some((x) => x.id === mgr.id) ? `<a href="#/people/${mgr.id}">${esc(mgr.name)}</a>` : esc(mgr.name)) : esc(p.manager))}${chip("MFA", esc(p.mfa))}</div></div></div>
       <div style="margin-top:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="dim" style="font-size:12px;text-transform:uppercase;letter-spacing:.8px">Linked accounts</span>${accts}

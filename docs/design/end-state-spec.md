@@ -1,6 +1,6 @@
 # Faithful Directory — end-state UX specification (v1 draft)
 
-- Status: **[DRAFTED]** 2026-11-22 by Claude. The [end-state preview](faithful-directory-end-state.html) is the visual form of this document; if they disagree, the preview wins until Filip confirms. The preview's Inter and indigo styling is not the final brand: Filip decided on 2026-12-03 that the preview will be aligned to the live Faithful Oversight brand in a follow-up pull request.
+- Status: **[DRAFTED]** 2026-11-22 by Claude. The [end-state preview](faithful-directory-end-state.html) is the visual form of this document; if they disagree, the preview wins until Filip confirms.
 - Inputs: Filip's decisions F1–F4 (planning README in the workspace repository), the [multi-model review](multi-model-review.md), and the earlier concepts.
 - Goal (Filip): settle the end state visually, so phase 0 knows what to build toward. Everything here is the 1.0 target unless marked **later**.
 
@@ -33,7 +33,7 @@ The preview has a "View as" switch to show each role. In the product this is not
 
 - One navigation component with four dock positions: **left** (default), top, right, bottom. Left and right can **collapse** to an icon rail (keyboard: `[`). Top and bottom show the sections in a horizontal bar, with extras under "More".
 - On phones (under 760 px wide) navigation is always a bottom tab bar with the role's four main sections plus "More".
-- Settings → Appearance holds the dock position, collapse, theme (dark or light), accent (Indigo, Teal, Faithful Oversight Brass) and density. These are saved per user on the server, so they follow the person.
+- Settings → Appearance holds the dock position, collapse, theme (dark or light) and density. The accent is always Faithful Oversight brass; there is no accent choice. These are saved per user on the server, so they follow the person.
 - Header: product mark, environment and health indicator, global search and command bar (`Ctrl K` / `⌘K`), notifications, role and profile menu.
 
 ### Sections and who sees them
@@ -78,7 +78,7 @@ The preview has a "View as" switch to show each role. In the product this is not
 | **Certificates** | Inventory with issuer, expiry, renewal mode; renewals appear as flights | Renew now |
 | **Connectors** | AD domains, Okta, Entra, HR, ITSM, verification providers; status, last sync, permissions they hold | Test, re-sync, view permissions |
 | **SIEM delivery** | Destinations with health and backlog; sample OCSF event for the current trace | Retry, pause, add destination |
-| **Settings** | Appearance (navigation dock, collapse, theme, accent, density); for admins: system settings entry points | Save |
+| **Settings** | Appearance (navigation dock, collapse, theme, density); for admins: system settings entry points | Save |
 
 ## 5. The walkthrough the preview must prove
 
@@ -92,12 +92,12 @@ All data is synthetic and labeled as such.
 
 ## 6. Visual language
 
-- Dark theme default, light theme available. Surfaces are quiet; color is reserved for state.
-- Accents: Indigo (default, from the ChatGPT concept), Teal (from Shomer), Brass (Faithful Oversight brand). State colors: green ok, amber attention, red critical, blue information. Color never carries meaning alone; every state also has a word or icon.
-- Type: Inter for text, JetBrains Mono for IDs and code. Large, plain page titles in the Grok style ("Nothing changes all at once.") with a short explanatory line.
+- The preview follows the Faithful Oversight brand, using the same tokens as the live site. Dark theme (the default) sits on ink surfaces (`#0E1A22`, `#16242E`, `#1B2B36`) with paper text (`#F6F4EE`), mist for secondary text (`#C4CCD0`, `#9AA7AE`) and brass-bright (`#D4AC5C`) as the accent. Light theme sits on paper surfaces (`#F6F4EE`, `#ECE8DD`) with ink text, slate for secondary text (`#44545D`) and brass-ink (`#7A5A1C`) for accent text and thin lines, so they meet AA. Surfaces are quiet; color is reserved for state.
+- Accent: brass only. The earlier Indigo and Teal options are gone, because the brand has one accent and a second hue would need its own contrast checks. State colors: green ok, orange attention, red critical, blue information, each tuned for ink and for paper. Color never carries meaning alone; every state also has a word or icon.
+- Type: Fraunces for page titles, headings and the product name; Source Sans 3 for text; IBM Plex Mono for IDs and code. All three are SIL OFL 1.1 and are embedded in the preview file, so it makes no network request. Large, plain page titles in the Grok style ("Nothing changes all at once.") with a short explanatory line.
 - Status graphics from Shomer (rings, topology, chains, gate bars) used sparingly.
 - Accessibility target WCAG 2.2 AA: contrast, focus rings, keyboard access for everything, reduced-motion support.
-- The preview enforces it: `end-state-src/contrast.py` checks every theme and accent token pair (text 4.5:1, control borders and focus ring 3:1), and `check.py` runs axe-core (serious or critical fails) at 390px and 1366px, light and dark, for every role and view. Text is at least 12px, icon buttons are 44px at phone width, tabs follow the APG pattern, segmented controls are labelled `aria-pressed` groups, and a skip link comes first. axe-core (MPL-2.0) is a pinned check-time tool in `end-state-src/a11y/` and is never bundled into the shipped HTML.
+- The preview enforces it: `end-state-src/contrast.py` checks every token pair in both themes (text 4.5:1, control borders and focus ring 3:1), and `check.py` runs axe-core (serious or critical fails) at 390px and 1366px, light and dark, for every role and view. Text is at least 12px, icon buttons are 44px at phone width, tabs follow the APG pattern, segmented controls are labelled `aria-pressed` groups, and a skip link comes first. axe-core (MPL-2.0) is a pinned check-time tool in `end-state-src/a11y/` and is never bundled into the shipped HTML.
 
 ## 7. Voice
 

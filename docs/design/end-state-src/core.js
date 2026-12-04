@@ -60,7 +60,7 @@
 
   /* ---------------- Preferences (per user; server-side in the product) ---------------- */
   const PREF_KEY = "fd-preview-prefs";
-  const defaults = { dock: "left", collapsed: false, theme: "dark", accent: "indigo", density: "comfortable" };
+  const defaults = { dock: "left", collapsed: false, theme: "dark", density: "comfortable" };
   function loadPrefs() { try { return Object.assign({}, defaults, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch (e) { return Object.assign({}, defaults); } }
   function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(FD.state.prefs)); } catch (e) { /* storage unavailable: keep in memory */ } }
 
@@ -255,7 +255,7 @@
   /* ---------------- Shell ---------------- */
   function applyPrefs() {
     const p = FD.state.prefs; const b = document.body;
-    b.className = `dock-${p.dock} theme-${p.theme} accent-${p.accent} density-${p.density} ${p.collapsed && (p.dock === "left" || p.dock === "right") ? "nav-collapsed" : ""}`;
+    b.className = `dock-${p.dock} theme-${p.theme} density-${p.density} ${p.collapsed && (p.dock === "left" || p.dock === "right") ? "nav-collapsed" : ""}`;
   }
   function navHtml() {
     const cfg = FD.roleCfg[FD.state.role]; let grp = null; let out = "";

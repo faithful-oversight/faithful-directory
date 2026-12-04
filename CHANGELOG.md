@@ -79,6 +79,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- The end-state preview follows the Faithful Oversight brand: ink and paper surfaces, brass as the only accent, and Fraunces, Source Sans 3 and IBM Plex Mono embedded from the website's fonts (SIL OFL 1.1, annotated in `REUSE.toml`). Contrast and axe checks pass in both themes at 390 and 1366 px (review findings G-FE-48 and G-FE-50; Filip, 2026-12-03).
 - Pull requests target `main` directly and merge through the merge queue; `integration/v1` is retired, because squash merges into `main` did not share history with it (Filip, 2026-12-04). Dependabot targets `main` again.
 - The Windows tests run on pull requests and in the merge queue once the repository is public, so a Windows-only failure is caught before the merge. A private repository still skips them there, and the aggregate requires them unless the visibility is exactly private.
 - Public text states Phase 0 as it is: the README lead describes the 1.0 target, CI and Windows statements are current, and the limitations page covers the Windows file store (no lock, directory sync or Unix file checks), unenforced retention and legal hold, and unverified control identifiers. `SECURITY.md` names no supported release, states aims instead of promises, and adds research rules. The audit events target design and the requirements matrix are marked as the plan, standards link to their publishers, and non-affiliation notices are added (reviews of PR #2).

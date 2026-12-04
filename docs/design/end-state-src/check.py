@@ -6,7 +6,7 @@
   - text below 12px, an icon button below 44px at 390px, a heading level that jumps, tabs that do not follow the APG
     keyboard pattern, or a skip link that is not first, visible on focus and effective.
 It runs every role x view (plus detail routes, every tab, and the open command bar / role switcher / More sheet) at
-390px and 1366px, in dark and light, and every accent on the admin views.
+390px and 1366px, in dark and light.
 
 axe-core is a check-time dev tool only (MPL-2.0). It is installed from the pinned a11y/package-lock.json with
 `npm ci --ignore-scripts` in a11y/, injected from node_modules, and never bundled into the shipped HTML.
@@ -24,7 +24,6 @@ AXE_JS = here / "a11y" / "node_modules" / "axe-core" / "axe.min.js"
 BLOCKING = {"serious", "critical"}
 VIEWPORTS = [(390, 844), (1366, 768)]
 THEMES = contrast.THEMES
-ACCENTS = contrast.ACCENTS
 
 
 def missing(msg):
@@ -140,7 +139,7 @@ with sync_playwright() as p:
         if pg.evaluate("location.hash") != hash0: errors.append(f"{w}px: skip link changed the route")
         roles = pg.evaluate("Object.keys(FD.roleCfg)")
         for theme in THEMES:
-            pg.evaluate(f"FD.state.prefs.theme='{theme}'; FD.state.prefs.accent='indigo'")
+            pg.evaluate(f"FD.state.prefs.theme='{theme}'")
             for role in roles:
                 pg.evaluate(f"FD.state.role='{role}'")
                 views = pg.evaluate(f"FD.roleCfg['{role}'].views.concat(['settings'])")
@@ -162,13 +161,7 @@ with sync_playwright() as p:
                 pg.evaluate(js); pg.wait_for_timeout(60)
                 audit(pg, f"{w}px/{theme}/admin {name}")
                 pg.keyboard.press("Escape")
-        # Every accent on the admin views, both themes (indigo is covered above).
-        if w == VIEWPORTS[-1][0]:
-            for accent in ("teal", "brass"):
-                for theme in THEMES:
-                    pg.evaluate(f"FD.state.prefs.theme='{theme}'; FD.state.prefs.accent='{accent}'; FD.state.role='admin'")
-                    for v in pg.evaluate("FD.roleCfg.admin.views.concat(['settings'])"): audit_view(pg, f"{w}px/{theme}/{accent}/admin", v, tabs=False)
-        pg.evaluate("FD.state.prefs.theme='dark'; FD.state.prefs.accent='indigo'")
+        pg.evaluate("FD.state.prefs.theme='dark'")
         if first:
             first = False
             # Roles without the Evidence workspace must get a scoped trace, never a dead link to it.
@@ -201,7 +194,7 @@ with sync_playwright() as p:
         pg.close()
     b.close()
 
-# Design-token contrast: every theme x accent.
+# Design-token contrast: every theme.
 rows, fails = contrast.run(here / "base.css")
 errors += [f"token contrast {f}" for f in fails]
 # One line per distinct problem, with how many contexts (viewport/theme/role/view) hit it.

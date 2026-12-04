@@ -1,4 +1,4 @@
-/* Settings — appearance (navigation docking, theme, accent, density) and profile */
+/* Settings — appearance (navigation docking, theme, density) and profile */
 (function () {
   const FD = window.FD, ui = FD.ui, esc = FD.esc;
 
@@ -8,7 +8,6 @@
   }
   const opt = (key, val, label, cur, pic) => `<button class="roleopt ${cur === val ? "on" : ""}" data-act="pref" data-arg="${key}|${val}" aria-pressed="${cur === val}" style="flex-direction:column;align-items:flex-start;gap:8px;min-width:110px">${pic || ""}<b>${label}</b></button>`;
   const sg = (key, val, label, cur, extra = "") => `<button class="${cur === val ? "on" : ""}" data-act="pref" data-arg="${key}|${val}" aria-pressed="${cur === val}" ${extra}>${label}</button>`;
-  const sw = (c) => `<span style="width:16px;height:16px;border-radius:50%;background:${c};display:inline-block"></span>`;
 
   FD.view("settings", {
     render(s) {
@@ -22,17 +21,15 @@
             <div style="display:flex;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap"><span id="set-collapse">Collapse to icons</span>
               <div class="seg" role="group" aria-labelledby="set-collapse">${sg("collapsed", "false", "Expanded", !p.collapsed, side ? "" : "disabled")}${sg("collapsed", "true", "Icons only", !!p.collapsed, side ? "" : "disabled")}</div>
               <span class="mute" style="font-size:12.5px">${side ? "Shortcut: press <kbd>[</kbd>" : "Available when docked left or right"}</span></div>`)}
-          ${ui.card({ title: "Theme and accent", icon: "sun" },
+          ${ui.card({ title: "Theme and density", icon: "sun" },
             `<fieldset class="field"><legend>Theme</legend><div class="seg">${sg("theme", "dark", "Dark", p.theme)}${sg("theme", "light", "Light", p.theme)}</div></fieldset>
-             <fieldset class="field" style="margin-top:14px"><legend>Accent</legend><div style="display:flex;gap:10px;flex-wrap:wrap">
-              ${opt("accent", "indigo", "Indigo", p.accent, sw("#8b7bff"))}${opt("accent", "teal", "Teal", p.accent, sw("#2fd6b8"))}${opt("accent", "brass", "Faithful Oversight brass", p.accent, sw("#d4ac5c"))}</div></fieldset>
              <fieldset class="field" style="margin-top:14px"><legend>Density</legend><div class="seg">${sg("density", "comfortable", "Comfortable", p.density)}${sg("density", "compact", "Compact", p.density)}</div></fieldset>
-             <p class="mute" style="font-size:12.5px;margin-top:14px">Status colors never carry meaning alone; every state also has a word or icon. Motion follows your system's reduced-motion setting.</p>`)}
+             <p class="mute" style="font-size:12.5px;margin-top:14px">The accent is always Faithful Oversight brass. Status colors never carry meaning alone; every state also has a word or icon. Motion follows your system's reduced-motion setting.</p>`)}
         </div>
         <div class="grid" style="gap:var(--gap);align-content:start">
           ${ui.card({ title: "You", icon: "user" }, `<div style="display:flex;gap:12px;align-items:center;margin-bottom:12px">${ui.av(FD.role().who, 44)}<div><b>${esc(FD.role().who)}</b><div class="mute" style="font-size:13px">${esc(FD.role().label)} · ${esc(FD.role().hint)}</div></div></div>` +
             ui.kv([["Signed in with", "Harborview SSO · passkey"], ["Session", "Ends after 8 hours or 30 minutes idle"], ["Step-up", "Asked again for sensitive actions"]]))}
-          ${ui.card({ title: "Notifications", icon: "bell" }, `<div class="list">${[["Decisions waiting for me", true], ["Flights I started change stage", true], ["Drift on intents I own", true], ["Weekly briefing email", false]].map(([t, on], i) => `<div class="li"><div class="t"><b id="notif-${i}" style="font-weight:500">${t}</b></div><div class="seg" role="group" aria-labelledby="notif-${i}"><button class="${on ? "on" : ""}" aria-pressed="${on}" data-act="toast" data-arg="Saved.">On</button><button class="${on ? "" : "on"}" aria-pressed="${!on}" data-act="toast" data-arg="Saved.">Off</button></div></div>`).join("")}</div>`)}
+          ${ui.card({ title: "Notifications", icon: "bell" }, `<div class="list">${[["Decisions waiting for me", true], ["Flights I started change stage", true], ["Drift on intents I own", true], ["Weekly briefing email", false]].map(([t, on], i) => `<div class="li"><div class="t"><b id="notif-${i}" style="font-weight:400">${t}</b></div><div class="seg" role="group" aria-labelledby="notif-${i}"><button class="${on ? "on" : ""}" aria-pressed="${on}" data-act="toast" data-arg="Saved.">On</button><button class="${on ? "" : "on"}" aria-pressed="${!on}" data-act="toast" data-arg="Saved.">Off</button></div></div>`).join("")}</div>`)}
           ${sysLinks.length ? ui.card({ title: "System settings", sub: "Shown because your role manages these.", icon: "gear" }, `<div class="list">${sysLinks.map((v) => `<div class="li click" data-go="${v}"><span class="ic">${FD.icon(FD.sections[v].icon)}</span><div class="t"><b>${FD.sections[v].label}</b></div>${FD.icon("arrow")}</div>`).join("")}</div>`) : ""}
         </div>
       </div>`;

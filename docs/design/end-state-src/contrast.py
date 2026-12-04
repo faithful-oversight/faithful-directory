@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Token contrast checker for the end-state preview (WCAG 2.2 AA).
 
-Reads the CSS custom properties in base.css, resolves them for every theme x accent
-combination, and computes WCAG contrast ratios for the pairs the design actually
+Reads the CSS custom properties in base.css, resolves them for each theme, and computes WCAG contrast ratios for the pairs the design actually
 draws. Text pairs need 4.5:1 (1.4.3); control borders and focus indicators need 3:1
 (1.4.11). Translucent tokens are composited over the surface they sit on.
 
@@ -14,7 +13,6 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 THEMES = ("dark", "light")
-ACCENTS = ("indigo", "teal", "brass")
 TEXT_MIN, UI_MIN = 4.5, 3.0
 
 
@@ -36,8 +34,8 @@ def parse_tokens(css):
     return rules
 
 
-def resolve(rules, theme, accent):
-    active = {f"theme-{theme}", f"accent-{accent}"}
+def resolve(rules, theme):
+    active = {f"theme-{theme}"}
     out = {}
     for req, toks in rules:
         if req <= active:
@@ -120,29 +118,28 @@ def run(css_path=HERE / "base.css"):
     rules = parse_tokens(pathlib.Path(css_path).read_text(encoding="utf-8"))
     rows, fails = [], []
     for theme in THEMES:
-        for accent in ACCENTS:
-            raw = resolve(rules, theme, accent)
-            t = {k: rgba(v) for k, v in raw.items()}
-            # Resolve translucent surfaces/borders onto the page background so each pair compares opaque colors.
-            page = over(t["bg"], (0, 0, 0)) if t["bg"][3] < 1 else t["bg"]
-            for kind, mn, label, fg, bg in pairs(t):
-                if len(bg) == 4 and bg[3] < 1:
-                    bg = over(bg, page)
-                if len(fg) == 4 and fg[3] < 1:
-                    fg = over(fg, bg)
-                r = ratio(fg, bg)
-                rows.append((theme, accent, kind, label, r, mn))
-                if r < mn:
-                    fails.append(f"{theme}/{accent}: {label} = {r:.2f}:1, needs {mn}:1")
+        raw = resolve(rules, theme)
+        t = {k: rgba(v) for k, v in raw.items()}
+        # Resolve translucent surfaces/borders onto the page background so each pair compares opaque colors.
+        page = over(t["bg"], (0, 0, 0)) if t["bg"][3] < 1 else t["bg"]
+        for kind, mn, label, fg, bg in pairs(t):
+            if len(bg) == 4 and bg[3] < 1:
+                bg = over(bg, page)
+            if len(fg) == 4 and fg[3] < 1:
+                fg = over(fg, bg)
+            r = ratio(fg, bg)
+            rows.append((theme, kind, label, r, mn))
+            if r < mn:
+                fails.append(f"{theme}: {label} = {r:.2f}:1, needs {mn}:1")
     return rows, fails
 
 
 if __name__ == "__main__":
     rows, fails = run()
     if "--table" in sys.argv:
-        for theme, accent, kind, label, r, mn in rows:
-            print(f"{theme:5} {accent:6} {kind:4} {r:6.2f} {'ok ' if r >= mn else 'LOW'} {label}")
-    print(f"{len(rows)} token pairs checked ({len(THEMES)} themes x {len(ACCENTS)} accents), {len(fails)} below AA")
+        for theme, kind, label, r, mn in rows:
+            print(f"{theme:5} {kind:4} {r:6.2f} {'ok ' if r >= mn else 'LOW'} {label}")
+    print(f"{len(rows)} token pairs checked ({len(THEMES)} themes), {len(fails)} below AA")
     for f in fails:
         print("  FAIL", f)
     sys.exit(1 if fails else 0)

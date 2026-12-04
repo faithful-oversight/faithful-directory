@@ -21,10 +21,10 @@
             <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">${fixed ? `Fix staged as ${ui.flightLink(fixed)}` : ui.btn(`Stage fix as flight`, "drift.stage", { arg: sel.id, kind: "p", sm: true, icon: "flight", disabled: ro, title: ro ? "Read-only role" : "" }) + `<span class="mute" style="font-size:12.5px;align-self:center">Proposed: ${esc(sel.drift.fix)}</span>`}</div>`, "warn")
         : ui.banner(`<b>The directory matches this intent.</b> Last checked 2 minutes ago against all three domains.`, "ok", "check");
       const hist = history[sel.id] || history.default;
-      const body = tab === "effects" ? `<div class="list">${sel.effects.map((e) => `<div class="li"><span class="ic">${FD.icon("check")}</span><div class="t"><b style="font-weight:500">${esc(e)}</b></div></div>`).join("")}</div>`
+      const body = tab === "effects" ? `<div class="list">${sel.effects.map((e) => `<div class="li"><span class="ic">${FD.icon("check")}</span><div class="t"><b style="font-weight:400">${esc(e)}</b></div></div>`).join("")}</div>`
         : tab === "policy" ? `<p class="mute" style="font-size:12.5px;margin-bottom:10px">What this sentence compiles to. The server enforces this; the sentence is what people read and approve.</p><div class="code" role="region" tabindex="0" aria-label="Compiled policy">${esc(sel.cedar)}</div>`
         : tab === "history" ? `<div class="trace">${hist.map(([v, d, who, what], i) => `<div class="tr ${i ? "" : "now"}"><b>${v}${d ? ` · ${d}` : ""}</b><small>${esc(what)}${who ? ` · ${who}` : ""}</small></div>`).join("")}</div>`
-        : `<div class="list">${(usedBy[sel.id] || []).map(([t, txt]) => `<div class="li"><div class="t"><b style="font-weight:500">${esc(txt)}</b></div>${ui.trace(t)}</div>`).join("") || ui.empty("No actions under this intent in the last 30 days.")}</div>`;
+        : `<div class="list">${(usedBy[sel.id] || []).map(([t, txt]) => `<div class="li"><div class="t"><b style="font-weight:400">${esc(txt)}</b></div>${ui.trace(t)}</div>`).join("") || ui.empty("No actions under this intent in the last 30 days.")}</div>`;
       return ui.page({ crumb: "Govern › <b>Intent</b>", title: "Say what should be true.", sub: "Each intent is a sentence people can read. Faithful Directory turns it into enforced policy, checks the live directory against it, and shows every place the two disagree.",
         actions: ui.btn("New intent", "toast", { arg: "New intents start as a draft and go through review before they apply.", icon: "plus", disabled: ro }) }) +
       `<div class="grid g-side">
