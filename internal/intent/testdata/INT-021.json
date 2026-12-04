@@ -1,0 +1,19 @@
+{
+  "id": "INT-021",
+  "version": 7,
+  "sentence": "People may request access packages they are eligible for. The resource owner decides, and access ends when the package's time runs out.",
+  "owner": "Mara Chen",
+  "effects": [
+    "Eligibility comes from department and site.",
+    "The package owner approves; no one approves their own request.",
+    "Access is removed automatically at expiry, with a reminder 7 days before."
+  ],
+  "rules": [
+    {
+      "actions": ["request"],
+      "resource_type": "AccessPackage",
+      "conditions": [{"attribute": "resource.eligible", "op": "contains", "ref": "principal.department"}]
+    }
+  ],
+  "created_at": "2026-11-02T09:00:00Z"
+}

@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+# SPDX-License-Identifier: Apache-2.0
+[codespell]
+skip = .git,go.sum,LICENSES,LICENSE,*.svg,*.pdf,*.png,*.jpg,*.min.js,node_modules,package-lock.json,tools/requirements/*.txt,*.cdx.json,.vale,docs/design/*
+# Words that are correct in this project: LDAP and Active Directory attribute names,
+# fragments of Go identifiers (OpNe, groupT, sortIn), a test string for "caf" + accent,
+# and abbreviations. docs/design is generated HTML and script source.
+ignore-words-list = ba,cn,dn,ue,te,mis,fo,ot,nd,ser,hist,crate,afile,iif,caf,groupt,sortin,opne,ist,mot
+check-hidden =
+check-filenames =

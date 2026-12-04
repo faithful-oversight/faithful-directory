@@ -1,0 +1,100 @@
+name: Set up the toolchain
+description: >-
+  Install the pinned Go toolchain and the pinned third-party tools a job needs, with
+  caches. Tools come from scripts/install_*.sh, which verify SHA-256 checksums.
+  Run actions/checkout first (this action reads files from the repository).
+
+inputs:
+  go:
+    description: Install Go (the version in tools/go-version).
+    default: "true"
+  go-cache:
+    description: >-
+      Restore and save the shared Go build and module caches. Release jobs set this to
+      "false": they start from empty caches, and any left over are deleted.
+    default: "true"
+  tools:
+    description: Space-separated tools to install with scripts/install_<tool>.sh.
+    default: ""
+  pytools:
+    description: Space-separated Python tool groups for scripts/install_pytools.sh (lint, semgrep).
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install Go
+      if: inputs.go == 'true'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: tools/go-version
+        cache: false
+
+    - name: Find the Go caches
+      id: gocache
+      if: inputs.go == 'true' && inputs.go-cache == 'true'
+      shell: bash
+      run: |
+        echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+        echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+    - name: Start from empty Go caches (release builds)
+      if: inputs.go == 'true' && inputs.go-cache != 'true'
+      shell: bash
+      run: |
+        # A restored GOCACHE holds compiled objects that Go trusts without checking, so a
+        # poisoned cache would be built into a release and into its "second build".
+        go clean -cache -modcache
+        test -z "$(ls -A "$(go env GOCACHE)" 2>/dev/null)"
+        test -z "$(ls -A "$(go env GOMODCACHE)" 2>/dev/null)"
+
+    - name: Restore the Go caches
+      if: inputs.go == 'true' && inputs.go-cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.gocache.outputs.build }}
+          ${{ steps.gocache.outputs.mod }}
+        key: go-${{ runner.os }}-${{ hashFiles('tools/go-version', 'go.mod', 'go.sum') }}-${{ github.job }}-${{ github.sha }}
+        restore-keys: |
+          go-${{ runner.os }}-${{ hashFiles('tools/go-version', 'go.mod', 'go.sum') }}-${{ github.job }}-
+
+    - name: Identify the runner image
+      id: image
+      if: inputs.tools != '' || inputs.pytools != ''
+      shell: bash
+      run: echo "version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the pinned tools
+      if: inputs.tools != '' || inputs.pytools != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/share/faithful-directory
+        # yamllint disable-line rule:line-length
+        key: fd-tools-${{ runner.os }}-${{ steps.image.outputs.version }}-${{ inputs.tools }}-${{ inputs.pytools }}-${{ hashFiles('tools/versions.env', 'tools/requirements/*.txt', 'scripts/install_*.sh') }}
+
+    - name: Check the restored tools directory against the manifest
+      if: inputs.tools != '' || inputs.pytools != ''
+      shell: bash
+      run: scripts/verify_tools_dir.sh
+
+    - name: Install the pinned tools
+      if: inputs.tools != '' || inputs.pytools != ''
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+        PYTOOLS: ${{ inputs.pytools }}
+      run: |
+        set -euo pipefail
+        for tool in $TOOLS; do
+          "scripts/install_${tool}.sh"
+        done
+        if [[ -n "$PYTOOLS" ]]; then
+          # shellcheck disable=SC2086 # a space-separated list of group names
+          scripts/install_pytools.sh $PYTOOLS
+        fi
+
+    - name: Check the tools directory again after installing
+      if: inputs.tools != '' || inputs.pytools != ''
+      shell: bash
+      run: scripts/verify_tools_dir.sh

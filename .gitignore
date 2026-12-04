@@ -1,0 +1,41 @@
+# Go build and test output
+/bin/
+/dist/
+/build/
+*.test
+*.out
+coverage.out
+coverage.html
+*.prof
+
+# Fuzzing: crashes found locally become seed files only when reviewed and committed
+# on purpose (git add -f); the Go build cache holds the rest.
+
+# Tool installs and caches (the pinned tools live in ~/.local/share/faithful-directory)
+/.tools/
+.vale/styles/*
+!.vale/styles/config/
+.trivy/
+.semgrep/
+.venv/
+
+# Node (web/ is added later)
+node_modules/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Never commit real data or credentials
+*.env
+.env*
+!tools/versions.env
+*.pem
+*.key
+*.pfx
+*.evtx
+real-data/
+__pycache__/
+*.pyc

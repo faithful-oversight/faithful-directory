@@ -1,0 +1,20 @@
+{
+  "id": "INT-008",
+  "version": 3,
+  "sentence": "Service accounts cannot sign in interactively. A named break-glass account is the only exception, and using it alerts Security.",
+  "owner": "Sam Whitaker",
+  "effects": [
+    "Deny interactive and remote interactive logon for service accounts.",
+    "Break-glass has a sealed password and alerts on use.",
+    "Drift here becomes a proposed flight, not a ticket."
+  ],
+  "rules": [
+    {
+      "effect": "forbid",
+      "principal_type": "ServiceAccount",
+      "actions": ["interactiveLogon"],
+      "unless": [{"attribute": "principal.breakGlass"}]
+    }
+  ],
+  "created_at": "2026-09-18T09:00:00Z"
+}

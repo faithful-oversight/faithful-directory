@@ -1,0 +1,449 @@
+{
+  "note": "Hand-reviewed expectation of how each Faithful Directory action maps into OCSF: the class number and the schema caption of the activity (Other means activity 99). It is deliberately independent of internal/audit/catalog_data.go. Activity numbers come from classes.json, never from here.",
+  "actions": {
+    "access.decision": {
+      "class_uid": 3005,
+      "activity": "Other"
+    },
+    "access.expire": {
+      "class_uid": 3005,
+      "activity": "Revoke Privileges"
+    },
+    "access.request": {
+      "class_uid": 3005,
+      "activity": "Other"
+    },
+    "apikey.create": {
+      "class_uid": 6003,
+      "activity": "Create"
+    },
+    "apikey.revoke": {
+      "class_uid": 6003,
+      "activity": "Delete"
+    },
+    "apikey.rotate": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "audit.alert.raise": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "audit.capacity.warning": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "audit.checkpoint": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "audit.delivery.backlog": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "audit.destination.change": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "audit.export": {
+      "class_uid": 6003,
+      "activity": "Read"
+    },
+    "audit.key.rotate": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "audit.ledger.write_failure": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "audit.legal_hold.release": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "audit.legal_hold.set": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "audit.log.read": {
+      "class_uid": 6003,
+      "activity": "Read"
+    },
+    "audit.pause": {
+      "class_uid": 6002,
+      "activity": "Other"
+    },
+    "audit.profile.change": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "audit.retention.purge": {
+      "class_uid": 6003,
+      "activity": "Delete"
+    },
+    "audit.review.record": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "audit.start": {
+      "class_uid": 6002,
+      "activity": "Start"
+    },
+    "audit.stop": {
+      "class_uid": 6002,
+      "activity": "Stop"
+    },
+    "audit.tamper.detected": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "audit.verify": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "audit.verify.result": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "auth.failure": {
+      "class_uid": 3002,
+      "activity": "Logon"
+    },
+    "auth.login": {
+      "class_uid": 3002,
+      "activity": "Logon"
+    },
+    "auth.logout": {
+      "class_uid": 3002,
+      "activity": "Logoff"
+    },
+    "auth.step_up": {
+      "class_uid": 3002,
+      "activity": "Other"
+    },
+    "backup.run": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "break_glass.use": {
+      "class_uid": 3003,
+      "activity": "Assign Privileges"
+    },
+    "cert.renew": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "config.change": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "connector.change": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "connector.health.failed": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "directory.change.external": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "directory.change.reverted": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "directory.export": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "elevation.expire": {
+      "class_uid": 3005,
+      "activity": "Revoke Privileges"
+    },
+    "elevation.grant": {
+      "class_uid": 3005,
+      "activity": "Assign Privileges"
+    },
+    "flight.approve": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "flight.create": {
+      "class_uid": 6003,
+      "activity": "Create"
+    },
+    "flight.deny": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "flight.gate": {
+      "class_uid": 6003,
+      "activity": "Read"
+    },
+    "flight.hold": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "flight.promote": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "flight.release": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "flight.resume": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "flight.rollback": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "flight.rollback.start": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "flight.rollback.verify": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "flight.stage": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "flight.step": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "group.create": {
+      "class_uid": 3006,
+      "activity": "Create"
+    },
+    "group.delete": {
+      "class_uid": 3006,
+      "activity": "Delete"
+    },
+    "group.member.add": {
+      "class_uid": 3006,
+      "activity": "Add User"
+    },
+    "group.member.remove": {
+      "class_uid": 3006,
+      "activity": "Remove User"
+    },
+    "group.update": {
+      "class_uid": 3006,
+      "activity": "Other"
+    },
+    "incident.link": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "intent.create": {
+      "class_uid": 6003,
+      "activity": "Create"
+    },
+    "intent.drift.detected": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "intent.version": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "node.start": {
+      "class_uid": 6002,
+      "activity": "Start"
+    },
+    "node.stop": {
+      "class_uid": 6002,
+      "activity": "Stop"
+    },
+    "object.create": {
+      "class_uid": 6003,
+      "activity": "Create"
+    },
+    "object.delete": {
+      "class_uid": 6003,
+      "activity": "Delete"
+    },
+    "object.move": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "object.read": {
+      "class_uid": 6003,
+      "activity": "Read"
+    },
+    "object.update": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "privacy.request.access": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "privacy.request.delete": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "privacy.request.result": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "request.rejected": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "restore.run": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "review.campaign.complete": {
+      "class_uid": 3005,
+      "activity": "Other"
+    },
+    "review.campaign.start": {
+      "class_uid": 3005,
+      "activity": "Other"
+    },
+    "review.decision": {
+      "class_uid": 3005,
+      "activity": "Other"
+    },
+    "role.assign": {
+      "class_uid": 3005,
+      "activity": "Assign Privileges"
+    },
+    "role.revoke": {
+      "class_uid": 3005,
+      "activity": "Revoke Privileges"
+    },
+    "secret.bitlocker.read": {
+      "class_uid": 6003,
+      "activity": "Read"
+    },
+    "secret.laps.read": {
+      "class_uid": 6003,
+      "activity": "Read"
+    },
+    "secret.rotate": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "server.config.load": {
+      "class_uid": 6002,
+      "activity": "Other"
+    },
+    "server.panic": {
+      "class_uid": 6002,
+      "activity": "Other"
+    },
+    "server.start": {
+      "class_uid": 6002,
+      "activity": "Start"
+    },
+    "server.stop": {
+      "class_uid": 6002,
+      "activity": "Stop"
+    },
+    "server.tls.reload": {
+      "class_uid": 6002,
+      "activity": "Other"
+    },
+    "service_account.secret.rotate": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "session.revoke": {
+      "class_uid": 3002,
+      "activity": "Other"
+    },
+    "time.config.change": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "time.sync.lost": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "time.sync.restored": {
+      "class_uid": 6003,
+      "activity": "Other"
+    },
+    "update.rollback": {
+      "class_uid": 6002,
+      "activity": "Other"
+    },
+    "update.start": {
+      "class_uid": 6002,
+      "activity": "Update"
+    },
+    "user.create": {
+      "class_uid": 3001,
+      "activity": "Create"
+    },
+    "user.delete": {
+      "class_uid": 3001,
+      "activity": "Delete"
+    },
+    "user.disable": {
+      "class_uid": 3001,
+      "activity": "Disable"
+    },
+    "user.enable": {
+      "class_uid": 3001,
+      "activity": "Enable"
+    },
+    "user.mfa.enroll": {
+      "class_uid": 3001,
+      "activity": "MFA Factor Enable"
+    },
+    "user.mfa.remove": {
+      "class_uid": 3001,
+      "activity": "MFA Factor Disable"
+    },
+    "user.mfa.reset": {
+      "class_uid": 3001,
+      "activity": "Other"
+    },
+    "user.password.change": {
+      "class_uid": 3001,
+      "activity": "Password Change"
+    },
+    "user.password.reset": {
+      "class_uid": 3001,
+      "activity": "Password Reset"
+    },
+    "user.password.set": {
+      "class_uid": 3001,
+      "activity": "Password Change"
+    },
+    "user.sessions.revoke": {
+      "class_uid": 3002,
+      "activity": "Other"
+    },
+    "user.tap.issue": {
+      "class_uid": 3001,
+      "activity": "Other"
+    },
+    "user.unlock": {
+      "class_uid": 3001,
+      "activity": "Other"
+    },
+    "user.update": {
+      "class_uid": 3001,
+      "activity": "Other"
+    },
+    "workflow.change": {
+      "class_uid": 6003,
+      "activity": "Update"
+    },
+    "workflow.run": {
+      "class_uid": 6003,
+      "activity": "Other"
+    }
+  }
+}

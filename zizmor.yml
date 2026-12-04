@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# zizmor configuration. CI runs the auditor persona at low severity and up
+# (scripts/check.sh zizmor). Everything not listed here uses zizmor's defaults.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # Every action, GitHub-owned or not, must be pinned to a full commit SHA.
+        "*": hash-pin
+  self-repository:
+    # Keep the widely supported ./ form for local actions and reusable workflows.
+    disable: true

@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Python command-line tools used by scripts/check.sh. Direct requirements only;
+# lint.txt holds the full set with hashes. Regenerate with `make tools-lock`.
+codespell
+pymarkdownlnt
+reuse
+shellcheck-py
+yamllint
+zizmor

@@ -1,0 +1,742 @@
+{
+  "ocsf_version": "1.3.0",
+  "source": {
+    "repository": "https://github.com/ocsf/ocsf-schema",
+    "tag": "1.3.0",
+    "branch_cloned": "v1.3.0",
+    "commit": "c8bde8c4cc7e93bb4a36e873623bbe099da22fb5"
+  },
+  "method": "events/**/*.json with extends and non-profile $include resolved; required means requirement=required; type_uid = class_uid*100 + activity_id",
+  "categories": {
+    "1": "System Activity",
+    "2": "Findings",
+    "3": "Identity & Access Management",
+    "4": "Network Activity",
+    "5": "Discovery",
+    "6": "Application Activity",
+    "7": "Remediation"
+  },
+  "classes": {
+    "3001": {
+      "caption": "Account Change",
+      "source_file": "events/iam/account_change.json",
+      "category_uid": 3,
+      "activities": {
+        "0": "Unknown",
+        "1": "Create",
+        "2": "Enable",
+        "3": "Password Change",
+        "4": "Password Reset",
+        "5": "Disable",
+        "6": "Delete",
+        "7": "Attach Policy",
+        "8": "Detach Policy",
+        "9": "Lock",
+        "10": "MFA Factor Enable",
+        "11": "MFA Factor Disable",
+        "99": "Other"
+      },
+      "required_attributes": [
+        "activity_id",
+        "category_uid",
+        "class_uid",
+        "metadata",
+        "severity_id",
+        "time",
+        "type_uid",
+        "user"
+      ],
+      "attributes": [
+        "activity_id",
+        "activity_name",
+        "actor",
+        "category_name",
+        "category_uid",
+        "class_name",
+        "class_uid",
+        "count",
+        "duration",
+        "end_time",
+        "enrichments",
+        "http_request",
+        "message",
+        "metadata",
+        "observables",
+        "policy",
+        "raw_data",
+        "severity",
+        "severity_id",
+        "src_endpoint",
+        "start_time",
+        "status",
+        "status_code",
+        "status_detail",
+        "status_id",
+        "time",
+        "timezone_offset",
+        "type_name",
+        "type_uid",
+        "unmapped",
+        "user",
+        "user_result"
+      ],
+      "constraints": {}
+    },
+    "3002": {
+      "caption": "Authentication",
+      "source_file": "events/iam/authentication.json",
+      "category_uid": 3,
+      "activities": {
+        "0": "Unknown",
+        "1": "Logon",
+        "2": "Logoff",
+        "3": "Authentication Ticket",
+        "4": "Service Ticket Request",
+        "5": "Service Ticket Renew",
+        "6": "Preauth",
+        "99": "Other"
+      },
+      "required_attributes": [
+        "activity_id",
+        "category_uid",
+        "class_uid",
+        "metadata",
+        "severity_id",
+        "time",
+        "type_uid",
+        "user"
+      ],
+      "attributes": [
+        "activity_id",
+        "activity_name",
+        "actor",
+        "auth_factors",
+        "auth_protocol",
+        "auth_protocol_id",
+        "category_name",
+        "category_uid",
+        "certificate",
+        "class_name",
+        "class_uid",
+        "count",
+        "dst_endpoint",
+        "duration",
+        "end_time",
+        "enrichments",
+        "http_request",
+        "is_cleartext",
+        "is_mfa",
+        "is_new_logon",
+        "is_remote",
+        "logon_process",
+        "logon_type",
+        "logon_type_id",
+        "message",
+        "metadata",
+        "observables",
+        "raw_data",
+        "service",
+        "session",
+        "severity",
+        "severity_id",
+        "src_endpoint",
+        "start_time",
+        "status",
+        "status_code",
+        "status_detail",
+        "status_id",
+        "time",
+        "timezone_offset",
+        "type_name",
+        "type_uid",
+        "unmapped",
+        "user"
+      ],
+      "constraints": {
+        "at_least_one": [
+          "service",
+          "dst_endpoint"
+        ]
+      }
+    },
+    "3003": {
+      "caption": "Authorize Session",
+      "source_file": "events/iam/authorize_session.json",
+      "category_uid": 3,
+      "activities": {
+        "0": "Unknown",
+        "1": "Assign Privileges",
+        "2": "Assign Groups",
+        "99": "Other"
+      },
+      "required_attributes": [
+        "activity_id",
+        "category_uid",
+        "class_uid",
+        "metadata",
+        "severity_id",
+        "time",
+        "type_uid",
+        "user"
+      ],
+      "attributes": [
+        "activity_id",
+        "activity_name",
+        "category_name",
+        "category_uid",
+        "class_name",
+        "class_uid",
+        "count",
+        "dst_endpoint",
+        "duration",
+        "end_time",
+        "enrichments",
+        "group",
+        "http_request",
+        "message",
+        "metadata",
+        "observables",
+        "privileges",
+        "raw_data",
+        "session",
+        "severity",
+        "severity_id",
+        "src_endpoint",
+        "start_time",
+        "status",
+        "status_code",
+        "status_detail",
+        "status_id",
+        "time",
+        "timezone_offset",
+        "type_name",
+        "type_uid",
+        "unmapped",
+        "user"
+      ],
+      "constraints": {
+        "just_one": [
+          "privileges",
+          "group"
+        ]
+      }
+    },
+    "3005": {
+      "caption": "User Access Management",
+      "source_file": "events/iam/user_access.json",
+      "category_uid": 3,
+      "activities": {
+        "0": "Unknown",
+        "1": "Assign Privileges",
+        "2": "Revoke Privileges",
+        "99": "Other"
+      },
+      "required_attributes": [
+        "activity_id",
+        "category_uid",
+        "class_uid",
+        "metadata",
+        "privileges",
+        "severity_id",
+        "time",
+        "type_uid",
+        "user"
+      ],
+      "attributes": [
+        "activity_id",
+        "activity_name",
+        "category_name",
+        "category_uid",
+        "class_name",
+        "class_uid",
+        "count",
+        "duration",
+        "end_time",
+        "enrichments",
+        "http_request",
+        "message",
+        "metadata",
+        "observables",
+        "privileges",
+        "raw_data",
+        "resource",
+        "severity",
+        "severity_id",
+        "src_endpoint",
+        "start_time",
+        "status",
+        "status_code",
+        "status_detail",
+        "status_id",
+        "time",
+        "timezone_offset",
+        "type_name",
+        "type_uid",
+        "unmapped",
+        "user"
+      ],
+      "constraints": {}
+    },
+    "3006": {
+      "caption": "Group Management",
+      "source_file": "events/iam/group_management.json",
+      "category_uid": 3,
+      "activities": {
+        "0": "Unknown",
+        "1": "Assign Privileges",
+        "2": "Revoke Privileges",
+        "3": "Add User",
+        "4": "Remove User",
+        "5": "Delete",
+        "6": "Create",
+        "99": "Other"
+      },
+      "required_attributes": [
+        "activity_id",
+        "category_uid",
+        "class_uid",
+        "group",
+        "metadata",
+        "severity_id",
+        "time",
+        "type_uid"
+      ],
+      "attributes": [
+        "activity_id",
+        "activity_name",
+        "category_name",
+        "category_uid",
+        "class_name",
+        "class_uid",
+        "count",
+        "duration",
+        "end_time",
+        "enrichments",
+        "group",
+        "http_request",
+        "message",
+        "metadata",
+        "observables",
+        "privileges",
+        "raw_data",
+        "resource",
+        "severity",
+        "severity_id",
+        "src_endpoint",
+        "start_time",
+        "status",
+        "status_code",
+        "status_detail",
+        "status_id",
+        "time",
+        "timezone_offset",
+        "type_name",
+        "type_uid",
+        "unmapped",
+        "user"
+      ],
+      "constraints": {
+        "at_least_one": [
+          "privileges",
+          "user"
+        ]
+      }
+    },
+    "6002": {
+      "caption": "Application Lifecycle",
+      "source_file": "events/application/application_lifecycle.json",
+      "category_uid": 6,
+      "activities": {
+        "0": "Unknown",
+        "1": "Install",
+        "2": "Remove",
+        "3": "Start",
+        "4": "Stop",
+        "5": "Restart",
+        "6": "Enable",
+        "7": "Disable",
+        "8": "Update",
+        "99": "Other"
+      },
+      "required_attributes": [
+        "activity_id",
+        "app",
+        "category_uid",
+        "class_uid",
+        "metadata",
+        "severity_id",
+        "time",
+        "type_uid"
+      ],
+      "attributes": [
+        "activity_id",
+        "activity_name",
+        "app",
+        "category_name",
+        "category_uid",
+        "class_name",
+        "class_uid",
+        "count",
+        "duration",
+        "end_time",
+        "enrichments",
+        "message",
+        "metadata",
+        "observables",
+        "raw_data",
+        "severity",
+        "severity_id",
+        "start_time",
+        "status",
+        "status_code",
+        "status_detail",
+        "status_id",
+        "time",
+        "timezone_offset",
+        "type_name",
+        "type_uid",
+        "unmapped"
+      ],
+      "constraints": {}
+    },
+    "6003": {
+      "caption": "API Activity",
+      "source_file": "events/application/api.json",
+      "category_uid": 6,
+      "activities": {
+        "0": "Unknown",
+        "1": "Create",
+        "2": "Read",
+        "3": "Update",
+        "4": "Delete",
+        "99": "Other"
+      },
+      "required_attributes": [
+        "activity_id",
+        "actor",
+        "api",
+        "category_uid",
+        "class_uid",
+        "metadata",
+        "severity_id",
+        "src_endpoint",
+        "time",
+        "type_uid"
+      ],
+      "attributes": [
+        "activity_id",
+        "activity_name",
+        "actor",
+        "api",
+        "category_name",
+        "category_uid",
+        "class_name",
+        "class_uid",
+        "count",
+        "dst_endpoint",
+        "duration",
+        "end_time",
+        "enrichments",
+        "http_request",
+        "message",
+        "metadata",
+        "observables",
+        "raw_data",
+        "resources",
+        "severity",
+        "severity_id",
+        "src_endpoint",
+        "start_time",
+        "status",
+        "status_code",
+        "status_detail",
+        "status_id",
+        "time",
+        "timezone_offset",
+        "type_name",
+        "type_uid",
+        "unmapped"
+      ],
+      "constraints": {}
+    }
+  },
+  "objects": {
+    "actor": {
+      "required_attributes": [],
+      "attributes": [
+        "app_name",
+        "app_uid",
+        "authorizations",
+        "idp",
+        "invoked_by",
+        "process",
+        "session",
+        "user"
+      ],
+      "constraints": {
+        "at_least_one": [
+          "process",
+          "user",
+          "invoked_by",
+          "session",
+          "app_name",
+          "app_uid"
+        ]
+      }
+    },
+    "api": {
+      "required_attributes": [
+        "operation"
+      ],
+      "attributes": [
+        "group",
+        "operation",
+        "request",
+        "response",
+        "service",
+        "version"
+      ],
+      "constraints": {}
+    },
+    "group": {
+      "required_attributes": [],
+      "attributes": [
+        "desc",
+        "domain",
+        "name",
+        "privileges",
+        "type",
+        "uid"
+      ],
+      "constraints": {
+        "at_least_one": [
+          "name",
+          "uid"
+        ]
+      }
+    },
+    "metadata": {
+      "required_attributes": [
+        "product",
+        "version"
+      ],
+      "attributes": [
+        "correlation_uid",
+        "event_code",
+        "extension",
+        "extensions",
+        "labels",
+        "log_level",
+        "log_name",
+        "log_provider",
+        "log_version",
+        "logged_time",
+        "loggers",
+        "modified_time",
+        "original_time",
+        "processed_time",
+        "product",
+        "profiles",
+        "sequence",
+        "tenant_uid",
+        "uid",
+        "version"
+      ],
+      "constraints": {}
+    },
+    "network_endpoint": {
+      "required_attributes": [],
+      "attributes": [
+        "agent_list",
+        "autonomous_system",
+        "domain",
+        "hostname",
+        "hw_info",
+        "instance_uid",
+        "interface_name",
+        "interface_uid",
+        "intermediate_ips",
+        "ip",
+        "location",
+        "mac",
+        "name",
+        "os",
+        "owner",
+        "port",
+        "proxy_endpoint",
+        "subnet_uid",
+        "svc_name",
+        "type",
+        "type_id",
+        "uid",
+        "vlan_uid",
+        "vpc_uid",
+        "zone"
+      ],
+      "constraints": {
+        "at_least_one": [
+          "ip",
+          "uid",
+          "name",
+          "hostname",
+          "svc_name",
+          "instance_uid",
+          "interface_uid",
+          "interface_name"
+        ]
+      }
+    },
+    "product": {
+      "required_attributes": [
+        "vendor_name"
+      ],
+      "attributes": [
+        "cpe_name",
+        "feature",
+        "lang",
+        "name",
+        "path",
+        "uid",
+        "url_string",
+        "vendor_name",
+        "version"
+      ],
+      "constraints": {
+        "at_least_one": [
+          "name",
+          "uid"
+        ]
+      }
+    },
+    "resource_details": {
+      "required_attributes": [],
+      "attributes": [
+        "agent_list",
+        "cloud_partition",
+        "criticality",
+        "data",
+        "group",
+        "labels",
+        "name",
+        "namespace",
+        "owner",
+        "region",
+        "type",
+        "uid",
+        "version"
+      ],
+      "constraints": {
+        "at_least_one": [
+          "name",
+          "uid"
+        ]
+      }
+    },
+    "service": {
+      "required_attributes": [],
+      "attributes": [
+        "labels",
+        "name",
+        "uid",
+        "version"
+      ],
+      "constraints": {
+        "at_least_one": [
+          "name",
+          "uid"
+        ]
+      }
+    },
+    "session": {
+      "required_attributes": [],
+      "attributes": [
+        "count",
+        "created_time",
+        "credential_uid",
+        "expiration_reason",
+        "expiration_time",
+        "is_mfa",
+        "is_remote",
+        "is_vpn",
+        "issuer",
+        "terminal",
+        "uid",
+        "uid_alt",
+        "uuid"
+      ],
+      "constraints": {}
+    },
+    "user": {
+      "required_attributes": [],
+      "attributes": [
+        "account",
+        "credential_uid",
+        "domain",
+        "email_addr",
+        "full_name",
+        "groups",
+        "ldap_person",
+        "name",
+        "org",
+        "risk_level",
+        "risk_level_id",
+        "risk_score",
+        "type",
+        "type_id",
+        "uid",
+        "uid_alt"
+      ],
+      "constraints": {
+        "at_least_one": [
+          "account",
+          "name",
+          "uid"
+        ]
+      }
+    }
+  },
+  "attribute_object_types": {
+    "account": "account",
+    "actor": "actor",
+    "agent_list": "agent",
+    "api": "api",
+    "app": "product",
+    "auth_factors": "auth_factor",
+    "authorizations": "authorization",
+    "autonomous_system": "autonomous_system",
+    "certificate": "certificate",
+    "dst_endpoint": "network_endpoint",
+    "enrichments": "enrichment",
+    "extension": "extension",
+    "extensions": "extension",
+    "feature": "feature",
+    "group": "group",
+    "groups": "group",
+    "http_request": "http_request",
+    "hw_info": "device_hw_info",
+    "idp": "idp",
+    "ldap_person": "ldap_person",
+    "location": "location",
+    "loggers": "logger",
+    "logon_process": "process",
+    "metadata": "metadata",
+    "observables": "observable",
+    "org": "organization",
+    "os": "os",
+    "owner": "user",
+    "policy": "policy",
+    "process": "process",
+    "product": "product",
+    "proxy_endpoint": "network_proxy",
+    "request": "request",
+    "resource": "resource_details",
+    "resources": "resource_details",
+    "response": "response",
+    "service": "service",
+    "session": "session",
+    "src_endpoint": "network_endpoint",
+    "unmapped": "object",
+    "user": "user",
+    "user_result": "user"
+  }
+}
