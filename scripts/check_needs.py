@@ -13,8 +13,9 @@ succeed unless the workflow legitimately skips it for this event:
 * ``CORE`` jobs run on every event and are never skipped.
 * ``pr-checks`` runs on pull requests only.
 * ``dependency-review`` runs on pull requests in a public repository only.
-* ``test-windows`` runs on push, schedule and manual runs, not on pull requests
-  or in the merge queue.
+* ``test-windows`` runs on every event in a public repository. In a private
+  one it may be skipped on pull requests and in the merge queue. Any visibility
+  other than exactly ``true`` counts as public, so it fails closed.
 * ``nightly-deep`` and ``nightly-fuzz`` are the deep jobs. They are mandatory on a
   scheduled run, and on a manual run (or a reusable call from ``release.yml``)
   whose effective ``deep`` flag is ``true``. They may be skipped on pull request,
@@ -106,7 +107,7 @@ def may_skip(job: str, event: str, private: str, deep: str = "") -> bool:
     if job in PUBLIC_PULL_REQUEST_ONLY:
         return event in NON_PR_EVENTS or (event == PULL_REQUEST and private == "true")
     if job in MAIN_AND_NIGHTLY:
-        return event in {PULL_REQUEST, "merge_group"}
+        return event in {PULL_REQUEST, "merge_group"} and private == "true"
     if job in DEEP_JOBS:
         return not deep_requested(event, deep)
     return False

@@ -4,6 +4,7 @@
 package audit
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
@@ -201,5 +202,29 @@ func TestRedactorTruncation(t *testing.T) {
 	ch, _ = small2.Apply(Change{Attribute: "d", Operation: OpAdd, After: "0123456789ABC"}, false)
 	if !ch.Truncated || ch.After != "0123456789" {
 		t.Errorf("custom limit: %+v", ch)
+	}
+}
+
+// TestSecretValuesAreNeverDigested backs the dismissal of CodeQL alert #1
+// (go/weak-sensitive-data-hashing at limit's sha256.Sum256): the plain SHA-256
+// digest is an integrity digest of a cut, non-secret value. A secret attribute
+// is dropped before limit runs, however long its value, so it never gets a
+// SHA-256 digest; with a key it gets only a keyed HMAC fingerprint.
+func TestSecretValuesAreNeverDigested(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("Hunter2!", DefaultMaxValueBytes)
+	for _, r := range []*Redactor{DefaultRedactor(), mustRedactor(t, RedactorOptions{FingerprintKey: bytes.Repeat([]byte{7}, 32), FingerprintKeyID: "k1"})} {
+		for _, attr := range []string{"unicodePwd", "userPassword", "password"} {
+			ch, err := r.Apply(Change{Attribute: attr, Operation: OpReplace, Before: long, After: long}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ch.Redacted || ch.Before != nil || ch.After != nil || ch.BeforeSHA256 != "" || ch.AfterSHA256 != "" || ch.Truncated {
+				t.Errorf("%s: secret value kept or digested: %+v", attr, ch)
+			}
+			if ch.Fingerprint != "" && !strings.HasPrefix(ch.Fingerprint, "hmac-sha256:k1:") {
+				t.Errorf("%s: fingerprint %q is not a keyed HMAC", attr, ch.Fingerprint)
+			}
+		}
 	}
 }

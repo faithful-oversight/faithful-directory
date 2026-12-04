@@ -1,15 +1,13 @@
-# NOTE: Dependabot's own update runs use GitHub Actions minutes in a private
-# repository. While minutes are exhausted (see docs/engineering/pipeline.md),
-# leave Dependabot version updates off in the repository settings, or set
-# open-pull-requests-limit to 0 below, until the repository is public.
-#
 # The web interface (ADR 0003) does not exist yet, and Dependabot reports an error
 # for a directory that is missing, so there is no npm entry. The pull request that
 # adds web/package.json adds it; docs/engineering/pipeline.md has the entry to paste.
 version: 2
+# Updates go to integration/v1, like all other work; integration/v1 reaches main
+# through its own pull request. Dependabot reads this file from main.
 updates:
   - package-ecosystem: gomod
     directory: /
+    target-branch: integration/v1
     schedule:
       interval: weekly
       day: monday
@@ -31,6 +29,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
+    target-branch: integration/v1
     schedule:
       interval: weekly
       day: monday
@@ -54,6 +53,7 @@ updates:
     # Hash-pinned Python tools (reuse, codespell, yamllint, PyMarkdown, zizmor, Semgrep).
     # The lock files are generated from the .in files by `make tools-lock`.
     directory: /tools/requirements
+    target-branch: integration/v1
     schedule:
       interval: weekly
       day: monday
