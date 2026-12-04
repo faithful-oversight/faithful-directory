@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-No release is supported, because nothing has been released yet. Security reports about the current development branches (`integration/v1` and `main`) are welcome, and fixes are best effort.
+No release is supported, because nothing has been released yet. Security reports about the development branch (`main`) are welcome, and fixes are best effort.
 
 ## Reporting a vulnerability
 

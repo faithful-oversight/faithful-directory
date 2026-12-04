@@ -10,7 +10,7 @@ them on, how to run them on your own machine, and how to add one.
 
 **Status (2026-12-04).** The repository is public and CI is on. The repository variables
 `FD_CI_ENABLED`, `FD_CI_REQUIRED_CHECK` and `FD_CI_NIGHTLY_ENABLED` are `true`, "All checks passed"
-is a required check on `main` and `integration/v1`, and both branches merge through the merge queue.
+is a required check on `main`, which merges through the merge queue. Pull requests target `main`; `integration/v1` was retired on 2026-12-04.
 CI runs on every pull request, merge group and push. The Windows job (`test-windows`, the portable
 Go tests) runs on every event in a public repository; a private one skips it on pull requests and in
 the merge queue to save minutes. The job reads the real visibility. The sections below keep the switch-on runbook, in case a fork or a new
