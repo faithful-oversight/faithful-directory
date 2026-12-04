@@ -78,6 +78,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- The Windows tests run on pull requests and in the merge queue once the repository is public, so a Windows-only failure is caught before the merge. A private repository still skips them there, and the aggregate requires them unless the visibility is exactly private.
 - Public text states Phase 0 as it is: the README lead describes the 1.0 target, CI and Windows statements are current, and the limitations page covers the Windows file store (no lock, directory sync or Unix file checks), unenforced retention and legal hold, and unverified control identifiers. `SECURITY.md` names no supported release, states aims instead of promises, and adds research rules. The audit events target design and the requirements matrix are marked as the plan, standards link to their publishers, and non-affiliation notices are added (reviews of PR #2).
 - README, `SUPPORT.md` and `SECURITY.md` describe the public repository: the status banner says what Phase 0 holds and links the limitations, and reports go through GitHub private vulnerability reporting.
 - Exit codes follow the portfolio table: 0 ok, 1 findings, 2 usage, 3 input or configuration error, 4 internal or runtime failure. `faithful-directory` used 64, 2, 3 and 1; `fdirctl` used 64 for usage and 3 for internal errors (review finding G3a-03).
