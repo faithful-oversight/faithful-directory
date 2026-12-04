@@ -82,10 +82,29 @@ func TestReadinessStuckCheckIsNotRestarted(t *testing.T) { //nolint:paralleltest
 	}
 
 	// Recovery: once the check returns, the next evaluation runs it again
-	// and reports ready.
+	// and reports ready. Wait until the stuck execution has fully finished, so
+	// the next evaluation cannot pick up its late result instead of starting a
+	// fresh run; which of the two happens otherwise depends on scheduling (it
+	// differed on Windows).
 	released.Store(true)
 	close(release)
-	waitFor(t, "the check to return", func() bool {
+	var hung *registeredCheck
+	f.srv.checksMu.RLock()
+	for _, c := range f.srv.checks {
+		if c.name == "hung" {
+			hung = c
+		}
+	}
+	f.srv.checksMu.RUnlock()
+	if hung == nil {
+		t.Fatal("the hung check is not registered")
+	}
+	waitFor(t, "the stuck execution to finish", func() bool {
+		hung.mu.Lock()
+		defer hung.mu.Unlock()
+		return hung.run == nil
+	})
+	waitFor(t, "the check to report ready", func() bool {
 		f.clock.Advance(2 * readinessCacheTTL)
 		return readyCode(f) == http.StatusOK
 	})
