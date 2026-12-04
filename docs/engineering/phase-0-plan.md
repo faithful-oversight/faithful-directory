@@ -1,7 +1,7 @@
 # Phase 0 plan and team contracts
 
-- Status: **[IN PROGRESS]** started 2026-11-22. Progress is tracked in [CHECKPOINT.md](../../CHECKPOINT.md).
-- Scope (Filip, 2026-11-22): start thorough code development in this private repository; build an extremely robust pull request and `main` pipeline that is committed but **does not run yet** (private Actions minutes are used up and the repository is not public); verbose audit logging designed to meet the baseline of the ten most common compliance frameworks (Filip's goal). **What phase 0 delivers toward that goal** is sealed-ledger primitives, draft control mappings and retention calculations (`internal/audit/compliance_controls.go`, where every control is marked unverified). Whether the controls are met at run time is **[UNVERIFIED]**. That needs four things: the ledger wired into the server independently of the log level, checkpoint anchors that leave the host, SIEM delivery with retry, and retention and legal hold that are enforced rather than calculated.
+- Status: started 2026-11-22. Phase 0 was merged into `integration/v1` on 2026-12-03 (PR #1). Progress is tracked in [CHECKPOINT.md](../../CHECKPOINT.md).
+- Scope (Filip, 2026-11-22): start thorough code development while the repository was private; build an extremely robust pull request and `main` pipeline, committed switched off while private Actions minutes were used up (CI has been on since 2026-12-03); verbose audit logging designed to meet the baseline of the ten most common compliance frameworks (Filip's goal). **What phase 0 delivers toward that goal** is sealed-ledger primitives, draft control mappings and retention calculations (`internal/audit/compliance_controls.go`, where every control is marked unverified). Whether the controls are met at run time is **[UNVERIFIED]**. That needs four things: the ledger wired into the server independently of the log level, checkpoint anchors that leave the host, SIEM delivery with retry, and retention and legal hold that are enforced rather than calculated.
 
 ## Team
 
@@ -36,7 +36,7 @@
 ## Pipeline principles
 
 - Every check runs through `scripts/check.sh <stage>`, so a developer, an agent, and CI run the same thing.
-- Workflows are committed but gated: every job runs only when the repository variable `FD_CI_ENABLED` is `true`. Skipped jobs use no runner minutes. Filip can also turn off Actions for the repository in its settings until he is ready.
+- Workflows are committed but gated: every job runs only when the repository variable `FD_CI_ENABLED` is `true`. Skipped jobs use no runner minutes. The variable has been `true` since 2026-12-03. Filip can also turn off Actions for the repository in its settings until he is ready.
 - Pull request pipeline: everything that can block a bad change. `main` pipeline: the same plus longer fuzzing, release-style build evidence and scheduled deep checks.
 - Actions are limited to GitHub-owned actions, pinned to full commit SHAs; third-party tools are downloaded from their release pages and verified by checksum in `scripts/install_*.sh`.
 

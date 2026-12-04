@@ -1,8 +1,10 @@
 # faithful-directory
 
-**Faithful Directory.** An open source, self-hosted identity administration platform for Active Directory and the cloud directories joined to it, including Okta and Microsoft Entra ID through connectors. It replaces the "AD web console plus scripts plus spreadsheets" pattern with one modern product. Each of its eight roles sees only what its permissions allow.
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Status: private and not ready for use (Phase 0).** The repository holds the foundation: planning documents, the audit event schema, the audit ledger, and a server skeleton. Nothing here is released or supported.
+**Faithful Directory.** An open source, self-hosted identity administration platform for Active Directory and the cloud directories joined to it, including Okta and Microsoft Entra ID through connectors. It is designed to replace the "AD web console plus scripts plus spreadsheets" pattern with one modern product. In 1.0, each of its eight roles will see only what its permissions allow. None of that is built yet; see the status below.
+
+> **Status: early development (Phase 0), not ready for use.** The repository holds the foundation: planning documents, the audit event schema, the audit ledger with `fdirctl audit verify`, the flight safety model, LDAP filter safety, and a server skeleton. It does not connect to a directory yet. Nothing here is released or supported. See [limitations](docs/limitations.md).
 
 ## About the name
 
@@ -32,7 +34,18 @@ Requires Go 1.24 or newer.
 go build ./...
 ```
 
-Run every check with `make all` or `scripts/check.sh all`. Run one stage with `scripts/check.sh <stage>`. Continuous integration is committed but gated: its jobs run only when the repository variable `FD_CI_ENABLED` is `true` (see the [Phase 0 plan](docs/engineering/phase-0-plan.md)).
+Run every check with `make all` or `scripts/check.sh all`. Run one stage with `scripts/check.sh <stage>`. Continuous integration runs on every pull request and push; the repository variables that switch jobs on and off are described in the [pipeline guide](docs/engineering/pipeline.md).
+
+### What you can run today
+
+Build both binaries into `bin/`, then verify an exported audit ledger offline:
+
+```shell
+go build -o bin/ ./cmd/...
+bin/fdirctl audit verify --events events.jsonl --checkpoints checkpoints.jsonl --pubkey checkpoint-key.pem
+```
+
+`fdirctl audit verify` exits 0 when the ledger verifies and 1 when it does not. The server binary is a skeleton and does not write to the ledger yet.
 
 `faithful-directory --check-config` exits 3 exactly when running the server would refuse to start. Until the audit ledger is wired in (Phase 1) the binary has only a non-durable log sink, so `configs/example.json` (`audit.allow_non_durable` false) fails `--check-config` and start-up with "audit sink is not durable." For development, set `audit.allow_non_durable`, `FD_AUDIT_ALLOW_NON_DURABLE=true` or `--dev-allow-log-audit` (see `configs/dev.json`). The configuration file rejects unknown keys, so the example cannot carry a comment about this.
 
@@ -47,6 +60,8 @@ The project uses only the Go standard library until an architecture decision rec
 - [Architecture decision records](docs/adr/README.md)
 - [End-state design](docs/design/end-state-spec.md)
 - [Phase 0 plan and team contracts](docs/engineering/phase-0-plan.md)
+- [Limitations](docs/limitations.md)
+- [Releasing](docs/releasing.md)
 
 ## Security
 
@@ -54,8 +69,10 @@ Please do not report security problems in public issues. See [SECURITY.md](SECUR
 
 ## Contributing
 
-Contributions are welcome once the repository is open. Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) (for AI coding agents), and the [code of conduct](CODE_OF_CONDUCT.md) first. Changes are recorded in [CHANGELOG.md](CHANGELOG.md).
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) (for AI coding agents), and the [code of conduct](CODE_OF_CONDUCT.md) first. Changes are recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
 Copyright 2026 Faithful Oversight, LLC. Licensed under the [Apache License, Version 2.0](LICENSE).
+
+Active Directory, Microsoft Entra ID, Okta and other product names are trademarks of their owners. Faithful Oversight is not affiliated with or endorsed by them.

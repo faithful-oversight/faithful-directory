@@ -5,10 +5,11 @@
 
 ## 1. Purpose and limits
 
-Faithful Directory manages Active Directory, Okta and Entra ID, and logs every administrator, help desk, self-service and platform action. The owner wants verbose audit logging that meets at least the baseline audit-logging requirements of ten common frameworks. This file maps those requirements to the draft schema and lists what is missing.
+Faithful Directory is designed to manage Active Directory, Okta and Entra ID, and to log every administrator, help desk, self-service and platform action. Phase 0 does not connect to any directory, and the tables below describe the planned design. The owner wants verbose audit logging that meets at least the baseline audit-logging requirements of ten common frameworks. This file maps those requirements to the draft schema and lists what is missing.
 
 Read this first:
 
+- PCI DSS, ISO/IEC, SOC 2, CJIS and CIS are names and marks of their owners (PCI Security Standards Council, ISO and IEC, AICPA, the FBI CJIS Division and the Center for Internet Security). Faithful Oversight is not affiliated with or endorsed by them.
 - Faithful Directory **supports** these requirements. It does **not** make an organization compliant. Compliance depends on how the customer deploys, configures and operates it, and on scope the customer controls.
 - This is **not legal advice**. Customers must confirm obligations with their own counsel, auditor, or assessor.
 - Licensed standards (PCI DSS, ISO/IEC 27001 and 27002) are referenced by requirement number in paraphrased wording. They are not quoted at length.
@@ -23,7 +24,7 @@ The ten requested frameworks are all reasonable. Two others come up often and ar
 
 | Framework | Version in force | Evidence |
 |---|---|---|
-| PCI DSS | v4.0.1 (June 2024). All v4.0 future-dated requirements have been mandatory since 2025-03-31. | [PCI DSS v4.0.1 text (university-hosted copy of the PCI SSC PDF)](https://www.middlebury.edu/sites/default/files/2025-01/PCI-DSS-v4_0_1.pdf); [PCI SSC blog](https://blog.pcisecuritystandards.org/now-is-the-time-for-organizations-to-adopt-the-future-dated-requirements-of-pci-dss-v4-x). No newer version was found. |
+| PCI DSS | v4.0.1 (June 2024). All v4.0 future-dated requirements have been mandatory since 2025-03-31. | PCI DSS v4.0.1 (PCI Security Standards Council, [Document Library](https://www.pcisecuritystandards.org/document_library/)); [PCI SSC blog](https://blog.pcisecuritystandards.org/now-is-the-time-for-organizations-to-adopt-the-future-dated-requirements-of-pci-dss-v4-x). No newer version was found. |
 | SOX / PCAOB | AS 2201 and AS 1215 (current PCAOB standards); SEC Reg. S-X Rule 2-06 | [PCAOB AS 2201](https://pcaobus.org/oversight/standards/auditing-standards/details/AS2201); [SEC press release 2003-11](https://www.sec.gov/news/press/2003-11.htm) |
 | SOC 2 | AICPA 2017 Trust Services Criteria, revised points of focus (2022) | Criterion numbers from the AICPA TSC. Full text is behind a paywall and was not retrieved. **[UNVERIFIED]** wording |
 | HIPAA Security Rule | 45 CFR 164.302-318 as in force. The January 2025 NPRM is **not final**. HHS regulatory agenda now projects final action around July 2027. | [eCFR 164.312](https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-C/section-164.312); [Fierce Healthcare](https://www.fiercehealthcare.com/health-tech/feds-push-back-hipaa-security-rule-overhaul-july-2027) |
@@ -33,19 +34,19 @@ The ten requested frameworks are all reasonable. Two others come up often and ar
 | NIST SP 800-171 / CMMC | SP 800-171 Rev 3 (May 2024). CMMC Level 2 is defined against Rev 2 practices (110 requirements). The CMMC acquisition rule took effect 2025-11-10 and phases in over three years. | [NIST SP 800-171r3](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-171r3.pdf); [KPMG alert](https://kpmg.com/us/en/articles/2025/cybersecurity-dod-final-rule-on-cmmc-contract-requirements-reg-alert.html). The Rev 2 basis for Level 2 is **[UNVERIFIED]** here (the eCFR fetch of 32 CFR 170.14 failed). |
 | ISO/IEC 27001 | 27001:2022, Annex A controls 8.15, 8.16, 8.17, 5.28; 27002:2022 guidance | [ISMS.online summary of 8.15](https://www.isms.online/iso-27001/annex-a-2022/8-15-logging-2022/) (secondary; the standard is licensed) |
 | NYDFS | 23 NYCRR Part 500 as amended 2023 (Second Amendment) | [Cornell LII 500.6](https://www.law.cornell.edu/regulations/new-york/23-NYCRR-500.6) |
-| FBI CJIS Security Policy | **v6.1, dated 2026-06-25** (v6.0 was 2024-12-27) | [SC Media](https://www.scworld.com/brief/fbi-cjis-security-policy-updates-to-version-6-1); AU parameters from [Texas DPS companion document v6.1](https://www.dps.texas.gov/sites/default/files/documents/securityreview/documents/RequirementCompanionDoc_v6-1.pdf) (state agency copy; the FBI PDF itself was not retrieved) |
+| FBI CJIS Security Policy | **v6.1, dated 2026-06-25** (v6.0 was 2024-12-27) | [SC Media](https://www.scworld.com/brief/fbi-cjis-security-policy-updates-to-version-6-1); AU parameters from the [FBI CJIS Security Policy Resource Center](https://www.fbi.gov/services/cjis/cjis-security-policy-resource-center) (the FBI PDF itself was not retrieved) |
 
 ## 3. Requirements by framework
 
-"Meets it" describes what the draft schema does today. **Gap** points to section 9.
+"Planned design" describes what the draft schema and the planned product do; Phase 0 enforces little of it (see [limitations](../limitations.md)). **Gap** points to section 9.
 
 ### 3.1 PCI DSS v4.0.1 (Requirement 10)
 
 Scope note: Faithful Directory is in PCI scope only if it manages accounts in, or connects to, the cardholder data environment (CDE). Most of Requirement 10 applies to every system in scope.
 
-| ID | What it requires for audit logs | How Faithful Directory meets it | Source |
+| ID | What it requires for audit logs | Planned design | Source |
 |---|---|---|---|
-| 10.2.1 | Audit logs are enabled and active on all in-scope components. | Ledger written on every action; fails closed. `audit.start`, `audit.stop`. | [PCI DSS v4.0.1](https://www.middlebury.edu/sites/default/files/2025-01/PCI-DSS-v4_0_1.pdf) |
+| 10.2.1 | Audit logs are enabled and active on all in-scope components. | Ledger written on every action; fails closed. `audit.start`, `audit.stop`. | PCI DSS v4.0.1 ([PCI SSC Document Library](https://www.pcisecuritystandards.org/document_library/)) |
 | 10.2.1.1 | Log every individual user access to cardholder data. | Directory objects that hold CHD are not stored by this product. Reads of regulated objects need a read action. **Gap 7.** | same |
 | 10.2.1.2 | Log all actions taken with administrative access, including use of application or system accounts. | `actor.tier`, `actor.roles`, `actor.type=service`; every catalog action. Non-user object actions missing. **Gap 2.** | same |
 | 10.2.1.3 | Log all access to the audit logs. | `audit.log.read`, `audit.export`. | same |
@@ -69,7 +70,7 @@ Scope note: Faithful Directory is in PCI scope only if it manages accounts in, o
 
 SOX has no list of log fields. Audit-log expectations come from the auditor's testing of IT general controls (ITGCs) over access, program change, and operations. COSO is the usual control framework. **[UNVERIFIED]** that COSO names logging specifically; COSO text was not retrieved (it is licensed).
 
-| ID | What it requires for audit logs | How Faithful Directory meets it | Source |
+| ID | What it requires for audit logs | Planned design | Source |
 |---|---|---|---|
 | AS 2201 .36, .47 | The auditor must understand how IT affects control flow. The reliability of automated controls depends on effective ITGCs. | Complete, tamper-evident records of access and change support auditor testing. | [PCAOB AS 2201](https://pcaobus.org/oversight/standards/auditing-standards/details/AS2201) |
 | AS 2201 B28-B33 | Reliance on prior-year testing of automated controls requires effective controls over program changes, program access, and computer operations. | Change: `intent.*`, `flight.*`, `config.change`, `update.*` with `authorization.approvals`. Access: user, group, role, and elevation actions. Operations: `backup.run`, `node.*`. | same |
@@ -84,7 +85,7 @@ SOX has no list of log fields. Audit-log expectations come from the auditor's te
 
 Criterion numbers are from the AICPA 2017 TSC. The criteria text could not be read (paywall), so the descriptions are the authors' understanding. All rows **[UNVERIFIED]** until checked against the licensed text.
 
-| ID | What it requires for audit logs | How Faithful Directory meets it | Source |
+| ID | What it requires for audit logs | Planned design | Source |
 |---|---|---|---|
 | CC6.1 | Logical access controls protect information assets. Logs show who accessed what. | `auth.*`, `authorization`, `actor.auth`. | [AICPA TSC](https://www.aicpa-cima.com/resources/download/2017-trust-services-criteria-with-revised-points-of-focus-2022) **[UNVERIFIED]** |
 | CC6.2, CC6.3 | Users are registered, authorized, changed, and removed with approval. | `user.*`, `access.*`, `role.*`, `authorization.approvals`. | same |
@@ -101,7 +102,7 @@ SOC 2 sets no log retention period. Type II auditors need logs for the whole obs
 
 The January 2025 proposed rule would change much of the Security Rule. It is **not final**. HHS agenda dates now point to about July 2027. Whether the proposal changes audit-log or retention text was not verified; the coverage consulted does not say. Do not design to the proposal.
 
-| ID | What it requires for audit logs | How Faithful Directory meets it | Source |
+| ID | What it requires for audit logs | Planned design | Source |
 |---|---|---|---|
 | 164.312(b) | Use mechanisms that record and examine activity in systems that hold ePHI. | The ledger records activity. Faithful Directory does not hold ePHI, but it controls access to systems that do. | [eCFR 164.312](https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-C/section-164.312) |
 | 164.308(a)(1)(ii)(D) | Regularly review records of system activity such as audit logs and access reports. | SIEM forwarding. Review record missing. **Gap 1.** | [eCFR 164.308](https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-C/section-164.308) **[UNVERIFIED]** (fetch failed; wording from memory) |
@@ -113,7 +114,7 @@ The January 2025 proposed rule would change much of the Security Rule. It is **n
 
 ### 3.5 GDPR
 
-| ID | What it requires for audit logs | How Faithful Directory meets it | Source |
+| ID | What it requires for audit logs | Planned design | Source |
 |---|---|---|---|
 | Art. 5(1)(c) | Keep personal data adequate, relevant and limited to what is necessary. | "Verbose about actions, sparing with personal data" principle; `privacy.personal_data[]`; per-destination `minimal` profile. | [GDPR Art. 5](https://gdpr-info.eu/art-5-gdpr/) |
 | Art. 5(1)(e) | Keep identifiable data no longer than necessary. | Retention classes; pseudonymize archived events; purge logged. | same |
@@ -126,7 +127,7 @@ The January 2025 proposed rule would change much of the Security Rule. It is **n
 
 ### 3.6 CCPA/CPRA and CPPA regulations
 
-| ID | What it requires for audit logs | How Faithful Directory meets it | Source |
+| ID | What it requires for audit logs | Planned design | Source |
 |---|---|---|---|
 | Civ. Code 1798.100(c) | Collection, use, retention and sharing must be reasonably necessary and proportionate to disclosed purposes. | Same minimization design as GDPR. | [CCPA statute](https://cppa.ca.gov/regulations/pdf/ccpa_statute_eff_20260101.pdf) (as cited in 11 CCR 7002) |
 | 11 CCR 7101(a), (b) | Keep records of consumer requests and responses for at least 24 months. Each record notes request date, nature, how made, response date, nature of response, and basis for any denial. Keep records secure. | `privacy.request.*` events. The required fields are not all present. **Gap 8.** | [CPPA regulations text](https://www.cppa.ca.gov/regulations/pdf/cppa_regs.pdf) |
@@ -144,7 +145,7 @@ The CPPA regulations were effective 2026-01-01. Risk assessment compliance began
 
 Control names come from the NIST catalog. The SP 800-171 Rev 3 text was confirmed; the 800-53 text is from background knowledge of the public catalog and is marked **[UNVERIFIED]** in this session. Release 5.2.0 targets software development and deployment; no AU change was found in it, but that could not be confirmed. **[UNVERIFIED]**
 
-| ID | What it requires for audit logs | How Faithful Directory meets it | Source |
+| ID | What it requires for audit logs | Planned design | Source |
 |---|---|---|---|
 | AU-2 | Define the event types to be logged and review the list. | Section 4 action catalog; test enforces mapping. Add an annual-review note. | [NIST CSRC](https://csrc.nist.gov/projects/risk-management/sp800-53-controls/release-search) **[UNVERIFIED]** |
 | AU-3 | Records contain event type, time, location, source, outcome, and identities. | Envelope covers all. | same |
@@ -171,7 +172,7 @@ Control names come from the NIST catalog. The SP 800-171 Rev 3 text was confirme
 
 ### 3.8 ISO/IEC 27001:2022 Annex A (and 27002:2022 guidance)
 
-| ID | What it requires for audit logs | How Faithful Directory meets it | Source |
+| ID | What it requires for audit logs | Planned design | Source |
 |---|---|---|---|
 | A.8.15 Logging | Produce, store, protect, and analyze logs. Guidance: user ID, activity, date and time, device or system and location, network address and protocol; log access attempts, data access, configuration changes, privileged use, identity administration, and enabling or disabling security tools. Protect logs so no user can alter or delete their own, using techniques such as append-only storage and hashing. De-identify when sharing with vendors. | Envelope plus catalog. System location missing. **Gap 10.** | [ISMS.online](https://www.isms.online/iso-27001/annex-a-2022/8-15-logging-2022/) (secondary summary) |
 | A.8.16 Monitoring activities | Monitor networks, systems and applications for anomalous behavior and act on it. | SIEM forwarding; alerting. Review and alert events missing. **Gap 1.** | same; control text not read **[UNVERIFIED]** |
@@ -183,7 +184,7 @@ ISO sets no log retention period. ISO guidance says logging every event may be i
 
 ### 3.9 NYDFS 23 NYCRR Part 500
 
-| ID | What it requires for audit logs | How Faithful Directory meets it | Source |
+| ID | What it requires for audit logs | Planned design | Source |
 |---|---|---|---|
 | 500.6(a) | Securely maintain systems that, to the extent applicable and based on the risk assessment, (1) can reconstruct material financial transactions and (2) include audit trails to detect and respond to cybersecurity events with a reasonable likelihood of materially harming normal operations. | Full action ledger with correlation; Faithful Directory supplies the identity-and-access part of the audit trail. | [Cornell LII 500.6](https://www.law.cornell.edu/regulations/new-york/23-NYCRR-500.6) |
 | 500.6(b) | Keep the records required by this section for not fewer than five years. | 7-year archive covers it. | same. The 2017 text had separate 5-year and 3-year periods. The version consulted applies five years to all records. Confirm against the official DFS text. **[UNVERIFIED]** from the primary DFS publication |
@@ -192,9 +193,9 @@ ISO sets no log retention period. ISO guidance says logging every event may be i
 
 Parameters below are taken from a state agency copy of the v6.1 requirements companion. They apply only if the customer handles criminal justice information.
 
-| ID | What it requires for audit logs | How Faithful Directory meets it | Source |
+| ID | What it requires for audit logs | Planned design | Source |
 |---|---|---|---|
-| AU-2 | Log successful and unsuccessful log-ons; permission attempts (access, create, write, delete, change); password changes; privileged-account actions; and access to, modification of, or destruction of audit logs. Review event types annually. | `auth.*`, `status=denied`, `user.password.*`, tier and roles, `audit.log.read`, `audit.retention.purge`. | [Texas DPS v6.1 companion](https://www.dps.texas.gov/sites/default/files/documents/securityreview/documents/RequirementCompanionDoc_v6-1.pdf) |
+| AU-2 | Log successful and unsuccessful log-ons; permission attempts (access, create, write, delete, change); password changes; privileged-account actions; and access to, modification of, or destruction of audit logs. Review event types annually. | `auth.*`, `status=denied`, `user.password.*`, tier and roles, `audit.log.read`, `audit.retention.purge`. | [FBI CJIS Security Policy v6.1](https://www.fbi.gov/services/cjis/cjis-security-policy-resource-center) **[UNVERIFIED]** (not checked against the FBI text) |
 | AU-3 | Type, time, location, source, outcome, and identities. (The III transaction fields are for the agency's own CJI systems.) | Envelope. | same |
 | AU-3(1) | Also session or transaction duration, source and destination addresses, object name, bytes. | **Gap 6.** | same |
 | AU-3(3) | Limit personal information in audit records to the minimum necessary. | Privacy design. See section 8. | same |
@@ -279,7 +280,7 @@ Each field is required by at least one framework. "Draft field" is the name in `
 
 | Framework | Requirement | Source |
 |---|---|---|
-| PCI DSS 10.5.1 | 12 months of history; most recent 3 months immediately available | [PCI DSS v4.0.1](https://www.middlebury.edu/sites/default/files/2025-01/PCI-DSS-v4_0_1.pdf) |
+| PCI DSS 10.5.1 | 12 months of history; most recent 3 months immediately available | PCI DSS v4.0.1 ([PCI SSC Document Library](https://www.pcisecuritystandards.org/document_library/)) |
 | SOX | No log retention period for the company. Auditor retains workpapers 7 years (Rule 2-06). Many companies keep ITGC evidence 7 years. Policy-driven. | [SEC](https://www.sec.gov/news/press/2003-11.htm) |
 | SOC 2 | Not specified; policy-driven. Must cover the audit period. **[UNVERIFIED]** | AICPA TSC |
 | HIPAA | 6 years for required documentation (164.316(b)(2)(i)). Raw logs not named; use 6 years as the safe floor. | [eCFR 164.316](https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-C/section-164.316) |
@@ -289,7 +290,7 @@ Each field is required by at least one framework. "Draft field" is the name in `
 | CMMC Level 2 | Not specified beyond the NIST practice; policy-driven. | KPMG |
 | ISO 27001 8.15 | Not specified; policy-driven. | ISMS.online |
 | NYDFS 500.6(b) | 5 years (see 3.9 for caveat). | [Cornell LII](https://www.law.cornell.edu/regulations/new-york/23-NYCRR-500.6) |
-| CJIS AU-11 | At least 1 year. | [Texas DPS v6.1](https://www.dps.texas.gov/sites/default/files/documents/securityreview/documents/RequirementCompanionDoc_v6-1.pdf) |
+| CJIS AU-11 | At least 1 year. | [FBI CJIS Security Policy v6.1](https://www.fbi.gov/services/cjis/cjis-security-policy-resource-center) **[UNVERIFIED]** (not checked against the FBI text) |
 
 ### 6.1 Default profile: confirmed with one correction
 
@@ -323,13 +324,13 @@ Design strengths already in the draft: fail-closed writes, hash chain with check
 
 Verbose logs hold personal data (names, UPNs, IP addresses, device IDs). Privacy law requires minimization and limited storage. Security and legal-duty logging is still allowed. The design resolves the tension as follows.
 
-| Constraint | Source | How the design resolves it |
+| Constraint | Source | Planned design |
 |---|---|---|
 | Collect only what is necessary (GDPR) | [GDPR Art. 5(1)(c)](https://gdpr-info.eu/art-5-gdpr/) | Record action detail, not personal content. Secrets never logged. `privacy.personal_data[]` lists the personal fields in each event. |
 | Keep identifiable data only as long as necessary | [GDPR Art. 5(1)(e)](https://gdpr-info.eu/art-5-gdpr/) | Retention classes. Pseudonymize archived events after a set period; the ledger hashes a canonical form so the chain still verifies. Purges are logged. |
 | Pseudonymization is a recognized safeguard | [GDPR Art. 32(1)](https://gdpr-info.eu/art-32-gdpr/) | Per-destination `pseudonymized` flag. Pseudonymized data may still count as personal data (EDPB view). **[UNVERIFIED]** |
 | Reasonably necessary and proportionate collection and retention (CCPA) | [Civ. Code 1798.100(c)](https://cppa.ca.gov/regulations/pdf/ccpa_statute_eff_20260101.pdf) | `privacy.purpose` limits use; per-destination `minimal` profile. |
-| Limit personal information in audit records to the minimum | CJIS AU-3(3), [Texas DPS v6.1](https://www.dps.texas.gov/sites/default/files/documents/securityreview/documents/RequirementCompanionDoc_v6-1.pdf) | Same design. |
+| Limit personal information in audit records to the minimum | CJIS AU-3(3), [FBI CJIS Security Policy v6.1](https://www.fbi.gov/services/cjis/cjis-security-policy-resource-center) **[UNVERIFIED]** (not checked against the FBI text) | Same design. |
 | De-identify logs shared with vendors | ISO 8.15 guidance, [ISMS.online](https://www.isms.online/iso-27001/annex-a-2022/8-15-logging-2022/) | Destination profile `minimal` with pseudonymization on. |
 | Limit use of consumer request records | [11 CCR 7101(d)](https://www.cppa.ca.gov/regulations/pdf/cppa_regs.pdf) | `privacy.purpose=legal_obligation`; role-limited access. |
 | Access and erasure requests reach logs | GDPR Art. 15, 17; CCPA deletion | `privacy.data_subjects[]` is a data-subject index so requests can be answered by UID without full scans. Security logs may be retained under the exemptions below. Requests themselves are logged (`privacy.request.*`). |

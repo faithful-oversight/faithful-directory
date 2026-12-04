@@ -32,6 +32,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- The fuzz stage runs a target once more only when Go's fuzzing engine ends with "context deadline exceeded" and writes no failing input, a toolchain race at the deadline seen on a hosted runner; a second such ending, or any real failure, fails the stage.
+- The missing-file case moved to `TestFileStoreMissingFileIsReadError`, which proves on every platform that a missing events file is a read error, and also removes the file under a live store where the platform allows it. The old case failed on Windows, which refuses to remove an open file; the first Windows run on `integration/v1` found it.
 - First hosted CI run findings: Semgrep flagged an AWS-key-like example group name in three documents (now described instead of quoted), Trivy flagged the PEM header in a Gitleaks allowlist regex (now written so it no longer forms a header), and OSV flagged `opentelemetry-api` 1.37.0 in the Semgrep tool environment (upgraded to 1.45.3 with Semgrep 1.188.0).
 - `tools/osv-scanner.toml`: six advisories in `mcp` 1.29.0 and `wcmatch` 8.5.2, which Semgrep 1.188.0 pins in its own tool environment, are skipped with reasons until 2027-03-03 (Filip, 2026-12-03).
 - `RepairTruncatedTail` reads backward in 64 KiB blocks instead of loading the whole ledger, and refuses (with `ErrCorrupt`, removing nothing) an unterminated suffix longer than one record, which a crash cannot leave (review finding R7-04).
@@ -73,6 +75,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Public text states Phase 0 as it is: the README lead describes the 1.0 target, CI and Windows statements are current, and the limitations page covers the Windows file store (no lock, directory sync or Unix file checks), unenforced retention and legal hold, and unverified control identifiers. `SECURITY.md` names no supported release, states aims instead of promises, and adds research rules. The audit events target design and the requirements matrix are marked as the plan, standards link to their publishers, and non-affiliation notices are added (reviews of PR #2).
+- README, `SUPPORT.md` and `SECURITY.md` describe the public repository: the status banner says what Phase 0 holds and links the limitations, and reports go through GitHub private vulnerability reporting.
 - Exit codes follow the portfolio table: 0 ok, 1 findings, 2 usage, 3 input or configuration error, 4 internal or runtime failure. `faithful-directory` used 64, 2, 3 and 1; `fdirctl` used 64 for usage and 3 for internal errors (review finding G3a-03).
 - ADRs 0002 (Go), 0009 (OCSF events) and 0012 (Go engineering baseline) are accepted (Filip, 2026-12-03).
 - `AGENTS.md` names the assistant roles: Claude builds and fixes, and ChatGPT and Grok are independent reviewers. Finding IDs carry a reviewer prefix (`R` for ChatGPT, `G` for Grok).

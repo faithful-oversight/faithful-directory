@@ -310,3 +310,48 @@ class PullRequestStages(TempDirCase):
         repo = self.project()
         self.assertEqual(self.check(repo, "dco", CI="true").returncode, 1)
         self.assertEqual(self.check(repo, "dco").returncode, 0)
+
+
+@needs_bash
+class FuzzDeadlineRetry(TempDirCase):
+    """The fuzz stage retries only Go's "context deadline exceeded" ending with no failing input."""
+
+    FUZZ = HEADER + "package p\n\nimport \"testing\"\n\nfunc FuzzX(f *testing.F) { f.Fuzz(func(*testing.T, []byte) {}) }\n"
+
+    def run_with_fake_go(self, outputs: list[tuple[int, str]]) -> tuple[str, int]:
+        repo = self.project({"p/p.go": HEADER + "package p\n", "p/p_test.go": self.FUZZ})
+        shim = self.tmp / "shim"
+        shim.mkdir()
+        calls = self.tmp / "calls"
+        script = ["#!/bin/bash", f'n=$(($(cat "{calls}" 2>/dev/null || echo 0) + 1)); echo "$n" > "{calls}"']
+        for i, (code, text) in enumerate(outputs, start=1):
+            script.append(f'if [[ $n -eq {i} ]]; then printf "%s\\n" {text!r}; exit {code}; fi')
+        script.append("exit 0")
+        go = shim / "go"
+        go.write_text("\n".join(script) + "\n", encoding="utf-8")
+        go.chmod(0o755)
+        result = self.check(repo, "fuzz", PATH=f"{shim}:/usr/bin:/bin")
+        return result.stdout + result.stderr, int(calls.read_text())
+
+    def test_deadline_without_failing_input_is_retried_once(self) -> None:
+        out, calls = self.run_with_fake_go([(1, "--- FAIL: FuzzX (20.30s)\n    context deadline exceeded")])
+        self.assertEqual(calls, 2)
+        self.assertIn("running it once more", out)
+        self.assertIn("PASS  fuzz", out)
+
+    def test_a_second_deadline_fails(self) -> None:
+        deadline = (1, "context deadline exceeded")
+        out, calls = self.run_with_fake_go([deadline, deadline])
+        self.assertEqual(calls, 2)
+        self.assertIn("FAIL  fuzz", out)
+
+    def test_a_real_failure_is_never_retried(self) -> None:
+        crash = (1, "context deadline exceeded\nFailing input written to testdata/fuzz/FuzzX/abc")
+        out, calls = self.run_with_fake_go([crash])
+        self.assertEqual(calls, 1)
+        self.assertIn("FAIL  fuzz", out)
+
+    def test_another_failure_is_never_retried(self) -> None:
+        out, calls = self.run_with_fake_go([(1, "panic: boom")])
+        self.assertEqual(calls, 1)
+        self.assertIn("FAIL  fuzz", out)
