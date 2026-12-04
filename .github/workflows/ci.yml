@@ -331,6 +331,10 @@ jobs:
           PR_LABELS: ${{ steps.pr.outputs.labels }}
           # Dependabot commits are exempt only on a pull request Dependabot opened.
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          # Lets the DCO check confirm a squash merge of an already-checked pull
+          # request through the API (scripts/dco_squash.py). Read-only token.
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           PR_TITLE="$(cat "$RUNNER_TEMP/title.txt")"
           export PR_TITLE

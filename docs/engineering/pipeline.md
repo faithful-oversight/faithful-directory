@@ -468,6 +468,18 @@ exactly `false`.
 every case: an older success hiding a newer failure, re-run attempts, runs from pull requests and
 other branches, cancelled and timed-out runs, a skipped aggregate job, and waiting.
 
+### Squash merges of checked pull requests
+
+GitHub writes a squash merge with the maintainer who merged it as author and the pull request description as the message. The author's own sign-off is therefore missing even when every commit of the pull request had one, and GitHub's "require sign-off on web-based commits" setting does not add it to pull request merges. Every merge from `integration/v1` into `main` would fail the DCO check.
+
+On 2026-12-04 Filip approved this rule: an unsigned commit passes when `scripts/dco_squash.py` confirms, from git and the GitHub API and never from the message, that:
+
+- git records GitHub (`noreply@github.com`) as the committer, and the commit has one parent;
+- exactly one merged pull request in this repository has the commit as its merge commit, into `main` or `integration/*`;
+- every commit of that pull request passes the same rules: a matching sign-off, an entry in the exception list, or a Dependabot commit on a pull request Dependabot opened.
+
+The check needs `REPO` and a read-only `GH_TOKEN`, which the pull request job passes. Without them, or when any API call fails, the old rule applies and the commit fails. Each trusted commit prints a notice naming its pull request. `DcoSquashMerges` in `scripts/tests/test_pr_scripts.py` covers each condition.
+
 ### The DCO exception list
 
 `scripts/check_dco.sh` requires a `Signed-off-by` that matches the author on every commit in the
