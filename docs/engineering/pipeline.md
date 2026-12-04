@@ -8,10 +8,14 @@ SPDX-License-Identifier: Apache-2.0
 This page describes the checks that every change to Faithful Directory goes through, how to turn
 them on, how to run them on your own machine, and how to add one.
 
-The pipeline is committed and **switched off**. Private-repository Actions minutes are used up, and
-the repository is not public yet, so every job in every workflow is gated by a repository variable
-(`FD_CI_ENABLED`). Nothing runs, and nothing bills, until the owner sets it. The scheduled nightly
-run has its own switch (`FD_CI_NIGHTLY_ENABLED`, off by default) because it is the expensive part.
+**Status (2026-12-03).** CI is on. The repository variables `FD_CI_ENABLED` and
+`FD_CI_REQUIRED_CHECK` are `true`, and "All checks passed" is a required check on `main` and
+`integration/v1`. CI runs on every pull request and push. The Windows job (`test-windows`, the
+portable Go tests) runs on pushes and manual runs, not on pull requests or merge groups. It has run
+on `integration/v1` and on a manual run. The scheduled nightly run has its own switch
+(`FD_CI_NIGHTLY_ENABLED`), which is unset while the repository is private because the nightly run is
+the expensive part. The sections below keep the switch-on runbook, in case a fork or a new
+repository needs it.
 
 ## Principles
 
@@ -38,7 +42,7 @@ run has its own switch (`FD_CI_NIGHTLY_ENABLED`, off by default) because it is t
 ## Overview
 
 ```text
- pull request / merge queue                    push to main               nightly (03:37 UTC)
+ pull request / merge queue                    push (main, integration/**)  nightly (03:37 UTC)
  --------------------------                    -------------              -------------------
    hygiene   lint   test(-race, coverage)        the same jobs,            the same jobs, plus
    audit-catalog   fuzz(20s)                     plus test-windows         nightly-deep   (flake x3, Go 1.24,
@@ -189,8 +193,8 @@ Other switches (repository variables):
 ### What it costs
 
 Estimates for a private repository, in billed minutes. Windows minutes cost 2x and macOS minutes
-cost 10x on private repositories, which is why Windows runs only on `main` and on the schedule, and
-macOS runs only in a release. **Public repositories get free standard GitHub-hosted runners**, so
+cost 10x on private repositories, which is why Windows runs only on pushes, manual runs and the
+schedule, and macOS runs only in a release. **Public repositories get free standard GitHub-hosted runners**, so
 none of these numbers is a cost once the repository is public.
 
 | Run | Jobs | Rough Linux-equivalent minutes |
@@ -209,7 +213,7 @@ Dependabot version updates also run as Actions workflows on private repositories
 
 Dependabot aside, the cost you control is this:
 
-- Leave `FD_CI_NIGHTLY_ENABLED` unset while the repository is private and minutes are tight.
+- Leave `FD_CI_NIGHTLY_ENABLED` unset while the repository is private (as it is today) and minutes are tight.
 - Run the deep jobs by hand when you want them (Actions, CI, Run workflow, tick `deep`). A manual
   deep run does not need `FD_CI_NIGHTLY_ENABLED`, and its deep jobs must all pass (see below).
 - Turn the nightly on, with `gh variable set FD_CI_NIGHTLY_ENABLED --body true`, when the
@@ -221,7 +225,7 @@ A merge into `integration/v1` or `main` is a push, so it starts the push run in 
 
 Run `scripts/check.sh list` for the current list of stages and groups. "Blocking" means a failure
 fails the aggregate check and so blocks the merge. Columns show where the stage runs: **PR** is pull requests and the merge
-queue, **Main** is pushes to `main`, **Nightly** is the schedule, **Release** is `release.yml`
+queue, **Main** is pushes (to `main` or `integration/**`) and manual runs, **Nightly** is the schedule, **Release** is `release.yml`
 (which runs all of `ci.yml`).
 
 | Group | Stage | Tool | Purpose | PR | Main | Nightly | Release | Blocking |

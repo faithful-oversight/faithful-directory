@@ -1,6 +1,6 @@
 # Faithful Directory — end-state UX specification (v1 draft)
 
-- Status: **[DRAFTED]** 2026-11-22 by Claude. The [end-state preview](faithful-directory-end-state.html) is the visual form of this document; if they disagree, the preview wins until Filip confirms.
+- Status: **[DRAFTED]** 2026-11-22 by Claude. The [end-state preview](faithful-directory-end-state.html) is the visual form of this document; if they disagree, the preview wins until Filip confirms. The preview's Inter and indigo styling is not the final brand: Filip decided on 2026-12-03 that the preview will be aligned to the live Faithful Oversight brand in a follow-up pull request.
 - Inputs: Filip's decisions F1–F4 (planning README in the workspace repository), the [multi-model review](multi-model-review.md), and the earlier concepts.
 - Goal (Filip): settle the end state visually, so phase 0 knows what to build toward. Everything here is the 1.0 target unless marked **later**.
 

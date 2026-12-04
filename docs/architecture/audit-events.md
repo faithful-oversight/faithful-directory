@@ -116,6 +116,8 @@ A reader resolves an attempt ID in this order:
 
 ## 5. Retention and protection
 
+> **Target design, not enforced in Phase 0.** This section describes what the product is meant to do. Phase 0 calculates retention and holds in `internal/audit/retention.go` but has no purge or archive job, no legal-hold workflow, no audit roles, no key service integration and no alerting. See [limitations](../limitations.md).
+
 - Retention is set per `retention_class`; defaults satisfy the longest common requirement in the matrix and are configurable by the customer's own legal or compliance owner. Default profile `max`: 93 days searchable online (PCI's "three months immediately available"), 13 months online or nearline, 7 years in a write-once archive held on a separate system. Named profiles `pci`, `hipaa`, `nydfs`, `cjis`, `gdpr-minimal` and `max` let a customer subject to only some frameworks choose shorter periods. Privacy request events are kept at least 24 months under every profile. Purges are themselves logged (`audit.retention.purge`); events under legal hold are never purged.
 - Personal data in archived events can be pseudonymized after a configurable period while keeping the chain verifiable: the ledger hashes a canonical form in which personal fields are replaced by keyed hashes, so pseudonymization never breaks verification.
 - Access to audit data is read-only, role-limited and logged (`audit.log.read`). Nobody, including administrators, can edit or delete events inside the retention period.
@@ -124,6 +126,8 @@ A reader resolves an attempt ID in this order:
 - Roles: `audit-reader` (read and export, logged) and `audit-admin` (retention, destinations, legal holds) are separate from system administration. Checkpoint signing keys are held apart from the ledger writer (HSM, KMS or a separate key service), and key rotation is logged (`audit.key.rotate`).
 
 ## 6. Destination profiles
+
+> Destinations and their profiles are part of the same target design. Phase 0 has no SIEM or archive delivery. See [limitations](../limitations.md).
 
 Each SIEM or archive destination has a profile: encoding (OCSF JSON, CEF, LEEF), field set (`full` or `minimal`), and pseudonymization (on or off). The default for SIEM destinations is `full`, pseudonymization off; for third-party analytics destinations, `minimal` with pseudonymization on. The `minimal` field set drops every value at a declared personal-data path unless it is already a pseudonym token, so it never carries raw personal data such as source IP addresses or user names. Retention profiles are implemented as data in `internal/audit/retention.go`; their periods are working defaults pending the customer's own legal confirmation.
 

@@ -427,16 +427,44 @@ func TestFileStoreClosedAndCanceled(t *testing.T) {
 	if err := st.ReadEvents(t.Context(), func(Event) error { return nil }); !errors.Is(err, ErrClosed) {
 		t.Errorf("read after close: %v", err)
 	}
-	// A file removed from under the store is a read error, not an empty ledger.
-	// Windows refuses to remove a file that the store holds open, so the case
-	// can only be built where removal succeeds.
-	st2, _ := OpenFileStore(filepath.Join(t.TempDir(), "x"), filepath.Join(t.TempDir(), "y"))
-	if err := os.Remove(st2.eventsPath); err != nil {
-		t.Logf("cannot remove an open file on %s (%v); missing-file case not built", runtime.GOOS, err)
-	} else if err := st2.ReadEvents(t.Context(), func(Event) error { return nil }); err == nil {
-		t.Error("missing file read as empty")
+}
+
+// TestFileStoreMissingFileIsReadError checks that a missing events file is a
+// read error, never an empty ledger. The portable case points a fresh store's
+// events path at a file that does not exist, so it needs no deletion of an open
+// file. Where the platform allows removing an open file (every Unix), the file
+// is also removed from under a live store, and that removal must succeed.
+func TestFileStoreMissingFileIsReadError(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st, err := OpenFileStore(filepath.Join(dir, "events.jsonl"), filepath.Join(dir, "checkpoints.jsonl"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
 	}
-	_ = st2.Close()
+	t.Cleanup(func() { _ = st.Close() })
+
+	st.mu.Lock()
+	st.eventsPath = filepath.Join(dir, "absent.jsonl")
+	st.mu.Unlock()
+	if err := st.ReadEvents(t.Context(), func(Event) error { return nil }); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("read of a missing events file: %v, want an error wrapping os.ErrNotExist", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		return // Windows refuses to remove a file that the store holds open.
+	}
+	dir2 := t.TempDir()
+	st2, err := OpenFileStore(filepath.Join(dir2, "events.jsonl"), filepath.Join(dir2, "checkpoints.jsonl"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = st2.Close() })
+	if err := os.Remove(st2.eventsPath); err != nil {
+		t.Fatalf("remove the events file under a live store: %v", err)
+	}
+	if err := st2.ReadEvents(t.Context(), func(Event) error { return nil }); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("read after the file was removed: %v, want an error wrapping os.ErrNotExist", err)
+	}
 }
 
 func TestScanJSONL(t *testing.T) {

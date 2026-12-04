@@ -2,13 +2,7 @@
 
 ## Supported versions
 
-Only the latest release receives security fixes. Until the first release, the `main` branch is the only supported version.
-
-| Version | Supported |
-| --- | --- |
-| Latest release | Yes |
-| `main` before the first release | Yes |
-| Older releases | No |
+No release is supported, because nothing has been released yet. Security reports about the current development branches (`integration/v1` and `main`) are welcome, and fixes are best effort.
 
 ## Reporting a vulnerability
 
@@ -26,9 +20,17 @@ Never include real directory exports, logs, credentials, or other data from a re
 
 ## What to expect
 
-- Acknowledgement within 5 business days.
-- An initial assessment within 10 business days.
-- Coordinated disclosure: a fix, a release, and a published advisory, with credit to you unless you prefer otherwise.
+This is a volunteer-maintained project, so these are aims, not guarantees.
+
+- We aim to acknowledge your report within 5 business days.
+- We aim to give an initial assessment within 10 business days.
+- Where we confirm the issue, we aim to provide a fix or mitigation, and to publish an advisory with credit to you unless you prefer otherwise.
+
+## Research rules
+
+- Test only on instances you run yourself, using synthetic data.
+- Do not access, change or keep data that is not yours.
+- Do not disclose the problem publicly before a fix is available or a date we have agreed with you.
 
 ## Scope
 
@@ -38,4 +40,4 @@ Out of scope: problems in third-party dependencies (report those upstream), and 
 
 ## Security design
 
-See [docs/architecture/threat-model.md](docs/architecture/threat-model.md) for the threat model and the controls in place, and [docs/architecture/audit-events.md](docs/architecture/audit-events.md) for how security-relevant actions are recorded.
+See the threat model's section [Phase 0: what the code mitigates today, and what remains](docs/architecture/threat-model.md#phase-0-what-the-code-mitigates-today-and-what-remains) for what the code does today, and [docs/limitations.md](docs/limitations.md) for what it does not do. [docs/architecture/audit-events.md](docs/architecture/audit-events.md) is the target design for recording security-relevant actions.

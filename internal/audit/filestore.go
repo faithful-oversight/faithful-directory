@@ -32,12 +32,15 @@ type FileStore struct {
 	closed     bool
 }
 
-// OpenFileStore opens, creating if absent, the two files with mode 0600. An
-// existing file is accepted only if it is a regular file with no group or
-// world permissions, owned by the current user, with a single link; it is
-// opened without following symlinks and checked on the opened handle. Both
-// files are locked, so one process (one store) owns a file set: a second
-// store over either file fails with ErrLocked.
+// OpenFileStore opens, creating if absent, the two files with mode 0600. On
+// Unix, an existing file is accepted only if it is a regular file with no
+// group or world permissions, owned by the current user (or root), with a
+// single link; it is opened without following symlinks (O_NOFOLLOW) and
+// checked on the opened handle. Both files are locked, so one process (one
+// store) owns a file set: a second store over either file fails with
+// ErrLocked. On other platforms the store only checks for a regular file,
+// takes no lock and does not sync the directory, so the operator must ensure
+// a single writer.
 func OpenFileStore(eventsPath, checkpointsPath string) (*FileStore, error) {
 	if eventsPath == "" || checkpointsPath == "" || eventsPath == checkpointsPath {
 		return nil, errors.New("audit: need two distinct file paths")

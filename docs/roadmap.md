@@ -1,6 +1,6 @@
 # Faithful Directory: delivery roadmap and working method
 
-- Status: **[PLANNED]** 2026-11-21. Phases and order are a proposal for Filip.
+- Status (2026-12-03): **Phase 0 is merged into `integration/v1`** (PR #1, 2026-12-03) and CI is on. Phases 1 to 8 are still planned, and their order is a proposal for Filip. Nothing is released, and `main` holds only the initial commit while development continues on `integration/v1`. See [limitations](limitations.md) for what Phase 0 does not do.
 - Goal (Filip, 2026-11-21): a full, polished product from the start, covering AD plus Okta, Entra ID, and other sensible connectors.
 
 "Polished from the start" is met by making each release complete for what it covers (docs, tests, threat model, signed release) rather than by shipping everything at once. Read-only capability comes first, because it is useful on day one and cannot damage a directory.
@@ -26,7 +26,7 @@ Platform pieces (signed releases, migrations that allow rollback, certificate ha
 
 Work must survive a daily or weekly usage limit at any point.
 
-1. **Checkpoint file:** `CHECKPOINT.md` in the product repo (here, [CHECKPOINT.md](../CHECKPOINT.md) until the repo exists) records the current phase, the last finished task, the next task, open branches and PRs, and anything half-done.
+1. **Checkpoint file:** `CHECKPOINT.md` in the product repo (at the repository root: [CHECKPOINT.md](../CHECKPOINT.md)) records the current phase, the last finished task, the next task, open branches and PRs, and anything half-done.
 2. **Small tasks:** each task is sized to finish, test and commit well inside one session (roughly one package or one feature slice). No task leaves the tree failing.
 3. **Commit early:** work is committed to a `claude/<topic>` branch at every green step and pushed, so nothing lives only in a session.
 4. **Resume rule:** a new session reads `CHECKPOINT.md`, fetches `main`, lists open PRs, then continues the "next task." This is added to the product repo's `AGENTS.md`.
@@ -43,6 +43,6 @@ Work must survive a daily or weekly usage limit at any point.
 
 ## Constraints known today
 
-- Private-repo GitHub Actions minutes are exhausted until the reset on 2026-12-01; phase 0 CI on a private repo waits for that, though local `scripts/check.sh` runs do not.
+- CI has run since 2026-12-03 (`FD_CI_ENABLED` is `true`). The nightly run stays off (`FD_CI_NIGHTLY_ENABLED` unset) while the repository is private, to save Actions minutes. See the [pipeline guide](engineering/pipeline.md).
 - A real AD lab is needed from phase 1 (the ephemeral lab idea is parked in the backlog); Samba AD in CI covers LDAP behavior but not everything Windows does. **[CONFIRM WITH FILIP]** what lab is available.
 - Okta offers free developer orgs. Whether a free Entra ID developer tenant is still obtainable is **[UNVERIFIED]**.
