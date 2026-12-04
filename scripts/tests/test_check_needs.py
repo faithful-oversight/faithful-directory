@@ -66,12 +66,15 @@ class CheckNeeds(unittest.TestCase):
                 check_needs.failures(skipped, "pull_request", private), ["dependency-review (skipped)"]
             )
 
-    def test_windows_runs_on_main_and_nightly_not_on_pull_requests(self) -> None:
+    def test_windows_may_be_skipped_only_on_private_pull_requests_and_queue(self) -> None:
         skipped = needs(test_windows="skipped")
         for event in ("pull_request", "merge_group"):
             self.assertEqual(check_needs.failures(skipped, event, "true"), [])
+            for private in ("false", "", "unknown"):
+                self.assertEqual(check_needs.failures(skipped, event, private), ["test-windows (skipped)"])
         for event in ("push", "schedule", "workflow_dispatch", "", "unknown"):
-            self.assertEqual(check_needs.failures(skipped, event, "true"), ["test-windows (skipped)"])
+            for private in ("true", "false"):
+                self.assertEqual(check_needs.failures(skipped, event, private), ["test-windows (skipped)"])
 
     def test_deep_jobs_are_skippable_only_on_events_that_do_not_ask_for_them(self) -> None:
         for job in sorted(check_needs.DEEP_JOBS):

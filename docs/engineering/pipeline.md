@@ -8,13 +8,12 @@ SPDX-License-Identifier: Apache-2.0
 This page describes the checks that every change to Faithful Directory goes through, how to turn
 them on, how to run them on your own machine, and how to add one.
 
-**Status (2026-12-03).** CI is on. The repository variables `FD_CI_ENABLED` and
-`FD_CI_REQUIRED_CHECK` are `true`, and "All checks passed" is a required check on `main` and
-`integration/v1`. CI runs on every pull request and push. The Windows job (`test-windows`, the
-portable Go tests) runs on pushes and manual runs, not on pull requests or merge groups. It has run
-on `integration/v1` and on a manual run. The scheduled nightly run has its own switch
-(`FD_CI_NIGHTLY_ENABLED`), which is unset while the repository is private because the nightly run is
-the expensive part. The sections below keep the switch-on runbook, in case a fork or a new
+**Status (2026-12-04).** The repository is public and CI is on. The repository variables
+`FD_CI_ENABLED`, `FD_CI_REQUIRED_CHECK` and `FD_CI_NIGHTLY_ENABLED` are `true`, "All checks passed"
+is a required check on `main` and `integration/v1`, and both branches merge through the merge queue.
+CI runs on every pull request, merge group and push. The Windows job (`test-windows`, the portable
+Go tests) runs on every event in a public repository; a private one skips it on pull requests and in
+the merge queue to save minutes. The job reads the real visibility. The sections below keep the switch-on runbook, in case a fork or a new
 repository needs it.
 
 ## Principles
@@ -239,7 +238,7 @@ queue, **Main** is pushes (to `main` or `integration/**`) and manual runs, **Nig
 | hygiene | `fdlint` | `fdlint` (custom) | Project rules that no off-the-shelf linter has | yes | yes | yes | yes | yes |
 | lint | `lint` | golangci-lint | Static analysis, 30+ linters, `.golangci.yml` | yes | yes | yes | yes | yes |
 | test | `test` | `go test` | `-race -shuffle=on`, per-package coverage gate | yes | yes | yes | yes | yes |
-| test | `test` (job `test-windows`) | `go test` | The suite on Windows | no | yes | yes | yes | yes |
+| test | `test` (job `test-windows`) | `go test` | The suite on Windows (pull requests only when public) | public | yes | yes | yes | yes |
 | audit-catalog | `audit-catalog` | go test, custom | Audit catalog, compliance mapping, no-secrets tests must exist and pass | yes | yes | yes | yes | yes |
 | fuzz | `fuzz` | `go test -fuzz` | Every `Fuzz*` target for 20 seconds | yes | yes | yes | yes | yes |
 | security-deps | `govulncheck` | `govulncheck` | Known vulnerabilities in reachable code | yes | yes | yes | yes | yes |
