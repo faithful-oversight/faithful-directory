@@ -309,3 +309,141 @@ class PrSize(TempDirCase):
         head = self.commit(repo, "build: deps", files={"go.sum": "x\n" * 500}, a="1\n")
         result = self.size(repo, base, head, FD_PR_SIZE_WARN="20")
         self.assertNotIn("::warning::", result.stdout)
+
+
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+path = [a for a in sys.argv[1:] if not a.startswith("-") and a != "api"][0]
+data = json.load(open(os.environ["FAKE_GH_DATA"]))
+if path not in data:
+    print("not found: " + path, file=sys.stderr)
+    sys.exit(1)
+print(json.dumps([data[path]]))
+"""
+
+
+@needs_bash
+class DcoSquashMerges(TempDirCase):
+    """An unsigned squash merge passes only if GitHub made it from a pull request whose commits all pass."""
+
+    REPO = "faithful-oversight/faithful-directory"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = self.make_repo()
+        (self.repo / "scripts").mkdir()
+        for name in ("check_dco.sh", "dco_squash.py"):
+            shutil.copy(SCRIPTS / name, self.repo / "scripts" / name)
+        self.base = self.git(self.repo, "rev-parse", "HEAD")
+        shim = self.tmp / "shim"
+        shim.mkdir()
+        (shim / "gh").write_text(FAKE_GH, encoding="utf-8")
+        (shim / "gh").chmod(0o755)
+        self.data = self.tmp / "gh.json"
+        self.path = f"{shim}:{self.env['PATH']}"
+
+    def squash(self, committer_email: str = "noreply@github.com") -> str:
+        """A commit authored by the merging maintainer, with only Claude's sign-off, as GitHub writes it."""
+        (self.repo / "f").write_text("x", encoding="utf-8")
+        self.git(self.repo, "add", "-A")
+        env = self.env | {
+            "GIT_AUTHOR_NAME": "Maintainer", "GIT_AUTHOR_EMAIL": "m@example.com",
+            "GIT_COMMITTER_NAME": "GitHub", "GIT_COMMITTER_EMAIL": committer_email,
+        }
+        result = run(["git", "commit", "-q", "-m", "feat: thing (#7)\n\nSigned-off-by: Claude <noreply@anthropic.com>"], self.repo, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.git(self.repo, "rev-parse", "HEAD")
+
+    def api(self, sha: str, *, merged: bool = True, base: str = "integration/v1", user: str = "claude",
+            inner: list[tuple[str, str, str]] | None = None, repo: str | None = None) -> None:
+        pr = {"number": 7, "merged_at": "2026-12-04T00:00:00Z" if merged else None, "merge_commit_sha": sha,
+              "base": {"ref": base, "repo": {"full_name": repo or self.REPO}}, "user": {"login": user}}
+        commits = [{"sha": s, "commit": {"author": {"name": n.split(" <")[0], "email": n.split(" <")[1][:-1]},
+                                          "message": m}} for s, n, m in (inner or [
+            ("a" * 40, "Claude <noreply@anthropic.com>", "feat: x\n\nSigned-off-by: Claude <noreply@anthropic.com>")])]
+        self.data.write_text(json.dumps({
+            f"repos/{self.REPO}/commits/{sha}/pulls": [pr],
+            f"repos/{self.REPO}/pulls/7/commits?per_page=100": commits,
+        }), encoding="utf-8")
+
+    def dco(self, exceptions: str = "", **env: str):
+        path = self.repo / ".github" / "dco-exceptions.txt"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(exceptions, encoding="utf-8")
+        full = self.env | {"PATH": self.path, "FAKE_GH_DATA": str(self.data), "REPO": self.REPO} | env
+        return run(["bash", str(self.repo / "scripts" / "check_dco.sh"), self.base, "HEAD"], self.repo, full)
+
+    def test_a_squash_of_a_checked_pull_request_passes(self) -> None:
+        sha = self.squash()
+        self.api(sha)
+        result = self.dco()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("squash merge of pull request #7 into integration/v1", result.stdout)
+
+    def test_main_is_an_allowed_base(self) -> None:
+        sha = self.squash()
+        self.api(sha, base="main")
+        self.assertEqual(self.dco().returncode, 0)
+
+    def test_without_repo_the_old_rule_applies(self) -> None:
+        sha = self.squash()
+        self.api(sha)
+        result = self.dco(REPO="")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"commit {sha} has no 'Signed-off-by: Maintainer <m@example.com>'", result.stdout)
+
+    def test_a_commit_not_made_by_github_fails(self) -> None:
+        sha = self.squash(committer_email="m@example.com")
+        self.api(sha)
+        result = self.dco()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not GitHub", result.stdout)
+
+    def test_an_unmerged_or_unknown_pull_request_fails(self) -> None:
+        sha = self.squash()
+        self.api(sha, merged=False)
+        self.assertEqual(self.dco().returncode, 1)
+        self.api("b" * 40)  # the pull request's merge commit is another SHA
+        self.assertEqual(self.dco().returncode, 1)
+        self.api(sha, repo="someone/fork")
+        self.assertEqual(self.dco().returncode, 1)
+
+    def test_another_base_branch_fails(self) -> None:
+        sha = self.squash()
+        self.api(sha, base="feature/x")
+        result = self.dco()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not main or integration/*", result.stdout)
+
+    def test_an_unsigned_commit_inside_the_pull_request_fails(self) -> None:
+        sha = self.squash()
+        self.api(sha, inner=[("c" * 40, "Claude <noreply@anthropic.com>", "feat: x")])
+        result = self.dco()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"commit {'c' * 40} of pull request #7 has no sign-off", result.stdout)
+
+    def test_a_sign_off_by_someone_else_inside_the_pull_request_fails(self) -> None:
+        sha = self.squash()
+        self.api(sha, inner=[("c" * 40, "Claude <noreply@anthropic.com>", "feat: x\n\nSigned-off-by: Other <o@example.com>")])
+        self.assertEqual(self.dco().returncode, 1)
+
+    def test_a_listed_inner_commit_passes(self) -> None:
+        sha = self.squash()
+        self.api(sha, inner=[("c" * 40, "Claude <noreply@anthropic.com>", "feat: x")])
+        result = self.dco(exceptions=f"{'c' * 40} # approved\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_dependabot_inner_commits_pass_only_on_its_own_pull_request(self) -> None:
+        sha = self.squash()
+        bot = ("d" * 40, "dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>", "chore(deps): bump")
+        self.api(sha, user="dependabot[bot]", inner=[bot])
+        self.assertEqual(self.dco().returncode, 0)
+        self.api(sha, user="claude", inner=[bot])
+        self.assertEqual(self.dco().returncode, 1)
+
+    def test_an_api_failure_fails_closed(self) -> None:
+        sha = self.squash()
+        self.data.write_text("{}", encoding="utf-8")
+        result = self.dco()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"commit {sha} has no 'Signed-off-by", result.stdout)

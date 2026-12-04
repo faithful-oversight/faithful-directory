@@ -18,7 +18,13 @@
 # rules, a short SHA is refused, and a malformed list fails the check. A missing
 # list means no exceptions.
 #
-# Usage: PR_AUTHOR=<login> scripts/check_dco.sh <base-sha> <head-sha>
+# A squash merge that GitHub made from a pull request whose own commits all pass
+# this check also passes, even though its author (the maintainer who merged) has
+# no sign-off. scripts/dco_squash.py decides this from git and the GitHub API,
+# never from the commit message, and only when REPO is set and gh is available
+# (Filip, 2026-12-04).
+#
+# Usage: PR_AUTHOR=<login> [REPO=<owner/name>] scripts/check_dco.sh <base-sha> <head-sha>
 
 set -euo pipefail
 
@@ -50,6 +56,12 @@ if [[ -e "$exceptions_file" ]]; then
   done < "$exceptions_file"
 fi
 
+# The listed SHAs, one per line, for dco_squash.py.
+excepted_list="$(mktemp)"
+trap 'rm -f "$excepted_list"' EXIT
+for entry in "${!excepted[@]}"; do printf '%s\n' "$entry"; done > "$excepted_list"
+squashes=0
+
 # List the range first. An error inside a process substitution would not stop
 # the loop below, and an unreadable range would then count as "all signed off".
 if ! commits="$(git rev-list --no-merges "${base}..${head}")"; then
@@ -76,14 +88,22 @@ while read -r sha; do
       excused=$((excused + 1))
       continue
     fi
+    if [[ -n "${REPO:-}" ]] && command -v gh > /dev/null 2>&1; then
+      if reason="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/dco_squash.py" "$sha" "$excepted_list" 2>&1)"; then
+        echo "::notice::commit ${sha} has no sign-off by its author but is a ${reason}"
+        squashes=$((squashes + 1))
+        continue
+      fi
+      echo "commit ${sha} is not a trusted squash merge: ${reason}"
+    fi
     echo "::error::commit ${sha} has no 'Signed-off-by: ${author}' trailer"
     status=1
   fi
 done <<< "$commits"
 
 if [[ $status -eq 0 ]]; then
-  if [[ $excused -gt 0 ]]; then
-    echo "every commit is signed off, or is one of the ${excused} on the reviewed exception list"
+  if [[ $excused -gt 0 || $squashes -gt 0 ]]; then
+    echo "every commit is signed off, or is one of the ${excused} on the reviewed exception list or the ${squashes} squash merges of checked pull requests"
   else
     echo "every commit is signed off"
   fi
