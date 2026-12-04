@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Tests that back the assessment of the first four CodeQL alerts on `main`: request values cannot forge a log record through the access log, the panic log or `LogAuditSink`, and secret attribute values never get a SHA-256 digest (`docs/reviews/2026-12-04-codeql-alerts.md`).
 - The DCO check accepts a squash merge that GitHub made from a merged pull request into `main` or `integration/*` when every commit of that pull request passes the check, confirmed through git and the GitHub API (`scripts/dco_squash.py`). GitHub writes squash merges with the merger as author and does not add the merger's sign-off (Filip, 2026-12-04).
 - `.github/dco-exceptions.txt` lists the squash commits of PR #1 and PR #2, whose author (the merger) had no matching sign-off; GitHub now adds the merger's sign-off to web merges (Filip, 2026-12-04).
 - Planning documents imported from the workspace planning folder: architecture overview, threat model, delivery roadmap, architecture decision records 0001 to 0014, and the end-state design.
