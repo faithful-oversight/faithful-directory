@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Tests that back the assessment of the first four CodeQL alerts on `main`: request values cannot forge a log record through the access log, the panic log or `LogAuditSink`, and secret attribute values never get a SHA-256 digest (`docs/reviews/2026-12-04-codeql-alerts.md`).
 - The DCO check accepts a squash merge that GitHub made from a merged pull request into `main` or `integration/*` when every commit of that pull request passes the check, confirmed through git and the GitHub API (`scripts/dco_squash.py`). GitHub writes squash merges with the merger as author and does not add the merger's sign-off (Filip, 2026-12-04).
 - `.github/dco-exceptions.txt` lists the squash commits of PR #1 and PR #2, whose author (the merger) had no matching sign-off; GitHub now adds the merger's sign-off to web merges (Filip, 2026-12-04).
 - Planning documents imported from the workspace planning folder: architecture overview, threat model, delivery roadmap, architecture decision records 0001 to 0014, and the end-state design.
@@ -78,6 +79,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Pull requests target `main` directly and merge through the merge queue; `integration/v1` is retired, because squash merges into `main` did not share history with it (Filip, 2026-12-04). Dependabot targets `main` again.
+- The Windows tests run on pull requests and in the merge queue once the repository is public, so a Windows-only failure is caught before the merge. A private repository still skips them there, and the aggregate requires them unless the visibility is exactly private.
 - Public text states Phase 0 as it is: the README lead describes the 1.0 target, CI and Windows statements are current, and the limitations page covers the Windows file store (no lock, directory sync or Unix file checks), unenforced retention and legal hold, and unverified control identifiers. `SECURITY.md` names no supported release, states aims instead of promises, and adds research rules. The audit events target design and the requirements matrix are marked as the plan, standards link to their publishers, and non-affiliation notices are added (reviews of PR #2).
 - README, `SUPPORT.md` and `SECURITY.md` describe the public repository: the status banner says what Phase 0 holds and links the limitations, and reports go through GitHub private vulnerability reporting.
 - Exit codes follow the portfolio table: 0 ok, 1 findings, 2 usage, 3 input or configuration error, 4 internal or runtime failure. `faithful-directory` used 64, 2, 3 and 1; `fdirctl` used 64 for usage and 3 for internal errors (review finding G3a-03).

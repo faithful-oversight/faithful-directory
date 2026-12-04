@@ -182,6 +182,9 @@ func (r *Redactor) limit(v any, cut bool) (out any, truncated bool, sum string, 
 	if s, ok := v.(string); ok {
 		full = s
 	}
+	// An integrity digest of the full value, so a reader can check the cut text
+	// against the original. It is not password hashing: secret attributes are
+	// dropped in apply before limit runs (TestSecretValuesAreNeverDigested).
 	h := sha256.Sum256([]byte(full))
 	return cutText(full, r.max), true, hex.EncodeToString(h[:]), nil
 }

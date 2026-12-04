@@ -1,8 +1,3 @@
-# NOTE: Dependabot's own update runs use GitHub Actions minutes in a private
-# repository. While minutes are exhausted (see docs/engineering/pipeline.md),
-# leave Dependabot version updates off in the repository settings, or set
-# open-pull-requests-limit to 0 below, until the repository is public.
-#
 # The web interface (ADR 0003) does not exist yet, and Dependabot reports an error
 # for a directory that is missing, so there is no npm entry. The pull request that
 # adds web/package.json adds it; docs/engineering/pipeline.md has the entry to paste.

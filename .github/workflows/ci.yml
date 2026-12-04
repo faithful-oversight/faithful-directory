@@ -112,10 +112,13 @@ jobs:
 
   test-windows:
     name: Test (Windows)
-    # Windows minutes cost double on private repositories, so this does not run on
-    # pull requests or in the merge queue.
+    # Windows minutes cost double on private repositories, so there it does not
+    # run on pull requests or in the merge queue. A public repository runs it on
+    # every event, so a Windows-only failure is caught before the merge. The
+    # condition reads the real visibility, not a variable.
     if: >-
-      vars.FD_CI_ENABLED == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+      vars.FD_CI_ENABLED == 'true'
+      && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.event.repository.private == false)
       && (github.event_name != 'schedule' || vars.FD_CI_NIGHTLY_ENABLED == 'true')
     runs-on: windows-2025
     timeout-minutes: 30

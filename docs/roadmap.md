@@ -1,6 +1,6 @@
 # Faithful Directory: delivery roadmap and working method
 
-- Status (2026-12-03): **Phase 0 is merged into `integration/v1`** (PR #1, 2026-12-03) and CI is on. Phases 1 to 8 are still planned, and their order is a proposal for Filip. Nothing is released, and `main` holds only the initial commit while development continues on `integration/v1`. See [limitations](limitations.md) for what Phase 0 does not do.
+- Status (2026-12-04): **Phase 0 is on `main` and the repository is public** (2026-12-04), and CI is on. Phases 1 to 8 are still planned, and their order is a proposal for Filip. Nothing is released, and `main` holds only the initial commit while development continues on `integration/v1`. See [limitations](limitations.md) for what Phase 0 does not do.
 - Goal (Filip, 2026-11-21): a full, polished product from the start, covering AD plus Okta, Entra ID, and other sensible connectors.
 
 "Polished from the start" is met by making each release complete for what it covers (docs, tests, threat model, signed release) rather than by shipping everything at once. Read-only capability comes first, because it is useful on day one and cannot damage a directory.
