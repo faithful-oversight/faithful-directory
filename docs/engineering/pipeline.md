@@ -259,6 +259,7 @@ queue, **Main** is pushes (to `main` or `integration/**`) and manual runs, **Nig
 | docs | `codespell` | codespell | Spelling | yes | yes | yes | yes | yes |
 | docs | `vale` | Vale | Prose style (Google style plus project vocabulary) | yes | yes | yes | yes | yes |
 | docs | `links` | lychee | Local links on every run; external links too when `FD_LINKS=full` | yes | yes | nightly: all | yes | yes |
+| docs | `preview` | `python3` (standard library) | End-state preview: committed HTML equals a fresh build, font files match their SHA-256 table, design tokens meet WCAG AA. The browser and axe-core check (`check.py`) stays manual because CI has no Playwright or pinned axe-core | yes | yes | yes | yes | yes |
 | package | `build` | `go build` | Cross-compile for every target, stamped, and trimmed | yes | yes | yes | yes | yes |
 | package | `repro` | `go build`, `sha256sum` | Build twice, bytes must match | yes | yes | yes | yes | yes |
 | package | `sbom` | `cyclonedx-gomod` | CycloneDX SBOM per binary | yes | yes | yes | yes | yes |

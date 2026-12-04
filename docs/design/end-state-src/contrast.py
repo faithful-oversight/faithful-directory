@@ -102,9 +102,10 @@ def pairs(t):
             bgc = over(g(f"{tint}-soft"), g(base))
             for fg in fgs:
                 out.append(("text", TEXT_MIN, f"{fg} on {tint}-soft over {base}", g(fg), bgc))
-    # Buttons: ink on the accent fill, normal and hover (hover brightens by 8%).
+    # Buttons: ink on the accent fill, normal and hover. Hover is `filter:brightness(1.08)` on the whole button,
+    # so the ink brightens too, not just the fill.
     out.append(("text", TEXT_MIN, "acc-ink on acc (primary button)", g("acc-ink"), g("acc")))
-    out.append(("text", TEXT_MIN, "acc-ink on acc, hover", g("acc-ink"), brighten(g("acc"), 1.08)))
+    out.append(("text", TEXT_MIN, "acc-ink on acc, hover", brighten(g("acc-ink"), 1.08), brighten(g("acc"), 1.08)))
     # Non-text: control borders against the surface on each side, and the focus ring.
     for bg in ("bg", "surface", "surface2", "bg2"):
         out.append(("ui", UI_MIN, f"ctl border on {bg}", over(g("ctl"), g(bg)), g(bg)))

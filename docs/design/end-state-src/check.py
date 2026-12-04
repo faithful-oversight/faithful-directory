@@ -5,6 +5,10 @@
   - any design-token contrast pair below WCAG AA (contrast.py);
   - text below 12px, an icon button below 44px at 390px, a heading level that jumps, tabs that do not follow the APG
     keyboard pattern, or a skip link that is not first, visible on focus and effective.
+  - a font that did not really load (document.fonts.ready, then check() and status "loaded" for every family and weight in use),
+    or any request that is not file:, data: or about: (the preview must make no network request);
+  - topology animation still running under prefers-reduced-motion, a legacy saved accent that changes the brass accent or
+    overflows at 390px, or the Preview label missing on a phone.
 It runs every role x view (plus detail routes, every tab, and the open command bar / role switcher / More sheet) at
 390px and 1366px, in dark and light.
 
@@ -13,7 +17,7 @@ axe-core is a check-time dev tool only (MPL-2.0). It is installed from the pinne
 If Playwright, Chrome or axe-core is missing the check exits 2 and says what is missing. It never passes without running.
 
 Usage: python3 check.py [--shots DIR]"""
-import sys, pathlib, json, hashlib, os
+import sys, pathlib, json, hashlib, os, re
 here = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
 import contrast
@@ -81,6 +85,27 @@ AXE_RUN = """async () => {
   return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")).slice(0, 4), count: v.nodes.length }));
 }"""
 
+FONT_SPECS = [f'{wt} 16px "{fam}"' for fam, wts in (("Fraunces", (400, 500, 600)), ("FO Body", (400, 600)), ("IBM Plex Mono", (400,))) for wt in wts]
+EXPECTED_FACES = {("Fraunces", "100 900"), ("FO Body", "400"), ("FO Body", "600"), ("IBM Plex Mono", "400")}
+FONT_CHECK = """async (specs) => {
+  await document.fonts.ready;
+  const out = [];
+  for (const s of specs) {
+    try { await document.fonts.load(s); } catch (e) { out.push("load failed: " + s); continue; }
+    if (!document.fonts.check(s)) out.push("document.fonts.check false: " + s);
+  }
+  await document.fonts.ready;
+  const faces = [...document.fonts].map((f) => ({ family: f.family.replace(/"/g, ""), weight: f.weight, status: f.status }));
+  faces.forEach((f) => { if (f.status !== "loaded") out.push("FontFace " + f.family + " " + f.weight + " is " + f.status); });
+  return { out, faces: faces.map((f) => [f.family, f.weight]) };
+}"""
+CHIP_JS = """() => { const d = document.querySelector(".demo"); if (!d) return { shown: false };
+  const vis = (el) => { const r = el.getBoundingClientRect(), cs = getComputedStyle(el); return r.width > 1 && r.height > 1 && cs.display !== "none" && cs.visibility !== "hidden"; };
+  const full = d.querySelector(".demo-full"), short = d.querySelector(".demo-short");
+  const name = [...d.childNodes].filter((n) => !(n.nodeType === 1 && n.getAttribute("aria-hidden") === "true")).map((n) => n.textContent).join("").trim();
+  const r = d.getBoundingClientRect();
+  return { shown: vis(d), shortShown: vis(short), fullShown: vis(full), name, inside: r.left >= 0 && r.right <= innerWidth }; }"""
+
 with sync_playwright() as p:
     try:
         launch = {"executable_path": "/usr/bin/google-chrome"} if os.path.exists("/usr/bin/google-chrome") else {}
@@ -101,8 +126,12 @@ with sync_playwright() as p:
         for msg in pg.evaluate(PAGE_CHECKS):
             errors.append(f"{ctx}: {msg}")
 
+    def settle(pg):
+        """Wait for fonts and two animation frames instead of a fixed sleep."""
+        pg.evaluate("document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))")
+
     def visit(pg, route):
-        pg.evaluate(f"FD.go({json.dumps(route)})"); pg.wait_for_timeout(60)
+        pg.evaluate(f"FD.go({json.dumps(route)})"); settle(pg)
 
     def audit_view(pg, ctx, route, tabs=True):
         visit(pg, route)
@@ -110,7 +139,7 @@ with sync_playwright() as p:
         if tabs:
             ids = pg.evaluate("[...document.querySelectorAll('#view [role=tab]')].map((t) => t.id)")
             for tid in ids:
-                pg.evaluate(f"document.getElementById({json.dumps(tid)}).click()"); pg.wait_for_timeout(40)
+                pg.evaluate(f"document.getElementById({json.dumps(tid)}).click()"); settle(pg)
                 audit(pg, f"{ctx} {route} [{tid}]")
 
     def detail_routes(pg, role):
@@ -121,13 +150,30 @@ with sync_playwright() as p:
           if (c.includes('evidence')) o.evidence = r[0].id; return o; }})()""")
         return [f"{k}/{v}" for k, v in want.items()]
 
+    def new_context(w, h, **kw):
+        """A context that fails the run on any request that is not file:, data: or about: and never lets one out."""
+        ctx = b.new_context(viewport={"width": w, "height": h}, **kw)
+        def block(route):
+            errors.append(f"network request: {route.request.url[:100]}"); route.abort()
+        ctx.route(lambda u: not u.startswith(("file:", "data:", "about:")), block)
+        return ctx
+
     first = True
     for (w, h) in VIEWPORTS:
-        pg = b.new_page(viewport={"width": w, "height": h})
+        pg = new_context(w, h).new_page()
         pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
         pg.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
         pg.goto(url)
         pg.add_script_tag(path=str(AXE_JS))
+        # Fonts: all four embedded faces decode and load, for every family and weight in use.
+        fc = pg.evaluate(FONT_CHECK, FONT_SPECS)
+        errors += [f"{w}px: {m}" for m in fc["out"]]
+        if {(f, wt) for f, wt in fc["faces"]} != EXPECTED_FACES: errors.append(f"{w}px: declared font faces are {sorted(map(tuple, fc['faces']))}")
+        # The Preview label stays visible: the full label on desktop, a compact "Preview" with the same accessible name on a phone.
+        chip = pg.evaluate(CHIP_JS)
+        if not chip["shown"] or chip["name"] != "Preview \u00b7 synthetic data" or not chip["inside"]: errors.append(f"{w}px: Preview label missing or wrong: {chip}")
+        elif w <= 760 and not (chip["shortShown"] and not chip["fullShown"]): errors.append(f"{w}px: phone should show the compact 'Preview' label: {chip}")
+        elif w > 760 and not chip["fullShown"]: errors.append(f"{w}px: desktop should show the full Preview label: {chip}")
         # Skip link: first focusable element, visible on focus, moves focus to #view without changing the route.
         hash0 = pg.evaluate("location.hash")
         pg.keyboard.press("Tab")
@@ -158,7 +204,7 @@ with sync_playwright() as p:
             for name, js in (("command bar", "FD.actions.palette()"), ("role switcher", "FD.actions['role.open']()"),
                              ("more sheet", "FD.actions['more.open']()"), ("more sections", "FD.actions['nav.more']('platform,certs,connectors')")):
                 if name == "more sheet" and w > 760: continue
-                pg.evaluate(js); pg.wait_for_timeout(60)
+                pg.evaluate(js); settle(pg)
                 audit(pg, f"{w}px/{theme}/admin {name}")
                 pg.keyboard.press("Escape")
         pg.evaluate("FD.state.prefs.theme='dark'")
@@ -167,7 +213,7 @@ with sync_playwright() as p:
             # Roles without the Evidence workspace must get a scoped trace, never a dead link to it.
             pg.evaluate("FD.state.role='employee'")
             rid = pg.evaluate("FD.state.requests.find(r => r.who === FD.me().id).id")
-            pg.evaluate(f"FD.go('requests/{rid}')"); pg.wait_for_timeout(60)
+            pg.evaluate(f"FD.go('requests/{rid}')"); settle(pg)
             if pg.evaluate("!!document.querySelector('#view a[href^=\"#/evidence\"]')"): errors.append("employee/requests: link to Evidence")
             if pg.evaluate("document.querySelector('[data-testid=trace-id]')?.textContent") != rid or not pg.evaluate("document.querySelectorAll('#view .trace .tr').length > 1"):
                 errors.append("employee/requests: scoped trace panel missing")
@@ -179,7 +225,7 @@ with sync_playwright() as p:
                 html = pg.evaluate(f"FD.ui.trace('{other}')")
                 if "<a " in html or "href" in html: errors.append(f"{role}: non-request correlation {other} renders as a link")
             pg.evaluate("FD.state.role='employee'")
-            pg.evaluate(f"FD.go('requests/{other}')"); pg.wait_for_timeout(60)
+            pg.evaluate(f"FD.go('requests/{other}')"); settle(pg)
             if pg.evaluate("document.querySelector('#view').innerText.includes('failed to draw')"): errors.append("employee: unmatched correlation broke Requests")
             # Tabs keyboard pattern (APG): arrows move and select, Home and End jump, focus follows, only the selected tab is in the tab order.
             pg.evaluate("FD.state.role='admin'"); visit(pg, f"intent/{pg.evaluate('FD.data.intents[0].id')}")
@@ -192,6 +238,40 @@ with sync_playwright() as p:
                     pg.keyboard.press(key); c = cur()
                     if c["sel"] != want or c["focus"] != want: errors.append(f"tabs: {key} expected {want}, got selected {c['sel']} focused {c['focus']}")
         pg.close()
+
+    # Reduced motion: SMIL ignores the CSS media query, so the page must pause it itself, also when the preference changes while open.
+    ANIM = """() => { const svg = document.querySelector("#view svg animateMotion")?.ownerSVGElement; return svg ? { paused: svg.animationsPaused(), t: svg.getCurrentTime(), dots: [...svg.querySelectorAll(".ov-dot")].map((d) => getComputedStyle(d).display) } : null; }"""
+    for pref in ("reduce", "no-preference"):
+        ctx = new_context(1366, 768, reduced_motion=pref); pg = ctx.new_page()
+        pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        pg.goto(url); pg.evaluate("FD.state.role='admin'"); visit(pg, "overview")
+        a = pg.evaluate(ANIM)
+        if a is None: errors.append("reduced motion: the overview topology has no animation to test")
+        elif pref == "reduce" and not (a["paused"] and a["t"] == 0 and set(a["dots"]) == {"none"}): errors.append(f"reduced motion: topology animation is running or its dots are still drawn at load: {a}")
+        elif pref == "no-preference" and (a["paused"] or "none" in a["dots"]): errors.append(f"motion allowed: topology animation should run: {a}")
+        if a is not None:
+            other = "no-preference" if pref == "reduce" else "reduce"
+            pg.emulate_media(reduced_motion=other); settle(pg); a2 = pg.evaluate(ANIM)
+            if other == "reduce" and not (a2["paused"] and set(a2["dots"]) == {"none"}): errors.append(f"reduced motion turned on while open: animation not paused: {a2}")
+            if other == "no-preference" and (a2["paused"] or "none" in a2["dots"]): errors.append(f"reduced motion turned off while open: animation not resumed: {a2}")
+            pg.emulate_media(reduced_motion="reduce"); settle(pg)
+            visit(pg, "settings"); visit(pg, "overview")  # a re-render keeps it paused
+            a3 = pg.evaluate(ANIM)
+            if not a3["paused"]: errors.append(f"reduced motion: animation runs again after navigating back: {a3}")
+        ctx.close()
+
+    # Legacy saved preferences: an old build stored an accent. The accent must stay brass, the key must go, and nothing may overflow at 390px.
+    ctx = new_context(390, 844)
+    ctx.add_init_script("""try { if (!sessionStorage.getItem("legacy-seeded")) { sessionStorage.setItem("legacy-seeded", "1"); localStorage.setItem("fd-preview-prefs", JSON.stringify({ accent: "indigo", theme: "dark", density: "comfortable" })); } } catch (e) {}""")
+    pg = ctx.new_page(); pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+    pg.goto(url); settle(pg)
+    leg = pg.evaluate("""() => ({ acc: getComputedStyle(document.body).getPropertyValue("--acc").trim().toLowerCase(), saved: JSON.parse(localStorage.getItem("fd-preview-prefs") || "{}"),
+      state: Object.keys(FD.state.prefs), overflow: document.documentElement.scrollWidth - innerWidth, btn: getComputedStyle(document.querySelector(".btn.p")).backgroundColor })""")
+    if leg["acc"] != "#d4ac5c": errors.append(f"legacy prefs: accent is {leg['acc']}, expected brass #d4ac5c")
+    if "accent" in leg["saved"] or "accent" in leg["state"]: errors.append(f"legacy prefs: obsolete accent key survived: {leg}")
+    if leg["overflow"] > 0: errors.append(f"legacy prefs: horizontal overflow of {leg['overflow']}px at 390px")
+    if leg["btn"] != "rgb(212, 172, 92)": errors.append(f"legacy prefs: primary button is {leg['btn']}, expected brass rgb(212, 172, 92)")
+    ctx.close()
     b.close()
 
 # Design-token contrast: every theme.
@@ -203,6 +283,6 @@ for e in errors:
     ctx, _, msg = e.partition(": ") if e[:1].isdigit() else ("", "", e)
     uniq.setdefault(msg or e, []).append(ctx)
 errors = [f"{m}  [{len(c)} contexts, first {c[0]}]" if c[0] else m for m, c in uniq.items()]
-print(json.dumps({"errors": errors, "axe_core": AXE_VERSION, "axe_runs": axe_runs, "token_pairs_checked": len(rows),
+print(json.dumps({"errors": errors, "fonts_checked": FONT_SPECS, "axe_core": AXE_VERSION, "axe_runs": axe_runs, "token_pairs_checked": len(rows),
                   "axe_non_blocking_rules": notes}, indent=1))
 sys.exit(1 if errors else 0)

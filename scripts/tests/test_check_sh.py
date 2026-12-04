@@ -5,8 +5,11 @@
 from __future__ import annotations
 
 import os
+import shutil
+import stat
+import sys
 
-from support import TempDirCase, needs_bash, needs_go, run
+from support import ROOT, TempDirCase, needs_bash, needs_go, run
 
 # REUSE-IgnoreStart
 HEADER = "// SPDX-FileCopyrightText: 2026 Faithful Oversight, LLC\n// SPDX-License-Identifier: Apache-2.0\n\n"
@@ -355,3 +358,57 @@ class FuzzDeadlineRetry(TempDirCase):
         out, calls = self.run_with_fake_go([(1, "panic: boom")])
         self.assertEqual(calls, 1)
         self.assertIn("FAIL  fuzz", out)
+
+
+@needs_bash
+class PreviewStage(TempDirCase):
+    """The preview stage fails on a stale HTML file, a changed font or a contrast failure, and passes on a clean copy."""
+
+    def preview_project(self):
+        repo = self.project()
+        shutil.copytree(ROOT / "docs" / "design", repo / "docs" / "design", ignore=shutil.ignore_patterns("node_modules", "__pycache__"))
+        (repo / "LICENSES").mkdir()
+        shutil.copy(ROOT / "LICENSES" / "OFL-1.1.txt", repo / "LICENSES" / "OFL-1.1.txt")
+        return repo
+
+    def stage(self, repo):
+        """Run the stage with an `fd-python` stand-in that is this interpreter."""
+        shim = self.tmp / "shim"
+        shim.mkdir(exist_ok=True)
+        py = shim / "fd-python"
+        py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+        py.chmod(py.stat().st_mode | stat.S_IXUSR)
+        return self.check(repo, "preview", PATH=f"{shim}:/usr/bin:/bin")
+
+    def test_a_clean_copy_passes(self) -> None:
+        result = self.stage(self.preview_project())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS  preview", result.stdout)
+
+    def test_a_stale_html_file_fails(self) -> None:
+        repo = self.preview_project()
+        css = repo / "docs" / "design" / "end-state-src" / "base.css"
+        css.write_text(css.read_text(encoding="utf-8") + "\n.stale-marker{color:red}\n", encoding="utf-8")
+        result = self.stage(repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("is stale", result.stderr)
+        self.assertIn("FAIL  preview", result.stdout)
+
+    def test_a_changed_font_file_fails(self) -> None:
+        repo = self.preview_project()
+        font = repo / "docs" / "design" / "end-state-src" / "fonts" / "ibm-plex-mono-latin-400-normal.woff2"
+        font.write_bytes(font.read_bytes() + b"\0")
+        result = self.stage(repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("does not match fonts/README.md", result.stderr)
+
+    def test_a_contrast_failure_fails(self) -> None:
+        repo = self.preview_project()
+        css = repo / "docs" / "design" / "end-state-src" / "base.css"
+        css.write_text(css.read_text(encoding="utf-8").replace("--acc-ink:#0E1A22", "--acc-ink:#D4AC5C", 1), encoding="utf-8")
+        built = run([sys.executable, "-I", "-B", str(repo / "docs/design/end-state-src/build.py")], repo, self.env)
+        self.assertEqual(built.returncode, 0, built.stderr)  # rebuilt, so only the contrast check can fail
+        result = self.stage(repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("below AA", result.stdout)
+        self.assertNotIn("is stale", result.stderr)

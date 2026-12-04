@@ -4,7 +4,7 @@
   --ink:#0E1A22;--ink-soft:#16242E;--ink-raise:#1B2B36;--paper:#F6F4EE;--paper-dim:#ECE8DD;
   --brass:#B08A3E;--brass-bright:#D4AC5C;--brass-ink:#7A5A1C;--slate:#44545D;--mist:#C4CCD0;--mist-dim:#9AA7AE;
   --display:Fraunces,Georgia,"Times New Roman",serif;
-  --font:"Source Sans 3",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font:"FO Body",system-ui,-apple-system,"Segoe UI",sans-serif;
   --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   /* Dark theme: ink surfaces, paper text, brass accent. */
   --bg:#0E1A22;--bg2:#16242E;--surface:#16242E;--surface2:#1B2B36;--raise:#243642;
@@ -52,6 +52,7 @@ p a:not(.idlink),small a,dd a,li a:not(.idlink),.banner a,.d a{text-decoration:u
 .skip:focus{transform:none;text-decoration:none}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.rm-still .ov-dot{display:none}
 
 /* ---------- App shell & docking ---------- */
 .app{position:relative;z-index:1;display:grid;min-height:100vh}
@@ -66,7 +67,7 @@ body.nav-collapsed.dock-left,body.nav-collapsed.dock-right{--navw:68px}
 .nav{min-width:0;background:color-mix(in srgb,var(--bg2) 88%,transparent);backdrop-filter:blur(14px);border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;z-index:30}
 .brand{display:flex;align-items:center;gap:10px;padding:16px 16px 12px;min-width:0}
 .brand .mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:var(--acc-soft);border:1px solid var(--line2);flex:none}
-.brand .mark svg{width:20px;height:20px;color:var(--acc-2)}
+.brand .mark svg{width:24px;height:24px;color:var(--acc-2)}
 .brand b{display:block;font-family:var(--display);font-size:16px;letter-spacing:-.1px;white-space:nowrap}
 .brand small{display:block;font-size:12px;color:var(--dim);white-space:nowrap}
 .navscroll{flex:1;overflow:auto;padding:6px 10px 10px}
@@ -126,6 +127,7 @@ kbd,.kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--line2);bo
 .rolebtn b{display:block;font-size:12.5px;line-height:1.2;text-align:left}
 .rolebtn small{display:block;font-size:12px;color:var(--dim);text-align:left;line-height:1.2}
 #view{padding:var(--pad);padding-bottom:90px;min-width:0;max-width:1480px;width:100%}
+.demo-short{display:none}
 .demo{font-size:12px;color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 40%,transparent);background:var(--warn-soft);padding:3px 9px;border-radius:99px;white-space:nowrap}
 
 /* ---------- Page & components ---------- */
@@ -299,7 +301,12 @@ body.dock-bottom .toast{bottom:86px}
   .msheet .sh{position:absolute;left:0;right:0;bottom:0;background:var(--surface);border-radius:18px 18px 0 0;padding:14px 12px calc(76px + env(safe-area-inset-bottom));max-height:80vh;overflow:auto}
   .top{padding:0 14px;gap:8px}
   .cmd span{position:absolute;width:1px;height:1px}.cmd{flex:0 0 auto;max-width:none}.cmd kbd{display:none}
-  .envpill,.demo,.rolebtn div{display:none}
+  .envpill,.rolebtn div{display:none}
+  .demo{padding:3px 6px}
+  .topr{gap:4px}
+  .top{gap:6px}
+  .demo-full{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .demo-short{display:inline}
   #view{padding:18px 14px 100px}
   .ph h1{font-size:24px}
   .g2,.g3,.g4{grid-template-columns:minmax(0,1fr)}
@@ -310,6 +317,8 @@ body.dock-bottom .toast{bottom:86px}
   .rolebtn{padding-right:4px}
   .brandmini{display:flex!important}
 }
+.brandmini .bm-text{white-space:nowrap}
+@media (max-width:420px){.brandmini .bm-text{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}}
 .brandmini{display:none;align-items:center;gap:8px;font-family:var(--display);font-weight:600;white-space:nowrap}
 .brandmini .mark{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:var(--acc-soft)}
-.brandmini svg{width:16px;height:16px;color:var(--acc-2)}
+.brandmini svg{width:20px;height:20px;color:var(--acc-2)}

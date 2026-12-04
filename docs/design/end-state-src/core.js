@@ -44,8 +44,9 @@
     sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
     arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
     chev: '<path d="M6 9l6 6 6-6"/>',
-    mark: '<path d="M12 2.5l8.5 3.6v6.1c0 5.3-3.6 9.6-8.5 10.8-4.9-1.2-8.5-5.5-8.5-10.8V6.1z"/><path d="M12 7.5v9M8.5 10.5h7"/>'
   };
+  /* Faithful Oversight mark (the same rings as the website's favicon.svg), recolored with the accent token. */
+  FD.markSvg = () => '<svg viewBox="0 0 40 40" fill="none" stroke="currentColor" role="img" aria-label="Faithful Directory"><circle cx="20" cy="20" r="15" stroke-width="1.6"/><circle cx="20" cy="20" r="9.5" stroke-width="1.4" opacity=".65"/><circle cx="20" cy="20" r="3.2" fill="currentColor" stroke="none"/></svg>';
   FD.icon = (n, cls) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${cls ? ` class="${cls}"` : ""}>${P[n] || P.info}</svg>`;
 
   /* ---------------- Helpers ---------------- */
@@ -61,7 +62,14 @@
   /* ---------------- Preferences (per user; server-side in the product) ---------------- */
   const PREF_KEY = "fd-preview-prefs";
   const defaults = { dock: "left", collapsed: false, theme: "dark", density: "comfortable" };
-  function loadPrefs() { try { return Object.assign({}, defaults, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch (e) { return Object.assign({}, defaults); } }
+  function loadPrefs() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PREF_KEY) || "{}");
+      // An earlier build let people pick an accent. The accent is now always brass, so drop the obsolete key.
+      if (saved && typeof saved === "object" && "accent" in saved) { delete saved.accent; try { localStorage.setItem(PREF_KEY, JSON.stringify(saved)); } catch (e) { /* keep going */ } }
+      const p = Object.assign({}, defaults, saved); delete p.accent; return p;
+    } catch (e) { return Object.assign({}, defaults); }
+  }
   function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(FD.state.prefs)); } catch (e) { /* storage unavailable: keep in memory */ } }
 
   /* ---------------- State ---------------- */
@@ -158,7 +166,7 @@
   ui.stagePill = (stage) => ({ draft: ui.pill("Draft"), canary: ui.pill("Canary", "acc"), observe: ui.pill("Observing", "info"), promoted: ui.pill("Promoted", "ok"), rolledback: ui.pill("Rolled back", "crit"), held: ui.pill("Held", "warn") }[stage] || ui.pill(stage));
   ui.gates = (gates) => gates.map((g) => `<div class="gate"><span>${g.l}</span><span class="val ${g.s === "crit" ? "crit" : g.s === "warn" ? "warn" : ""}">${g.v} <small>/ ${g.lim}</small></span><div class="gbar"><i class="${g.s}" style="width:${Math.max(3, g.p)}%"></i></div></div>`).join("");
   ui.statusPill = (s) => ({ ok: ui.pill("Healthy", "ok"), warn: ui.pill("Attention", "warn"), crit: ui.pill("Failing", "crit") }[s] || ui.pill(s));
-  ui.syn = () => `<span class="demo">Preview · synthetic data</span>`;
+  ui.syn = () => `<span class="demo"><span class="demo-full">Preview · synthetic data</span><span class="demo-short" aria-hidden="true">Preview</span></span>`;
 
   /* ---------------- Traces (one correlation ID across the whole lifecycle) ---------------- */
   FD.addTrace = (id, step) => { (FD.state.traces[id] = FD.state.traces[id] || []).push(Object.assign({ t: FD.now() }, step)); };
@@ -274,14 +282,14 @@
     });
     if (extra.length) out += `<button class="navitem" data-act="nav.more" data-arg="${extra.join(",")}" title="More sections">${FD.icon("more")}<span>More</span></button>`;
     const p = FD.state.prefs; const side = p.dock === "left" || p.dock === "right";
-    return `<div class="brand"><div class="mark">${FD.icon("mark")}</div><div><b>Faithful Directory</b><small>by Faithful Oversight</small></div></div>
+    return `<div class="brand"><div class="mark">${FD.markSvg()}</div><div><b>Faithful Directory</b><small>by Faithful Oversight</small></div></div>
       <div class="navscroll">${out}</div>
       <div class="navfoot"><button class="navitem ${FD.state.view === "settings" ? "on" : ""}" data-go="settings" title="Settings">${FD.icon("gear")}<span class="lbl">Settings</span></button>
       ${side ? `<button class="iconbtn" data-act="nav.collapse" title="${p.collapsed ? "Expand" : "Collapse"} navigation ([)">${FD.icon("panel")}</button>` : `<button class="iconbtn" data-go="settings" title="Settings">${FD.icon("gear")}</button>`}</div>`;
   }
   function topHtml() {
     const r = FD.role(); const lab = D.connectors.some((c) => c.status === "warn");
-    return `<div class="brandmini"><span class="mark">${FD.icon("mark")}</span>Faithful Directory</div>
+    return `<div class="brandmini"><span class="mark">${FD.markSvg()}</span><span class="bm-text">Faithful Directory</span></div>
       <button class="cmd" data-act="palette">${FD.icon("search")}<span>Search people, intents, flights — or say what you need</span><kbd>Ctrl K</kbd></button>
       <div class="topr">${FD.ui.syn()}<span class="envpill" title="${lab ? "lab domain replication is lagging" : "All connectors healthy"}"><span class="dot pulse" style="${lab ? "background:var(--warn)" : ""}"></span>harborview.example · 3 domains</span>
       <button class="iconbtn" title="Notifications" data-act="toast" data-arg="Notifications: 2 decisions waiting, 1 flight observing.">${FD.icon("bell")}</button>
