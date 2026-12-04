@@ -270,6 +270,32 @@ stage_flake() {
   go test $race -shuffle=on -count=3 -timeout 50m ./...
 }
 
+# fuzz_one runs one fuzz target. Go's fuzzer sometimes ends a clean run with
+# "context deadline exceeded" when a worker is busy at the deadline; no input
+# fails and none is written. That case alone is run once more, and a second
+# such ending fails the stage. A real failure writes its input under
+# testdata/fuzz and is never retried.
+fuzz_one() {
+  local dir="$1" name="$2" fuzztime="$3" log attempt
+  log="$(mktemp)"
+  for attempt in 1 2; do
+    if go test -run='^$' -fuzz="^${name}\$" -fuzztime="$fuzztime" "$dir" > "$log" 2>&1; then
+      cat "$log"
+      rm -f "$log"
+      return 0
+    fi
+    cat "$log"
+    if [[ $attempt -eq 1 ]] && grep -q 'context deadline exceeded' "$log" \
+      && ! grep -q 'Failing input written to' "$log"; then
+      note "$name ended with Go's fuzz deadline error and no failing input; running it once more"
+      continue
+    fi
+    break
+  done
+  rm -f "$log"
+  return 1
+}
+
 stage_fuzz() {
   have_go_files || { note "no Go files yet"; return 0; }
   local fuzztime="${FD_FUZZ_TIME:-20s}" found=0 rc=0 f dir name
@@ -282,7 +308,7 @@ stage_fuzz() {
       [[ -n "$name" ]] || continue
       found=$((found + 1))
       note "fuzzing $dir $name for $fuzztime"
-      go test -run='^$' -fuzz="^${name}\$" -fuzztime="$fuzztime" "$dir" || rc=1
+      fuzz_one "$dir" "$name" "$fuzztime" || rc=1
     done < <(grep -hoE '^func Fuzz[A-Za-z0-9_]*\(' "$f" | sed -E 's/^func (Fuzz[A-Za-z0-9_]*)\(/\1/')
   done
   if [[ $found -eq 0 ]]; then

@@ -570,6 +570,10 @@ rotated, if it was real), not listed. Tests in `scripts/tests/test_install.py` p
 real-looking secret still fails, that the same synthetic text in a new place still fails, and
 that every entry is an exact fingerprint.
 
+## Fuzz deadline retry
+
+Go's fuzzing engine sometimes ends a run that found nothing with "context deadline exceeded" when a worker is busy at the deadline. No failing input is written. `scripts/check.sh fuzz` runs that target once more in exactly that case. A second such ending fails the stage, and a run that writes a failing input under `testdata/fuzz` is never retried. `scripts/tests/test_check_sh.py` (`FuzzDeadlineRetry`) covers all three cases.
+
 ## OSV ignore list
 
 `tools/osv-scanner.toml` lists known vulnerabilities that OSV-Scanner may skip. `scripts/check.sh osv` always passes it with `--config`. Each entry needs a reason and an `effectiveUntil` date; once that date passes, the entry stops applying and the scan fails again. Add an entry only with the owner's recorded approval, and remove it as soon as the fixed version can be installed.

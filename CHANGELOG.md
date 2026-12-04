@@ -32,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- The fuzz stage runs a target once more only when Go's fuzzing engine ends with "context deadline exceeded" and writes no failing input, a toolchain race at the deadline seen on a hosted runner; a second such ending, or any real failure, fails the stage.
 - The missing-file case moved to `TestFileStoreMissingFileIsReadError`, which proves on every platform that a missing events file is a read error, and also removes the file under a live store where the platform allows it. The old case failed on Windows, which refuses to remove an open file; the first Windows run on `integration/v1` found it.
 - First hosted CI run findings: Semgrep flagged an AWS-key-like example group name in three documents (now described instead of quoted), Trivy flagged the PEM header in a Gitleaks allowlist regex (now written so it no longer forms a header), and OSV flagged `opentelemetry-api` 1.37.0 in the Semgrep tool environment (upgraded to 1.45.3 with Semgrep 1.188.0).
 - `tools/osv-scanner.toml`: six advisories in `mcp` 1.29.0 and `wcmatch` 8.5.2, which Semgrep 1.188.0 pins in its own tool environment, are skipped with reasons until 2027-03-03 (Filip, 2026-12-03).
