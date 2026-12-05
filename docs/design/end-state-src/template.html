@@ -4,12 +4,18 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Faithful Directory · end-state preview</title>
-<!-- Faithful Directory end-state preview. Built from end-state-src/ by build.py. Synthetic data only. The Inter and indigo styling is not the final brand: on 2026-12-03 Filip decided to align the preview to the live Faithful Oversight brand in a follow-up pull request. No network access needed; system fonts are used if Inter / JetBrains Mono are not installed. -->
+<!-- Faithful Directory end-state preview. Built from end-state-src/ by build.py. Synthetic data only. Follows the Faithful Oversight brand. No network access is needed: the fonts are embedded as base64. -->
+/*NOTICES*/
 <style>
+/*FONTS*/
 /*CSS*/
 </style>
 </head>
-<body class="dock-left theme-dark accent-indigo density-comfortable">
+<body class="dock-left theme-dark density-comfortable">
+<script>
+/* Apply the saved theme before first paint. Same key and shape as core.js (PREF_KEY). */
+try { var t = JSON.parse(localStorage.getItem("fd-preview-prefs") || "{}").theme; if (t === "light" || t === "dark") document.body.className = document.body.className.replace(/theme-\w+/, "theme-" + t); } catch (e) { /* storage unavailable: keep the default */ }
+</script>
 <a class="skip" href="#view">Skip to content</a>
 <div class="app">
   <nav class="nav" id="nav" aria-label="Main"></nav>

@@ -515,6 +515,17 @@ stage_vale() {
   vale --minAlertLevel=warning "${docs[@]}"
 }
 
+# The end-state preview: the committed HTML must equal a fresh build, the font files must match
+# their recorded SHA-256, and every design-token pair must meet WCAG AA. Standard library only, no
+# browser. The browser and axe-core check (check.py) is a manual check; see docs/design/end-state-spec.md.
+stage_preview() {
+  need fd-python || return "$NEED_RC"
+  local src=docs/design/end-state-src
+  fd-python -I -B "$src/build.py" --check-fonts
+  fd-python -I -B "$src/build.py" --check
+  fd-python -I -B "$src/contrast.py"
+}
+
 stage_links() {
   need lychee || return "$NEED_RC"
   local -a mode=(--offline)
@@ -674,7 +685,7 @@ declare -A GROUPS_=(
   [security-code]="gitleaks semgrep"
   [security]="security-deps security-code"
   [config]="actionlint zizmor yamllint shellcheck dockerlint helm workflow-policy pipeline-test"
-  [docs]="markdown codespell vale links"
+  [docs]="markdown codespell vale links preview"
   [package]="build repro sbom binsize sums"
   [pr]="pr-title dco changelog pr-size"
   [nightly]="flake mutation"

@@ -47,7 +47,7 @@
     const r = 54, c = 2 * Math.PI * r, d = (c * score) / 100;
     return `<svg viewBox="0 0 140 140" role="img" aria-label="Posture score ${score} of 100" style="width:150px;height:150px;flex:none"><circle cx="70" cy="70" r="${r}" fill="none" style="stroke:var(--surface2);stroke-width:12"/>
       <circle cx="70" cy="70" r="${r}" fill="none" stroke-linecap="round" transform="rotate(-90 70 70)" stroke-dasharray="${d.toFixed(1)} ${c.toFixed(1)}" style="stroke:var(--acc);stroke-width:12"/>
-      <text x="70" y="72" text-anchor="middle" style="fill:var(--text);font-size:38px;font-weight:700;font-family:var(--font)">${score}</text>
+      <text x="70" y="72" text-anchor="middle" style="fill:var(--text);font-size:38px;font-weight:600;font-family:var(--font)">${score}</text>
       <text x="70" y="94" text-anchor="middle" style="fill:var(--mute);font-size:12px;font-family:var(--font)">out of 100</text></svg>`;
   }
 

@@ -70,7 +70,7 @@ Neither reviewer found a Critical or High. Claude checked each finding in the co
 | G-FE-45: the preview check never tests accessibility | Medium | **Agree.** | Fixed: `check.py` runs pinned axe-core 4.14.1 at 390 and 1366 px in both themes and fails on serious or critical violations | `ad5d1c3` | `check.py` |
 | G-FE-46: small labels and 34 px icon buttons | Low | **Agree.** | Fixed: text at least 12 px, 44 px targets on phones | `ad5d1c3` | `check.py` size assertions |
 | G-FE-47: card titles skip from `h1` to `h3` | Low | **Agree.** | Fixed: one `h1` per view, `h2` card titles | `ad5d1c3` | `check.py` heading assertion |
-| G-FE-48: preview typography and accent differ from the live brand | Info | Brand decision. | Decided (Filip, 2026-12-03): match the live website's fonts and accent in a follow-up pull request after PR #1 merges. | | |
+| G-FE-48: preview typography and accent differ from the live brand | Info | Brand decision. | Decided (Filip, 2026-12-03), done 2026-12-04 (`claude/preview-brand`): match the live website's fonts and accent in a follow-up pull request after PR #1 merges. | | |
 | G-FE-49: no skip link | Low | **Agree.** | Fixed: skip link first, visible on focus, moves focus to `#view` | `ad5d1c3` | `check.py` skip-link assertion |
 
 ## Decisions recorded on 2026-12-03

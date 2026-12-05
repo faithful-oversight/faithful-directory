@@ -7,24 +7,25 @@
     return `<svg width="${size}" height="${size}" viewBox="0 0 80 80" role="img" aria-label="Directory health ${val} of 100">
       <circle cx="40" cy="40" r="${r}" fill="none" stroke="var(--surface2)" stroke-width="7"/>
       <circle cx="40" cy="40" r="${r}" fill="none" stroke="var(--acc)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 40 40)"/>
-      <text x="40" y="46" text-anchor="middle" fill="var(--text)" font-size="21" font-weight="700" font-family="Inter,system-ui">${val}</text></svg>`;
+      <text x="40" y="46" text-anchor="middle" fill="var(--text)" font-size="21" font-weight="700" font-family="'FO Body',system-ui,sans-serif">${val}</text></svg>`;
   }
   FD.ringSvg = ring;
+  let stopMotionWatch = null;
 
   function topology() {
     const lab = D.connectors.find((c) => c.name.startsWith("lab"));
     const node = (x, y, label, sub, state, go) => `<g class="ov-node" data-go="${go}" role="link" tabindex="0" style="cursor:pointer">
       <circle cx="${x}" cy="${y}" r="26" fill="var(--acc-soft)" opacity=".6"/>
       <circle cx="${x}" cy="${y}" r="17" fill="var(--surface)" stroke="${state === "warn" ? "var(--warn)" : "var(--ok)"}" stroke-width="2"/>
-      <text x="${x}" y="${y + 4}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)" font-family="Inter,system-ui">${label}</text>
-      <text x="${x}" y="${y + 44}" text-anchor="middle" font-size="12" fill="${state === "warn" ? "var(--warn)" : "var(--mute)"}" font-family="Inter,system-ui">${sub}</text></g>`;
+      <text x="${x}" y="${y + 4}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)" font-family="'FO Body',system-ui,sans-serif">${label}</text>
+      <text x="${x}" y="${y + 44}" text-anchor="middle" font-size="12" fill="${state === "warn" ? "var(--warn)" : "var(--mute)"}" font-family="'FO Body',system-ui,sans-serif">${sub}</text></g>`;
     return `<div class="tw" role="region" tabindex="0" aria-label="Forest topology, scrolls sideways when narrow"><svg viewBox="0 0 560 200" width="100%" style="display:block;min-width:560px" role="group" aria-label="Forest topology: three domains">
       <g stroke="var(--line2)" stroke-width="1.5" fill="none"><path d="M280 50 L120 140"/><path d="M280 50 L440 140"/></g>
-      <path d="M120 140 L440 140" stroke="var(--teal)" stroke-opacity=".35" stroke-dasharray="4 5" fill="none"/>
-      <circle r="3" fill="var(--teal)"><animateMotion dur="3s" repeatCount="indefinite" path="M280 50 L120 140"/></circle>
-      <circle r="3" fill="var(--teal)"><animateMotion dur="3.6s" repeatCount="indefinite" path="M280 50 L440 140"/></circle>
+      <path d="M120 140 L440 140" stroke="var(--acc)" stroke-opacity=".35" stroke-dasharray="4 5" fill="none"/>
+      <circle class="ov-dot" r="3" fill="var(--acc)"><animateMotion dur="3s" repeatCount="indefinite" path="M280 50 L120 140"/></circle>
+      <circle class="ov-dot" r="3" fill="var(--acc)"><animateMotion dur="3.6s" repeatCount="indefinite" path="M280 50 L440 140"/></circle>
       ${node(280, 50, "hq", "", "ok", "connectors")}
-      <text x="280" y="16" text-anchor="middle" font-size="12" fill="var(--mute)" font-family="Inter,system-ui">hq · forest root · 6 DCs</text>
+      <text x="280" y="16" text-anchor="middle" font-size="12" fill="var(--mute)" font-family="'FO Body',system-ui,sans-serif">hq · forest root · 6 DCs</text>
       ${node(120, 140, "plant", "plant · 5 DCs", "ok", "connectors")}
       ${node(440, 140, "lab", lab && lab.status === "warn" ? "lab · LAB-DC2 lagging 14 min" : "lab · 3 DCs", lab ? lab.status : "ok", "connectors")}
     </svg></div>`;
@@ -42,7 +43,7 @@
       `<section class="card hero" style="margin-bottom:var(--gap)"><div style="display:flex;gap:22px;align-items:center;flex-wrap:wrap">
         ${ring(D.metrics.health, 104)}
         <div style="flex:1;min-width:240px"><div class="crumb">Directory health</div>
-          <div style="font-size:22px;font-weight:650;letter-spacing:-.4px">${asks.length ? esc(asks.join(" · ")) : "Nothing needs you right now."}</div>
+          <div style="font-size:22px;font-weight:600;letter-spacing:-.4px">${asks.length ? esc(asks.join(" · ")) : "Nothing needs you right now."}</div>
           <p class="mute" style="margin-top:4px">Health is up ${D.metrics.healthDelta} points this week. Fixing the two drifts below adds about 5 more.</p>
           <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">${ui.btn("Review drift", "go", { arg: "intent", kind: "p" })}${ui.btn("Watch flights", "go", { arg: "flights" })}${FD.can("decisions") ? ui.btn("Decisions", "go", { arg: "decisions", kind: "ghost" }) : ""}</div></div></div></section>` +
       `<div class="grid g4">
@@ -65,6 +66,20 @@
         </div>
       </div>`;
     },
-    mount(el) { el.querySelectorAll(".ov-node").forEach((n) => n.addEventListener("keydown", (e) => { if (e.key === "Enter") FD.go(n.dataset.go); })); }
+    mount(el) {
+      // SMIL ignores prefers-reduced-motion, so pause it ourselves, and follow the preference if it changes while open.
+      // Stopped, the moving dots are hidden; the links, the dashed lab line and the text labels still carry the meaning.
+      const mq = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+      const sync = () => !el.isConnected ? (stopMotionWatch && stopMotionWatch()) : el.querySelectorAll("svg").forEach((svg) => {
+        if (!svg.querySelector("animateMotion") || !svg.pauseAnimations) return;
+        const still = !!(mq && mq.matches);
+        svg.classList.toggle("rm-still", still);
+        if (still) { svg.pauseAnimations(); svg.setCurrentTime(0); } else svg.unpauseAnimations();
+      });
+      if (stopMotionWatch) stopMotionWatch();
+      sync();
+      if (mq) { mq.addEventListener("change", sync); stopMotionWatch = () => { mq.removeEventListener("change", sync); stopMotionWatch = null; }; }
+      el.querySelectorAll(".ov-node").forEach((n) => n.addEventListener("keydown", (e) => { if (e.key === "Enter") FD.go(n.dataset.go); }));
+    }
   });
 })();

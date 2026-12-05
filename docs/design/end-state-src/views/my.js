@@ -110,7 +110,7 @@
 
       const hero = ui.card({ cls: "hero" }, `
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
-          <div><div class="crumb">${esc(me.title)} · ${esc(me.dept)}</div><p style="font-size:28px;line-height:1.2;letter-spacing:-.6px;font-weight:680">${greet}, ${first}.</p>
+          <div><div class="crumb">${esc(me.title)} · ${esc(me.dept)}</div><p style="font-size:28px;line-height:1.2;letter-spacing:-.6px;font-weight:600">${greet}, ${first}.</p>
           <p class="mute" style="margin-top:6px;max-width:620px">${me.risk && me.risk.length ? "One thing to look at: " + esc(me.risk[0]) + "." : "Your account looks healthy. Nothing needs your attention."}</p></div>
           ${ui.pill(esc(me.status || "Enabled"), me.status === "Locked" ? "crit" : "ok")}
         </div>
