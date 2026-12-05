@@ -39,6 +39,10 @@ jobs:
         env:
           GITHUB_AUTH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          # The CLI refuses --format=sarif ("SARIF format is not supported yet")
+          # unless this is set; every run on main failed on it once the
+          # repository went public.
+          ENABLE_SARIF: "1"
         run: |
           set -euo pipefail
           scorecard --repo="github.com/${REPO}" --format=sarif --output=results.sarif
